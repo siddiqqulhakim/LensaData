@@ -1,0 +1,1127 @@
+import { useEffect, useMemo, useState } from 'react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Link, useNavigate, useParams } from 'react-router-dom'
+import {
+  ArrowLeft,
+  BarChart3,
+  CheckCircle2,
+  ChevronRight,
+  Clock,
+  Copy,
+  Database,
+  GitBranch,
+  Layers,
+  Search,
+  Table2,
+  TriangleAlert,
+} from 'lucide-react'
+import { api, ApiError } from '@/api/client'
+import { formatBytes, formatCompactNumber } from '@/components/quality-explorer'
+import type { AssetEditRequest, ImpactSummary, TagItem } from '@/api/client'
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
+import { GlossaryChip, GlossaryTermPicker, MultiTagPicker, SearchableCombobox, SelectMenu, TagChip } from '@/components/ui/pickers'
+import LineageFlowExplorer from '@/components/lineage-flow'
+import QualityExplorer from '@/components/quality-explorer'
+import { useAuth, useHasPermissionAnywhere, hasRoleBinding } from '@/hooks/auth'
+import { useToast } from '@/components/toast'
+import {
+  approvalStatusBadgeClass,
+  certificationBadgeClass,
+  domainBadgeClass,
+  qualityStatusBadgeClass,
+  runStatusBadgeClass,
+  sourceOriginBadgeClass,
+  tierBadgeClass,
+  typeBadgeClass,
+} from '@/lib/badges'
+import { formatDateTime, relativeTime, cn } from '@/lib/utils'
+import { ForbiddenPage } from '@/pages/errors'
+
+type Tab = 'schema' | 'quality' | 'profile' | 'properties' | 'sql' | 'lineage'
+const TAB_KEYS: Tab[] = ['schema', 'quality', 'profile', 'properties', 'sql', 'lineage']
+
+type Edits = {
+  description?: string
+  tier?: string
+  certification_status?: string
+  owner_user_id?: string
+  steward_user_id?: string
+  column_desc: Record<string, string>
+  glossary_add: { term_id: string; column_name: string }[]
+  glossary_remove: string[]
+}
+
+const emptyEdits: Edits = {
+  column_desc: {},
+  glossary_add: [],
+  glossary_remove: [],
+}
+
+function cloneEdits(e: Edits): Edits {
+  return JSON.parse(JSON.stringify(e)) as Edits
+}
+
+type DbtMeta = {
+  dbt?: {
+    compiled_code?: string
+    raw_code?: string
+    config?: Record<string, unknown>
+    project?: Record<string, unknown>
+    catalog_stats?: Record<string, unknown>
+    catalog_comment?: string
+    original_file_path?: string
+    patch_path?: string
+    relation_name?: string
+    fqn?: string[]
+    checksum?: unknown
+    refs?: unknown[]
+    sources?: unknown[]
+    meta?: Record<string, unknown>
+    uid?: string
+  }
+  [key: string]: unknown
+}
+
+const tierLabels: Record<string, string> = {
+  '': 'No tier',
+  tier_1: 'Tier 1 (Critical)',
+  tier_2: 'Tier 2 (Standard)',
+  tier_3: 'Tier 3 (Low)',
+}
+
+const certLabels: Record<string, string> = {
+  none: 'None',
+  verified: 'Verified',
+  deprecated: 'Deprecated',
+}
+
+function tierLabel(v?: string | null): string {
+  return tierLabels[v ?? ''] ?? v ?? 'No tier'
+}
+
+function certLabel(v?: string | null): string {
+  return certLabels[v ?? 'none'] ?? v ?? 'None'
+}
+
+function tagIdOf(t: TagItem): string {
+  return t.tag_id || t.id
+}
+
+export default function AssetDetailPage() {
+  const params = useParams<{ fqn: string; tab?: string }>()
+  const navigate = useNavigate()
+  const queryClient = useQueryClient()
+  const { me } = useAuth()
+  const toast = useToast()
+  const canWrite = useHasPermissionAnywhere('metadata:write')
+  const fqn = params.fqn ? decodeURIComponent(params.fqn) : ''
+  const tab: Tab = TAB_KEYS.includes(params.tab as Tab) ? (params.tab as Tab) : 'schema'
+  const setTab = (next: Tab) => navigate(`/table/${encodeURIComponent(fqn)}/${next}`, { replace: true })
+  const [depth, setDepth] = useState(5)
+  const [edits, setEdits] = useState<Edits>(emptyEdits)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [columnSearch, setColumnSearch] = useState('')
+  const [columnSort, setColumnSort] = useState<'ordinal' | 'name' | 'type'>('ordinal')
+  const [sqlMode, setSqlMode] = useState<'compiled' | 'raw'>('raw')
+  const [expandedDesc, setExpandedDesc] = useState<Record<string, boolean>>({})
+
+  const detail = useQuery({
+    queryKey: ['catalog-asset-by-fqn', fqn, depth],
+    queryFn: () => api.catalogAssetByFqn(fqn, depth),
+    enabled: Boolean(fqn),
+    retry: false,
+  })
+  const id = detail.data?.asset.id
+  const impact = useQuery({
+    queryKey: ['asset-impact', id, depth],
+    queryFn: () => api.assetImpact(id!, depth),
+    enabled: Boolean(id) && tab === 'lineage',
+    retry: false,
+  })
+  const governanceUsers = useQuery({ queryKey: ['governance-users'], queryFn: api.governanceUsers, enabled: canWrite, retry: false })
+  const tagGroups = useQuery({ queryKey: ['tag-groups'], queryFn: api.tagGroups, enabled: Boolean(id), retry: false })
+  const qualitySummary = useQuery({ queryKey: ['asset-quality-summary', id], queryFn: () => api.assetQualitySummary(id!), enabled: Boolean(id), retry: false })
+  const allApprovals = useQuery({ queryKey: ['approvals-for-asset', id], queryFn: () => api.approvals({ limit: 100 }), retry: false })
+  const glossaryTerms = useQuery({ queryKey: ['glossary-terms-picker'], queryFn: () => api.glossaryTerms({ limit: 100 }), enabled: Boolean(id), retry: false })
+  const profile = useQuery({ queryKey: ['asset-profile', id], queryFn: () => api.assetProfile(id!), enabled: Boolean(id) && tab === 'profile', retry: false })
+
+  useEffect(() => {
+    setEdits(emptyEdits)
+    setSaveError(null)
+    setColumnSearch('')
+    setExpandedDesc({})
+  }, [fqn])
+
+  const pendingTypes = useMemo(() => {
+    const set = new Set<string>()
+    for (const r of allApprovals.data?.requests ?? []) {
+      if (r.target_id === id && r.status.startsWith('pending')) set.add(r.request_type)
+    }
+    return set
+  }, [allApprovals.data, id])
+
+  const patch = (mut: (e: Edits) => void) => {
+    setEdits((prev) => {
+      const next = cloneEdits(prev)
+      mut(next)
+      return next
+    })
+  }
+
+  const tagMutation = useMutation({
+    mutationFn: async (op: { type: 'assign' | 'unassign'; tagId: string; columnName?: string; replace?: boolean }) => {
+      if (op.type === 'assign') {
+        await api.assetTagAssign(id!, { tag_id: op.tagId, column_name: op.columnName ?? null, replace_in_group: op.replace })
+        return
+      }
+      await api.assetTagUnassign(id!, op.tagId, op.columnName)
+    },
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: ['catalog-asset-by-fqn', fqn] })
+      await queryClient.invalidateQueries({ queryKey: ['tag-groups'] })
+      toast.success('Tags updated.')
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? `${err.status} ${err.message}` : String(err)),
+  })
+
+  const save = useMutation({
+    mutationFn: () => {
+      const body: AssetEditRequest = { base_edit_version: detail.data!.asset.edit_version ?? 1 }
+      if (edits.description !== undefined) body.description = edits.description
+      if (edits.tier !== undefined) body.tier = edits.tier as AssetEditRequest['tier']
+      if (edits.certification_status !== undefined) body.certification_status = edits.certification_status as AssetEditRequest['certification_status']
+      if (edits.owner_user_id !== undefined) body.owner_user_id = edits.owner_user_id
+      if (edits.steward_user_id !== undefined) body.steward_user_id = edits.steward_user_id
+      const colNames = Object.keys(edits.column_desc)
+      if (colNames.length) {
+        body.columns = colNames.map((name) => ({ name, description: edits.column_desc[name] ?? undefined }))
+      }
+      if (edits.glossary_add.length) body.glossary_add = edits.glossary_add
+      if (edits.glossary_remove.length) body.glossary_remove = edits.glossary_remove
+      return api.assetEdits(id!, body)
+    },
+    onSuccess: async (res) => {
+      setSaveError(null)
+      setEdits(emptyEdits)
+      if (res.mode === 'pending_approval') {
+        toast.info('Approval request submitted.')
+        await queryClient.invalidateQueries({ queryKey: ['approvals-for-asset', id] })
+        if (res.approval_request_id) navigate(`/approvals/${res.approval_request_id}`)
+        return
+      }
+      toast.success('Changes saved.')
+      await queryClient.invalidateQueries({ queryKey: ['catalog-asset-by-fqn', fqn] })
+      await queryClient.invalidateQueries({ queryKey: ['approvals-for-asset', id] })
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? `${err.status} ${err.code}: ${err.message}` : String(err)
+      setSaveError(msg)
+      toast.error(msg)
+    },
+  })
+
+  const filteredColumns = useMemo(() => {
+    const q = columnSearch.trim().toLowerCase()
+    const all = detail.data?.columns ?? []
+    let list = all.filter(
+      (c) => !q || c.name.toLowerCase().includes(q) || (c.description ?? '').toLowerCase().includes(q) || (c.data_type ?? '').toLowerCase().includes(q),
+    )
+    if (columnSort === 'name') list = [...list].sort((a, b) => a.name.localeCompare(b.name))
+    else if (columnSort === 'type') list = [...list].sort((a, b) => (a.data_type ?? '').localeCompare(b.data_type ?? '') || a.name.localeCompare(b.name))
+    else list = [...list].sort((a, b) => (a.ordinal_position ?? 9999) - (b.ordinal_position ?? 9999))
+    return list
+  }, [detail.data, columnSearch, columnSort])
+
+  if (detail.isError) {
+    if (detail.error instanceof ApiError && detail.error.status === 403) return <ForbiddenPage />
+    if (detail.error instanceof ApiError && detail.error.status === 404) {
+      return (
+        <div className="space-y-4">
+          <Link to="/explore" className="text-sm text-emerald-600 hover:underline">← Back to Explore</Link>
+          <Card><CardContent className="flex items-center gap-2 p-6 text-sm text-rose-600"><TriangleAlert className="h-4 w-4" /> Asset not found.</CardContent></Card>
+        </div>
+      )
+    }
+  }
+  if (detail.isLoading || !detail.data) return <DetailSkeleton />
+
+  const { asset, columns, glossary_terms: assetTerms, asset_tags: assetTagItems } = detail.data
+  const assetDomainSlug = asset.domain_slug ?? null
+  const domainLabel = asset.domain_name || asset.domain_slug || ''
+  const isAdminGlobal = hasRoleBinding(me, ['admin'])
+  const isDomainOwner = hasRoleBinding(me, ['data_owner'], assetDomainSlug)
+  const canEdit =
+    canWrite &&
+    hasRoleBinding(me, ['admin', 'data_owner', 'data_steward', 'data_engineer', 'custodian'], assetDomainSlug) &&
+    (isAdminGlobal || (me?.role_bindings.some((b) => !b.domain_id || b.domain_slug === assetDomainSlug) ?? false))
+  const canDirect = Boolean(asset.can_direct_save) || isAdminGlobal || isDomainOwner
+
+  const dirtyCount =
+    (edits.description !== undefined && edits.description !== asset.description ? 1 : 0) +
+    (edits.tier !== undefined ? 1 : 0) +
+    (edits.certification_status !== undefined ? 1 : 0) +
+    (edits.owner_user_id !== undefined ? 1 : 0) +
+    (edits.steward_user_id !== undefined ? 1 : 0) +
+    Object.keys(edits.column_desc).length +
+    edits.glossary_add.length +
+    edits.glossary_remove.length
+  const dirty = dirtyCount > 0
+
+  const pendingBadge = (type: string) =>
+    pendingTypes.has(type) ? (
+      <Badge variant="palette" className={`${approvalStatusBadgeClass('pending_steward')} !text-[10px]`}>pending approval</Badge>
+    ) : null
+
+  const currentTier = edits.tier ?? asset.tier ?? ''
+  const currentCert = edits.certification_status ?? asset.certification_status ?? 'none'
+  const currentOwner = edits.owner_user_id ?? asset.explicit_owner_user_id ?? ''
+  const currentSteward = edits.steward_user_id ?? asset.explicit_steward_user_id ?? ''
+  const currentDesc = edits.description ?? asset.description
+
+  const linkedTerms = assetTerms.filter((t) => !edits.glossary_remove.includes(t.link_id))
+  const assetTermsLinked = linkedTerms.filter((t) => !t.column_name)
+  const columnTerms = (col: string) => linkedTerms.filter((t) => t.column_name === col)
+  const pendingColTerms = (col: string) => edits.glossary_add.filter((g) => g.column_name === col)
+
+  const toggleGlossary = (termId: string, columnName: string) => {
+    const existing = assetTerms.find((t) => t.term_id === termId && (t.column_name || '') === columnName)
+    if (existing && edits.glossary_remove.includes(existing.link_id)) {
+      patch((x) => { x.glossary_remove = x.glossary_remove.filter((lid) => lid !== existing.link_id) })
+      return
+    }
+    if (existing) {
+      patch((x) => { if (!x.glossary_remove.includes(existing.link_id)) x.glossary_remove.push(existing.link_id) })
+      return
+    }
+    patch((x) => {
+      if (!x.glossary_add.some((g) => g.term_id === termId && g.column_name === columnName)) {
+        x.glossary_add.push({ term_id: termId, column_name: columnName })
+      }
+    })
+  }
+
+  const dbtMeta = (asset.meta ?? {}) as DbtMeta
+  const compiledCode = dbtMeta.dbt?.compiled_code ?? ''
+  const rawCode = dbtMeta.dbt?.raw_code ?? ''
+  const activeSql = sqlMode === 'compiled' && compiledCode ? compiledCode : rawCode
+  const copy = (text: string, what: string) => {
+    void navigator.clipboard?.writeText(text).then(() => toast.success(`${what} copied`)).catch(() => toast.error('Copy failed'))
+  }
+
+  const users = governanceUsers.data?.users ?? []
+  const ownerOptions = [
+    { value: '', label: `Inherit from domain${domainLabel ? ` (${domainLabel})` : ''}` },
+    ...users.map((u) => ({ value: u.id, label: u.display_name, badge: u.is_active === false ? 'placeholder' : undefined })),
+  ]
+  const tierOptions = [
+    { value: '', label: 'No tier' },
+    { value: 'tier_1', label: 'Tier 1 (Critical)' },
+    { value: 'tier_2', label: 'Tier 2 (Standard)' },
+    { value: 'tier_3', label: 'Tier 3 (Low)' },
+  ]
+  const certOptions = [
+    { value: 'none', label: 'None' },
+    { value: 'verified', label: 'Verified' },
+    { value: 'deprecated', label: 'Deprecated' },
+  ]
+  const groups = tagGroups.data?.groups ?? []
+  const assetAssignedFqns = new Set((assetTagItems ?? []).map((t) => t.fqn))
+  const termsForPicker = (glossaryTerms.data?.terms ?? []).map((t) => ({ id: t.id, name: t.name, status: t.status, slug: t.slug }))
+
+  const assignTag = (columnName: string | null, tag: { id: string; mutually_exclusive: boolean }) => {
+    tagMutation.mutate({ type: 'assign', tagId: tag.id, columnName: columnName ?? undefined, replace: tag.mutually_exclusive })
+  }
+  const unassignTag = (columnName: string | null, tag: TagItem) => {
+    tagMutation.mutate({ type: 'unassign', tagId: tagIdOf(tag), columnName: columnName ?? undefined })
+  }
+
+  return (
+    <div className="space-y-4 pb-24">
+      <nav className="flex flex-wrap items-center gap-1 text-xs text-slate-500" aria-label="Breadcrumb">
+        <Link to="/explore" className="inline-flex items-center gap-1 hover:text-emerald-700 dark:hover:text-emerald-400">
+          <ArrowLeft className="h-3.5 w-3.5" /> Explore
+        </Link>
+        <ChevronRight className="h-3 w-3" />
+        {(() => {
+          const parts = (asset.fqn || asset.asset_key).split('.')
+          const service = parts[0] ?? ''
+          const database = parts[1] ?? asset.database_name ?? ''
+          const schemaName = parts[2] ?? asset.schema_name ?? ''
+          const tableName = parts[3] ?? asset.name
+          return (
+            <>
+              <Link to={`/explore?service=${encodeURIComponent(service)}`} className="hover:text-emerald-700 dark:hover:text-emerald-400">{service}</Link>
+              <ChevronRight className="h-3 w-3" />
+              <Link to={`/explore?service=${encodeURIComponent(service)}&database=${encodeURIComponent(database)}`} className="hover:text-emerald-700 dark:hover:text-emerald-400">{database}</Link>
+              <ChevronRight className="h-3 w-3" />
+              <Link to={`/explore?service=${encodeURIComponent(service)}&database=${encodeURIComponent(database)}&schema=${encodeURIComponent(schemaName)}`} className="hover:text-emerald-700 dark:hover:text-emerald-400">{schemaName}</Link>
+              <ChevronRight className="h-3 w-3" />
+              <span className="font-medium text-slate-700 dark:text-slate-300">{tableName}</span>
+            </>
+          )
+        })()}
+      </nav>
+
+      <div className="flex flex-col gap-5 xl:flex-row">
+        <div className="min-w-0 flex-1 space-y-4">
+          <Card>
+            <CardHeader className="pb-3">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <CardTitle className="flex flex-wrap items-center gap-2 text-xl">
+                    <span className={asset.name.includes('_') ? 'font-mono' : ''}>{asset.name}</span>
+                    <button
+                      type="button"
+                      onClick={() => copy(asset.asset_key, 'Asset key')}
+                      aria-label="Copy asset key"
+                      title="Copy asset key"
+                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800"
+                    >
+                      <Copy className="h-3.5 w-3.5" />
+                    </button>
+                  </CardTitle>
+                  <div className="mt-0.5 break-all font-mono text-[11px] text-slate-500">{asset.asset_key}</div>
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  <Badge variant="palette" className={typeBadgeClass(asset.asset_type)}>{asset.asset_type}</Badge>
+                  {asset.source_origin.map((o) => (
+                    <Badge key={o} variant="palette" className={sourceOriginBadgeClass(o)}>{o}</Badge>
+                  ))}
+                  {qualitySummary.data && qualitySummary.data.total > 0 && (
+                    <Badge variant="palette" className={qualityStatusBadgeClass(qualitySummary.data.fail > 0 ? 'fail' : 'pass')}>
+                      DQ {qualitySummary.data.pass}/{qualitySummary.data.total} pass
+                    </Badge>
+                  )}
+                  {asset.latest_run_status && (
+                    <Badge variant="palette" className={runStatusBadgeClass(asset.latest_run_status)}>{asset.latest_run_status}</Badge>
+                  )}
+                </div>
+              </div>
+            </CardHeader>
+            <CardContent className="space-y-3 pt-0">
+              <div className="space-y-2">
+                <div className="flex items-center gap-2 text-xs font-medium text-slate-500">
+                  Description {pendingBadge('asset_metadata_edit')}
+                </div>
+                {canEdit ? (
+                  <textarea
+                    value={currentDesc}
+                    onChange={(e) => patch((x) => { x.description = e.target.value })}
+                    rows={3}
+                    placeholder="Add a description…"
+                    className="w-full rounded-md border border-transparent bg-transparent px-2 py-1.5 text-sm text-slate-700 transition-colors hover:border-slate-200 focus:border-slate-300 focus:bg-white focus:outline-none focus:ring-2 focus:ring-emerald-400/40 dark:text-slate-300 dark:hover:border-slate-700 dark:focus:bg-slate-900"
+                  />
+                ) : (
+                  <p className="text-sm text-slate-700 dark:text-slate-300">{asset.description || <span className="italic text-slate-400">No description yet</span>}</p>
+                )}
+              </div>
+
+              {/* Horizontal governance metadata strip */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2.5 border-t border-slate-100 pt-3 text-xs dark:border-slate-800">
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Domain</span>
+                  {asset.domain_slug ? (
+                    <Link to={`/explore?domain=${encodeURIComponent(asset.domain_slug)}`}>
+                      <Badge variant="palette" className={cn('max-w-[240px] truncate', domainBadgeClass(asset.domain_slug))} title={domainLabel}>
+                        {domainLabel}
+                      </Badge>
+                    </Link>
+                  ) : <span className="text-slate-400">—</span>}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Owner {pendingBadge('asset_ownership')}</span>
+                  {canEdit ? (
+                    <SearchableCombobox
+                      value={currentOwner}
+                      onValueChange={(v) => patch((x) => { x.owner_user_id = v })}
+                      options={ownerOptions}
+                      avatar
+                      ariaLabel="Owner"
+                      className="h-8 w-52 text-xs"
+                    />
+                  ) : (
+                    <span className="flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
+                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 text-[9px] font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+                        {(asset.owner_name ?? '?').trim().charAt(0).toUpperCase()}
+                      </span>
+                      {asset.owner_name ?? '—'}
+                    </span>
+                  )}
+                  {asset.owner_source === 'domain' && edits.owner_user_id === undefined && <span className="text-[10px] text-slate-400">inherited</span>}
+                  {asset.owner_source === 'asset' && edits.owner_user_id === undefined && <span className="text-[10px] text-slate-400">override</span>}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Steward {pendingBadge('asset_ownership')}</span>
+                  {canEdit ? (
+                    <SearchableCombobox
+                      value={currentSteward}
+                      onValueChange={(v) => patch((x) => { x.steward_user_id = v })}
+                      options={ownerOptions}
+                      avatar
+                      ariaLabel="Steward"
+                      className="h-8 w-52 text-xs"
+                    />
+                  ) : (
+                    <span className="flex items-center gap-1 font-medium text-slate-700 dark:text-slate-200">
+                      <span className="flex h-4 w-4 items-center justify-center rounded-full bg-slate-200 text-[9px] font-semibold text-slate-600 dark:bg-slate-700 dark:text-slate-300">
+                        {(asset.steward_name ?? '?').trim().charAt(0).toUpperCase()}
+                      </span>
+                      {asset.steward_name ?? '—'}
+                    </span>
+                  )}
+                  {asset.steward_source === 'domain' && edits.steward_user_id === undefined && <span className="text-[10px] text-slate-400">inherited</span>}
+                  {asset.steward_source === 'asset' && edits.steward_user_id === undefined && <span className="text-[10px] text-slate-400">override</span>}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Tier {pendingBadge('asset_ownership')}</span>
+                  {canEdit ? (
+                    <SelectMenu value={currentTier} onValueChange={(v) => patch((x) => { x.tier = v })} options={tierOptions} ariaLabel="Tier" size="sm" className="w-44 text-xs" />
+                  ) : asset.tier ? (
+                    <Badge variant="palette" className={tierBadgeClass(asset.tier)}>{tierLabel(asset.tier)}</Badge>
+                  ) : <span className="text-slate-400">No tier</span>}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Certification {pendingBadge('asset_certification')}</span>
+                  {canEdit ? (
+                    <SelectMenu value={currentCert} onValueChange={(v) => patch((x) => { x.certification_status = v })} options={certOptions} ariaLabel="Certification" size="sm" className="w-36 text-xs" />
+                  ) : (
+                    <Badge variant="palette" className={certificationBadgeClass(asset.certification_status)}>{certLabel(asset.certification_status)}</Badge>
+                  )}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Platform</span>
+                  <span className="font-medium capitalize text-slate-700 dark:text-slate-200">{asset.platform}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Materialization</span>
+                  <span className="font-medium text-slate-700 dark:text-slate-200">{asset.materialization ?? '—'}</span>
+                </div>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-slate-400">Last run</span>
+                  <span className="font-medium text-slate-700 dark:text-slate-200" title={asset.latest_run_at ? formatDateTime(asset.latest_run_at) : ''}>
+                    {asset.latest_run_at ? relativeTime(asset.latest_run_at) : '—'}
+                    {asset.latest_run_duration_ms != null && (
+                      <span className="ml-1 inline-flex items-center gap-0.5 text-slate-400"><Clock className="h-3 w-3" />{Math.round(asset.latest_run_duration_ms)} ms</span>
+                    )}
+                  </span>
+                </div>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="flex gap-1 overflow-x-auto border-b border-slate-200 dark:border-slate-800">
+            {(
+              [
+                ['schema', `Schema (${columns.length})`, Table2],
+                ['quality', 'Data Quality', CheckCircle2],
+                ['profile', 'Profile', BarChart3],
+                ['properties', 'Properties', Layers],
+                ['sql', 'SQL', Database],
+                ['lineage', 'Lineage', GitBranch],
+              ] as [Tab, string, typeof Table2][]
+            ).map(([key, label, Icon]) => (
+              <button
+                key={key}
+                onClick={() => setTab(key)}
+                className={`inline-flex items-center gap-2 whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium ${
+                  tab === key ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400' : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+                }`}
+              >
+                <Icon className="h-4 w-4" /> {label}
+              </button>
+            ))}
+          </div>
+
+          {tab === 'schema' && (
+            <Card>
+              <CardContent className="p-0">
+                <div className="flex flex-col gap-3 border-b border-slate-100 p-3 sm:flex-row sm:items-center dark:border-slate-800">
+                  <div className="relative min-w-[200px] flex-1">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                    <Input value={columnSearch} onChange={(e) => setColumnSearch(e.target.value)} placeholder="Search columns…" className="h-10 pl-9 text-sm" />
+                  </div>
+                  <SelectMenu
+                    value={columnSort}
+                    onValueChange={(v) => setColumnSort(v as 'ordinal' | 'name' | 'type')}
+                    ariaLabel="Sort columns"
+                    size="md"
+                    className="w-[160px]"
+                    options={[
+                      { value: 'ordinal', label: 'Sort: Ordinal' },
+                      { value: 'name', label: 'Sort: Name' },
+                      { value: 'type', label: 'Sort: Type' },
+                    ]}
+                  />
+                </div>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm">
+                    <thead className="border-b border-slate-200 bg-slate-50 text-left text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-900/60">
+                      <tr>
+                        <th className="px-4 py-2.5 font-medium">#</th>
+                        <th className="px-4 py-2.5 font-medium">Column</th>
+                        <th className="px-4 py-2.5 font-medium">Type</th>
+                        <th className="px-4 py-2.5 font-medium">Description</th>
+                        <th className="px-4 py-2.5 font-medium">Tags</th>
+                        <th className="px-4 py-2.5 font-medium">Glossary Terms</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {filteredColumns.length === 0 && (
+                        <tr><td colSpan={6} className="px-4 py-8 text-center text-slate-500">{columns.length === 0 ? 'No columns recorded.' : 'No columns match your search.'}</td></tr>
+                      )}
+                      {filteredColumns.map((c) => {
+                        const descVal = edits.column_desc[c.name] ?? c.description
+                        const fullDesc = c.description ?? ''
+                        const isLong = fullDesc.length > 180
+                        const descExpanded = Boolean(expandedDesc[c.name])
+                        const colTerms = columnTerms(c.name)
+                        const pendingTerms = pendingColTerms(c.name)
+                        const colTagItems: TagItem[] = (c.tags ?? []) as TagItem[]
+                        const colAssignedFqns = new Set(colTagItems.map((t) => t.fqn))
+                        const colLinkedIds = new Set([
+                          ...colTerms.map((t) => t.term_id),
+                          ...pendingTerms.map((g) => g.term_id),
+                        ])
+                        return (
+                          <tr key={c.id} className="border-b border-slate-100 align-top last:border-0 dark:border-slate-800/70">
+                            <td className="px-4 py-2 text-slate-400">{c.ordinal_position ?? '—'}</td>
+                            <td className="px-4 py-2 font-mono text-xs">{c.name}</td>
+                            <td className="px-4 py-2 font-mono text-xs text-slate-500">{c.data_type || '—'}</td>
+                            <td className="px-4 py-2">
+                              {canEdit ? (
+                                <>
+                                  <textarea
+                                    value={descVal}
+                                    onChange={(e) => patch((x) => { x.column_desc[c.name] = e.target.value })}
+                                    rows={descExpanded ? 6 : 2}
+                                    placeholder="Add description…"
+                                    className="w-full min-w-[180px] rounded border border-transparent bg-transparent px-1 py-0.5 text-xs hover:border-slate-200 focus:border-slate-300 focus:bg-white focus:outline-none dark:text-slate-300 dark:hover:border-slate-700 dark:focus:bg-slate-900"
+                                  />
+                                  {isLong && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedDesc((m) => ({ ...m, [c.name]: !descExpanded }))}
+                                      className="mt-0.5 text-[11px] font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+                                    >
+                                      {descExpanded ? 'Show less' : 'Show more'}
+                                    </button>
+                                  )}
+                                </>
+                              ) : (
+                                <>
+                                  <span className={cn('block whitespace-pre-wrap text-slate-600 dark:text-slate-300', !descExpanded && 'line-clamp-3')}>
+                                    {c.description || '—'}
+                                  </span>
+                                  {isLong && (
+                                    <button
+                                      type="button"
+                                      onClick={() => setExpandedDesc((m) => ({ ...m, [c.name]: !descExpanded }))}
+                                      className="mt-0.5 text-[11px] font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+                                    >
+                                      {descExpanded ? 'Show less' : 'Show more'}
+                                    </button>
+                                  )}
+                                </>
+                              )}
+                            </td>
+                            <td className="px-4 py-2">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {colTagItems.slice(0, 3).map((t) => (
+                                  <TagChip key={`${t.fqn}-${t.source}`} tag={t} onRemove={canEdit ? () => unassignTag(c.name, t) : undefined} />
+                                ))}
+                                {colTagItems.length > 3 && (
+                                  <MultiTagPicker
+                                    groups={groups}
+                                    assignedFqns={colAssignedFqns}
+                                    canManage={canWrite}
+                                    onAssign={(tag) => assignTag(c.name, { id: tag.id, mutually_exclusive: tag.mutually_exclusive })}
+                                    onToggle={(tag) => {
+                                      const active = colTagItems.find((t) => t.fqn === tag.fqn)
+                                      if (active) unassignTag(c.name, active)
+                                    }}
+                                    trigger={
+                                      <button type="button" className="rounded-full border border-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:border-slate-300 dark:border-slate-700">
+                                        +{colTagItems.length - 3} more
+                                      </button>
+                                    }
+                                  />
+                                )}
+                                {canEdit && (
+                                  <MultiTagPicker
+                                    groups={groups}
+                                    assignedFqns={colAssignedFqns}
+                                    canManage={canWrite}
+                                    onAssign={(tag) => assignTag(c.name, { id: tag.id, mutually_exclusive: tag.mutually_exclusive })}
+                                    onToggle={(tag) => {
+                                      const active = colTagItems.find((t) => t.fqn === tag.fqn)
+                                      if (active) unassignTag(c.name, active)
+                                    }}
+                                    trigger={
+                                      <button type="button" className="inline-flex h-6 items-center rounded-full border border-dashed border-slate-300 px-2 text-[10px] font-medium text-slate-500 hover:border-emerald-400 hover:text-emerald-700 dark:border-slate-700 dark:text-slate-400">
+                                        + Tag
+                                      </button>
+                                    }
+                                  />
+                                )}
+                              </div>
+                            </td>
+                            <td className="px-4 py-2">
+                              <div className="flex flex-wrap items-center gap-1">
+                                {colTerms.slice(0, 3).map((t) => (
+                                  <GlossaryChip key={t.link_id} term={t} onRemove={canEdit ? () => toggleGlossary(t.term_id, c.name) : undefined} />
+                                ))}
+                                {colTerms.length > 3 && (
+                                  <GlossaryTermPicker
+                                    terms={termsForPicker}
+                                    linkedIds={colLinkedIds}
+                                    onPick={(tid) => toggleGlossary(tid, c.name)}
+                                    onUnpick={(tid) => toggleGlossary(tid, c.name)}
+                                    trigger={
+                                      <button type="button" className="rounded-full border border-slate-200 px-1.5 py-0.5 text-[10px] font-medium text-slate-500 hover:border-slate-300 dark:border-slate-700">
+                                        +{colTerms.length - 3} more
+                                      </button>
+                                    }
+                                  />
+                                )}
+                                {pendingTerms.map((g) => {
+                                  const term = glossaryTerms.data?.terms.find((t) => t.id === g.term_id)
+                                  return <span key={`gt-${g.term_id}`} className="rounded-full border border-dashed border-emerald-400 px-1.5 py-0.5 text-[10px] text-emerald-700 dark:text-emerald-400">+ {term?.name ?? g.term_id}</span>
+                                })}
+                                {canEdit && (
+                                  <GlossaryTermPicker
+                                    terms={termsForPicker}
+                                    linkedIds={colLinkedIds}
+                                    onPick={(tid) => toggleGlossary(tid, c.name)}
+                                    onUnpick={(tid) => toggleGlossary(tid, c.name)}
+                                  />
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+
+          {tab === 'lineage' && (
+            <div className="space-y-4">
+              <ImpactCards impact={impact.data} />
+              <LineageFlowExplorer
+                key={`${id}-${depth}`}
+                graph={detail.data.graph}
+                focusAssetId={asset.id}
+                depth={depth}
+                onDepthChange={setDepth}
+                impact={impact.data ?? null}
+                showImpactCard={false}
+                onOpenAsset={(aid) => {
+                  const node = detail.data?.graph?.nodes?.find((n) => n.id === aid)
+                  if (node?.asset_key) navigate(`/table/${encodeURIComponent(node.asset_key)}/lineage`)
+                }}
+              />
+            </div>
+          )}
+
+          {tab === 'sql' && (
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="text-base">SQL</CardTitle>
+                {(compiledCode || rawCode) && (
+                  <div className="flex items-center gap-2">
+                    {compiledCode && (
+                      <div className="inline-flex rounded-full bg-slate-100 p-1 dark:bg-slate-800">
+                        {(['raw', 'compiled'] as const).map((m) => (
+                          <button
+                            key={m}
+                            type="button"
+                            disabled={m === 'compiled' ? !compiledCode : !rawCode}
+                            onClick={() => setSqlMode(m)}
+                            className={`rounded-full px-3 py-1 text-xs font-medium disabled:opacity-40 ${sqlMode === m ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100' : 'text-slate-500'}`}
+                          >
+                            {m === 'compiled' ? 'Compiled' : 'Raw'}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                    <Button size="sm" variant="outline" onClick={() => copy(activeSql, 'SQL')}>
+                      <Copy className="h-3.5 w-3.5" /> Copy SQL
+                    </Button>
+                  </div>
+                )}
+              </CardHeader>
+              <CardContent>
+                {activeSql ? (
+                  <pre className="max-h-[520px] overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">{activeSql}</pre>
+                ) : (
+                  <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500 dark:border-slate-700">
+                    No SQL recorded for this asset{asset.asset_type === 'source' || asset.asset_type === 'seed' ? ' (sources and seeds do not carry SQL)' : ''}.
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          )}
+
+          {tab === 'quality' && (
+            <QualityExplorer
+              fqn={asset.fqn || asset.asset_key}
+              assetId={asset.id}
+              extraHeader={
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                  <span>Attached dbt tests and manual assertions for this asset.</span>
+                  {qualitySummary.data && (
+                    <span className="ml-auto rounded-full bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
+                      {qualitySummary.data.pass}/{qualitySummary.data.total} passing
+                    </span>
+                  )}
+                </div>
+              }
+            />
+          )}
+
+          {tab === 'profile' && <ProfileTab profile={profile} dbtMeta={dbtMeta} />}
+
+          {tab === 'properties' && <PropertiesTab asset={asset} dbtMeta={dbtMeta} />}
+        </div>
+
+        <aside className="w-full space-y-4 xl:w-80 xl:shrink-0">
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm font-semibold text-slate-600 dark:text-slate-300">Tags {pendingBadge('asset_metadata_edit')}</CardTitle></CardHeader>
+            <CardContent className="space-y-2">
+              {assetTagItems.length === 0 && <p className="text-xs text-slate-500">No tags assigned.</p>}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {assetTagItems.map((t) => (
+                  <TagChip key={`${t.fqn}-${t.source}`} tag={t} onRemove={canEdit ? () => unassignTag(null, t) : undefined} />
+                ))}
+              </div>
+              {canEdit && (
+                <MultiTagPicker
+                  groups={groups}
+                  assignedFqns={assetAssignedFqns}
+                  canManage={canWrite}
+                  onAssign={(tag) => assignTag(null, { id: tag.id, mutually_exclusive: tag.mutually_exclusive })}
+                  onToggle={(tag) => {
+                    const active = assetTagItems.find((t) => t.fqn === tag.fqn)
+                    if (active) unassignTag(null, active)
+                  }}
+                  trigger={
+                    <button type="button" className="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-slate-300 px-2.5 text-[11px] font-medium text-slate-500 hover:border-emerald-400 hover:text-emerald-700 dark:border-slate-700 dark:text-slate-400">
+                      + Tag
+                    </button>
+                  }
+                />
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader className="pb-2"><CardTitle className="text-sm font-semibold text-slate-600 dark:text-slate-300">Glossary Terms</CardTitle></CardHeader>
+            <CardContent className="space-y-2">
+              {assetTermsLinked.length === 0 && <p className="text-xs text-slate-500">No asset-level glossary terms linked.</p>}
+              <div className="flex flex-wrap items-center gap-1.5">
+                {assetTermsLinked.map((t) => (
+                  <GlossaryChip key={t.link_id} term={t} onRemove={canEdit ? () => toggleGlossary(t.term_id, '') : undefined} />
+                ))}
+              </div>
+              {edits.glossary_add.filter((g) => !g.column_name).map((g) => {
+                const term = glossaryTerms.data?.terms.find((x) => x.id === g.term_id)
+                return (
+                  <div key={`gadd-${g.term_id}`} className="flex items-center gap-2 rounded-md border border-dashed border-emerald-400 p-1.5 text-xs">
+                    <span className="font-medium">{term?.name ?? g.term_id}</span>
+                    <span className="ml-auto text-emerald-600">pending</span>
+                  </div>
+                )
+              })}
+              {canEdit && (
+                <GlossaryTermPicker
+                  terms={termsForPicker}
+                  linkedIds={new Set([...assetTermsLinked.map((t) => t.term_id), ...edits.glossary_add.filter((g) => !g.column_name).map((g) => g.term_id)])}
+                  onPick={(tid) => toggleGlossary(tid, '')}
+                  onUnpick={(tid) => toggleGlossary(tid, '')}
+                  trigger={
+                    <button type="button" className="inline-flex h-7 items-center gap-1 rounded-full border border-dashed border-indigo-300 px-2.5 text-[11px] font-medium text-indigo-600 hover:border-indigo-400 hover:bg-indigo-50 dark:border-indigo-700 dark:text-indigo-300 dark:hover:bg-indigo-950/40">
+                      + Term
+                    </button>
+                  }
+                />
+              )}
+              <p className="text-[11px] text-slate-400">Column-level terms are edited inline in the Schema table.</p>
+            </CardContent>
+          </Card>
+
+          {!canEdit && <p className="text-xs text-slate-500">Your role has read-only access to this asset.</p>}
+        </aside>
+      </div>
+
+      {dirty && (
+        <div className="sticky bottom-0 z-30 -mx-4 border-t border-slate-200 bg-white/90 px-4 py-3 shadow-[0_-4px_12px_rgba(0,0,0,0.06)] backdrop-blur md:-mx-6 md:px-6 dark:border-slate-700 dark:bg-slate-900/90">
+          <div className="flex flex-wrap items-center gap-3">
+            <span className="text-sm font-medium">{dirtyCount} unsaved change{dirtyCount === 1 ? '' : 's'}</span>
+            {saveError && <span className="text-xs text-red-600">{saveError}</span>}
+            <div className="ml-auto flex gap-2">
+              <Button variant="outline" disabled={save.isPending} onClick={() => { setEdits(emptyEdits); setSaveError(null) }}>Discard</Button>
+              <Button disabled={save.isPending} onClick={() => save.mutate()}>
+                {save.isPending ? 'Saving…' : canDirect ? 'Save Changes' : 'Submit for Approval'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function propEntries(obj: Record<string, unknown> | undefined): Array<[string, unknown]> {
+  if (!obj) return []
+  return Object.entries(obj).filter(([, v]) => v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0) && !(typeof v === 'object' && !Array.isArray(v) && Object.keys(v as object).length === 0))
+}
+
+function PropGroup({ title, entries }: { title: string; entries: Array<[string, unknown]> }) {
+  if (entries.length === 0) return null
+  return (
+    <Card>
+      <CardHeader className="pb-2"><CardTitle className="text-sm font-semibold text-slate-600 dark:text-slate-300">{title}</CardTitle></CardHeader>
+      <CardContent className="grid grid-cols-1 gap-x-6 gap-y-2.5 sm:grid-cols-2 lg:grid-cols-3">
+        {entries.map(([k, v]) => (
+          <div key={k} className="min-w-0">
+            <div className="text-[11px] uppercase tracking-wide text-slate-400">{k}</div>
+            <div className="break-words text-xs text-slate-700 dark:text-slate-300">
+              {typeof v === 'object' ? <code className="break-all font-mono">{JSON.stringify(v)}</code> : String(v)}
+            </div>
+          </div>
+        ))}
+      </CardContent>
+    </Card>
+  )
+}
+
+function PropertiesTab({
+  asset,
+  dbtMeta,
+}: {
+  asset: { platform: string; database_name?: string; schema_name?: string; name: string; materialization?: string | null; meta?: Record<string, unknown>; latest_run_status?: string | null; latest_run_at?: string | null; latest_run_duration_ms?: number | null; dbt_unique_id?: string | null; package_name?: string | null; description?: string; tags?: string[]; asset_type: string }
+  dbtMeta: DbtMeta
+}) {
+  const dbt = dbtMeta.dbt ?? {}
+  const customMeta: Array<[string, unknown]> = []
+  const customKeys = ['data_product', 'data_domain', 'data_owner', 'source_system', 'dq_filter']
+  const rawMeta = (typeof dbt.meta === 'object' && dbt.meta ? dbt.meta : typeof dbtMeta.raw_meta === 'object' && dbtMeta.raw_meta ? (dbtMeta.raw_meta as Record<string, unknown>) : {}) as Record<string, unknown>
+  for (const k of customKeys) {
+    if (rawMeta[k] !== undefined && rawMeta[k] !== null && rawMeta[k] !== '') customMeta.push([k, rawMeta[k]])
+  }
+  for (const [k, v] of propEntries(rawMeta)) {
+    if (!customKeys.includes(k)) customMeta.push([k, v])
+  }
+  const configEntries = propEntries(dbt.config)
+  const fileEntries: Array<[string, unknown]> = []
+  for (const key of ['original_file_path', 'patch_path', 'relation_name', 'fqn', 'checksum', 'refs', 'sources', 'uid'] as const) {
+    if (dbt[key] !== undefined && dbt[key] !== null && dbt[key] !== '' && !(Array.isArray(dbt[key]) && (dbt[key] as unknown[]).length === 0)) {
+      fileEntries.push([key, dbt[key]])
+    }
+  }
+  const projectEntries = propEntries(dbt.project)
+  const coreEntries: Array<[string, unknown]> = (
+    [
+      ['asset_type', asset.asset_type],
+      ['platform', asset.platform],
+      ['database', asset.database_name ?? ''],
+      ['schema', asset.schema_name ?? ''],
+      ['name', asset.name],
+      ['materialization', asset.materialization ?? ''],
+      ['dbt_unique_id', asset.dbt_unique_id ?? ''],
+      ['package_name', asset.package_name ?? ''],
+      ['latest_run_status', asset.latest_run_status ?? ''],
+      ['latest_run_at', asset.latest_run_at ? formatDateTime(asset.latest_run_at) : ''],
+      ['latest_run_duration_ms', asset.latest_run_duration_ms ?? ''],
+    ] as Array<[string, unknown]>
+  ).filter(([, v]) => v !== '' && v !== null && v !== undefined)
+
+  return (
+    <div className="space-y-4">
+      <PropGroup title="Model" entries={coreEntries} />
+      <PropGroup title="dbt config" entries={configEntries} />
+      <PropGroup title="Custom meta (data product, domain, owner, source system, dq filter)" entries={customMeta} />
+      <PropGroup title="File & project info" entries={[...fileEntries, ...projectEntries]} />
+    </div>
+  )
+}
+
+function statValue(stats: Record<string, unknown> | undefined, key: string): unknown {
+  if (!stats) return undefined
+  const entry = stats[key]
+  if (entry && typeof entry === 'object' && 'value' in (entry as Record<string, unknown>)) {
+    return (entry as Record<string, unknown>).value
+  }
+  return entry
+}
+
+function ProfileTab({
+  profile,
+  dbtMeta,
+}: {
+  profile: {
+    isLoading: boolean
+    data?: {
+      has_profile: boolean
+      has_stats?: boolean
+      row_count?: number | null
+      size_bytes?: number | null
+      profiled_at?: string | null
+      last_modified?: string | null
+      column_stats?: Record<string, unknown>
+      catalog_stats?: Record<string, unknown>
+      columns?: Array<{ name?: string; data_type?: string; ordinal_position?: number; description?: string }>
+    }
+  }
+  dbtMeta: DbtMeta
+}) {
+  const [rawOpen, setRawOpen] = useState(false)
+  if (profile.isLoading) return <Card><CardContent className="p-6 text-sm text-slate-500">Loading profile…</CardContent></Card>
+  const data = profile.data
+  if (!data || (!data.has_profile && !data.has_stats && !(data.columns && data.columns.length > 0))) {
+    return (
+      <Card>
+        <CardContent className="rounded-lg p-8 text-center">
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">No profiling data yet</p>
+          <p className="mt-1 text-xs text-slate-500">Row counts, sizes, and column metadata appear after ingesting a dbt catalog.json or a warehouse profile.</p>
+        </CardContent>
+      </Card>
+    )
+  }
+  const stats = data.catalog_stats ?? (dbtMeta.dbt?.catalog_stats as Record<string, unknown> | undefined)
+  const rowCount = data.row_count ?? (typeof statValue(stats, 'row_count') === 'number' ? (statValue(stats, 'row_count') as number) : null)
+  const sizeBytes = data.size_bytes ?? (typeof statValue(stats, 'bytes') === 'number' ? (statValue(stats, 'bytes') as number) : null)
+  const lastModified = data.last_modified ?? (typeof statValue(stats, 'last_modified') === 'string' ? (statValue(stats, 'last_modified') as string) : null)
+  const hasStats = data.has_stats ?? Boolean(stats)
+  const columns = (data.columns ?? []).map((c) => ({ name: c.name ?? '', data_type: c.data_type, ordinal_position: c.ordinal_position, description: c.description }))
+
+  const kpi = (label: string, value: string, sub?: string, title?: string) => (
+    <Card>
+      <CardContent className="p-4">
+        <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">{label}</div>
+        <div className="mt-1 text-2xl font-bold tabular-nums leading-8 text-slate-900 dark:text-slate-100" title={title}>{value}</div>
+        {sub && <div className="mt-0.5 text-[11px] text-slate-500">{sub}</div>}
+      </CardContent>
+    </Card>
+  )
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-5">
+        {kpi('Row count', formatCompactNumber(rowCount), rowCount != null ? rowCount.toLocaleString() : undefined, rowCount != null ? rowCount.toLocaleString() : undefined)}
+        {kpi('Table size', formatBytes(sizeBytes), sizeBytes != null ? `${sizeBytes.toLocaleString()} bytes` : undefined, sizeBytes != null ? `${sizeBytes.toLocaleString()} bytes` : undefined)}
+        {kpi('Last modified', lastModified || '—', undefined, lastModified ?? undefined)}
+        {kpi('Profiled at', data.profiled_at ? relativeTime(data.profiled_at) : '—', data.profiled_at ? formatDateTime(data.profiled_at) : undefined, data.profiled_at ? formatDateTime(data.profiled_at) : undefined)}
+        <Card>
+          <CardContent className="flex h-full flex-col justify-center p-4">
+            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Status</div>
+            <div className="mt-1">
+              <Badge variant="palette" className={hasStats
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+                : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'}>
+                {hasStats ? 'Has Stats' : 'No Stats'}
+              </Badge>
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      <Card>
+        <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
+          <CardTitle className="text-sm font-semibold text-slate-600 dark:text-slate-300">Column Stats</CardTitle>
+          <span className="text-[11px] text-slate-400">{columns.length} column{columns.length === 1 ? '' : 's'} from catalog.json</span>
+        </CardHeader>
+        <CardContent className="p-0">
+          <div className="overflow-x-auto">
+            <table className="w-full text-sm">
+              <thead className="border-b border-slate-200 bg-slate-50 text-left text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-900/60">
+                <tr>
+                  <th className="px-4 py-2.5 font-medium">#</th>
+                  <th className="px-4 py-2.5 font-medium">Column</th>
+                  <th className="px-4 py-2.5 font-medium">Type</th>
+                  <th className="px-4 py-2.5 font-medium">Description / Comment</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {columns.length === 0 && (
+                  <tr><td colSpan={4} className="px-4 py-8 text-center text-slate-500">No column metadata recorded.</td></tr>
+                )}
+                {columns.map((c, idx) => (
+                  <tr key={c.name}>
+                    <td className="px-4 py-2 text-slate-400 tabular-nums">{c.ordinal_position ?? idx + 1}</td>
+                    <td className="px-4 py-2 font-mono text-xs">{c.name}</td>
+                    <td className="px-4 py-2 font-mono text-xs text-slate-500">{c.data_type || '—'}</td>
+                    <td className="px-4 py-2 text-xs text-slate-600 dark:text-slate-300">{c.description || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+
+      <div className="rounded-lg border border-slate-200 dark:border-slate-800">
+        <button
+          type="button"
+          onClick={() => setRawOpen((o) => !o)}
+          aria-expanded={rawOpen}
+          className="flex w-full items-center justify-between px-4 py-2.5 text-left text-xs font-semibold text-slate-600 hover:bg-slate-50 dark:text-slate-300 dark:hover:bg-slate-800/50"
+        >
+          <span>Raw catalog stats JSON</span>
+          <span className="text-slate-400">{rawOpen ? '−' : '+'}</span>
+        </button>
+        {rawOpen && (
+          <pre className="max-h-72 overflow-auto border-t border-slate-200 bg-slate-50 p-3 font-mono text-[11px] leading-relaxed dark:border-slate-800 dark:bg-slate-950">
+            {JSON.stringify(data.catalog_stats ?? data.column_stats ?? {}, null, 2)}
+          </pre>
+        )}
+      </div>
+    </div>
+  )
+}
+
+function ImpactCards({ impact }: { impact?: ImpactSummary | null }) {
+  if (!impact) return null
+  return (
+    <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+      <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+        <div className="text-[11px] text-slate-500">Downstream assets</div>
+        <div className="mt-0.5 text-xl font-bold tabular-nums">{impact.total_downstream_assets}</div>
+      </div>
+      <div className={`rounded-lg border p-3 ${impact.pii_impacted_count > 0 ? 'border-rose-200 bg-rose-50 dark:border-rose-900 dark:bg-rose-950/40' : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'}`}>
+        <div className="text-[11px] text-slate-500">PII impacted</div>
+        <div className="mt-0.5 text-xl font-bold tabular-nums">{impact.pii_impacted_count}</div>
+      </div>
+      <div className={`rounded-lg border p-3 ${impact.verified_impacted_count > 0 ? 'border-amber-200 bg-amber-50 dark:border-amber-900 dark:bg-amber-950/40' : 'border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-900'}`}>
+        <div className="text-[11px] text-slate-500">Verified impacted</div>
+        <div className="mt-0.5 text-xl font-bold tabular-nums">{impact.verified_impacted_count}</div>
+      </div>
+      <div className="rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+        <div className="text-[11px] text-slate-500">Max depth</div>
+        <div className="mt-0.5 text-xl font-bold tabular-nums">{impact.max_depth}</div>
+      </div>
+    </div>
+  )
+}
+
+function DetailSkeleton() {
+  return (
+    <div className="animate-pulse space-y-4">
+      <div className="h-3 w-48 rounded bg-slate-200 dark:bg-slate-800" />
+      <div className="h-36 rounded-xl bg-slate-100 dark:bg-slate-800/60" />
+      <div className="grid gap-4 lg:grid-cols-3">
+        <div className="h-64 rounded-xl bg-slate-100 lg:col-span-2 dark:bg-slate-800/60" />
+        <div className="h-64 rounded-xl bg-slate-100 dark:bg-slate-800/60" />
+      </div>
+    </div>
+  )
+}
+

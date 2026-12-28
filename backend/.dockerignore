@@ -1,0 +1,8 @@
+# Build context: ./backend
+.git
+.idea
+*.iml
+bin/
+coverage.out
+.env
+.env.*

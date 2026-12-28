@@ -1,0 +1,314 @@
+import type { components } from './schema'
+
+export type Schema = components['schemas']
+export type MeResponse = Schema['MeResponse']
+export type RoleBinding = Schema['RoleBinding']
+export type DomainPermission = Schema['DomainPermission']
+export type AdminOverview = Schema['AdminOverview']
+export type AdminUser = Schema['AdminUser']
+export type AdminRole = Schema['AdminRole']
+export type AdminPermission = Schema['AdminPermission']
+export type DevLoginUser = Schema['DevLoginUser']
+export type PingJobResponse = Schema['PingJobResponse']
+export type ErrorEnvelope = Schema['ErrorEnvelope']
+export type CatalogAssetListResponse = Schema['CatalogAssetListResponse']
+export type CatalogAssetListItem = Schema['CatalogAssetListItem']
+export type CatalogAssetDetail = Schema['CatalogAssetDetail']
+export type CatalogSummary = Schema['CatalogSummary']
+export type LineageNode = Schema['LineageNode']
+export type LineageGraph = Schema['LineageGraph']
+export type GraphNode = Schema['GraphNode']
+
+const API_BASE = '/api/v1'
+
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
+  readonly requestId?: string
+  readonly details?: Array<{ path?: string; message?: string }>
+
+  constructor(status: number, envelope: ErrorEnvelope) {
+    super(envelope.error.message)
+    this.name = 'ApiError'
+    this.status = status
+    this.code = envelope.error.code
+    this.requestId = envelope.error.request_id
+    this.details = envelope.error.details
+  }
+}
+
+function errorEnvelope(res: Response, text: string): ErrorEnvelope {
+  if (text) {
+    try {
+      const data: unknown = JSON.parse(text)
+      if (data && typeof data === 'object' && 'error' in data) {
+        return data as ErrorEnvelope
+      }
+    } catch {
+      // Proxy/server may return an HTML error page (e.g. Nginx 413); fall through to a readable envelope.
+    }
+  }
+  const fallbackCode =
+    res.status === 413
+      ? 'payload_too_large'
+      : res.status === 401
+        ? 'unauthenticated'
+        : res.status === 403
+          ? 'forbidden'
+          : res.status === 404
+            ? 'not_found'
+            : 'unknown_error'
+  const fallbackMessage =
+    res.status === 413
+      ? 'Request too large — the payload exceeds the server upload limit.'
+      : res.statusText || 'Request failed'
+  return { error: { code: fallbackCode, message: fallbackMessage } }
+}
+
+async function request<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    credentials: 'include',
+    headers: { 'Content-Type': 'application/json', ...(init?.headers ?? {}) },
+    ...init,
+  })
+  if (res.status === 204) {
+    return undefined as T
+  }
+  const text = await res.text()
+  let data: unknown
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = undefined
+    }
+  }
+  if (!res.ok) {
+    throw new ApiError(res.status, errorEnvelope(res, text))
+  }
+  return data as T
+}
+
+export interface CatalogListParams {
+  q?: string
+  domain?: string
+  asset_type?: string
+  platform?: string
+  service?: string
+  database?: string
+  schema?: string
+  data_product?: string
+  run_status?: string
+  tag?: string
+  certification?: string
+  pii?: boolean
+  sort?: string
+  limit?: number
+  offset?: number
+}
+
+export interface QualityListParams {
+  domain?: string
+  service?: string
+  status?: string
+  asset_id?: string
+  fqn?: string
+  dimension?: string
+  severity?: string
+  blocking?: boolean
+  level?: string
+  q?: string
+  page?: number
+  page_size?: number
+  limit?: number
+  offset?: number
+}
+
+export interface AdminUsersParams {
+  q?: string
+  role?: string
+  status?: string
+  limit?: number
+  offset?: number
+}
+
+export interface UserBindingInput {
+  role_name: string
+  domain_id?: string | null
+}
+
+function toQuery(params: Record<string, string | number | boolean | undefined>): string {
+  const sp = new URLSearchParams()
+  for (const [k, v] of Object.entries(params)) {
+    if (v !== undefined && v !== '') sp.set(k, String(v))
+  }
+  const s = sp.toString()
+  return s ? `?${s}` : ''
+}
+
+export const api = {
+  me: () => request<MeResponse>('/me'),
+  devLoginUsers: () => request<{ users: DevLoginUser[] }>('/auth/login'),
+  devLogin: (email: string) =>
+    request<MeResponse>('/auth/dev-login', { method: 'POST', body: JSON.stringify({ email }) }),
+  logout: () => request<void>('/auth/logout', { method: 'POST' }),
+  adminOverview: () => request<AdminOverview>('/admin/overview'),
+  adminUsers: (params: AdminUsersParams = {}) =>
+    request<{ users: AdminUser[]; total: number; limit: number; offset: number }>(`/admin/users${toQuery({ ...params })}`),
+  adminUserCreate: (body: { email: string; display_name: string; is_active?: boolean; bindings?: UserBindingInput[] }) =>
+    request<AdminUser>('/admin/users', { method: 'POST', body: JSON.stringify(body) }),
+  adminUserPatch: (id: string, body: { email?: string; display_name?: string; is_active?: boolean; bindings?: UserBindingInput[] }) =>
+    request<AdminUser>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  adminUserDelete: (id: string) => request<void>(`/admin/users/${id}`, { method: 'DELETE' }),
+  adminRoles: () => request<{ roles: AdminRole[] }>('/admin/roles'),
+  adminPermissions: () => request<{ permissions: AdminPermission[] }>('/admin/permissions'),
+  ping: () => request<PingJobResponse>('/jobs/ping', { method: 'POST' }),
+  catalogAssets: (params: CatalogListParams = {}) =>
+    request<CatalogAssetListResponse>(`/catalog/assets${toQuery({ ...params })}`),
+  catalogAssetDetail: (id: string, depth = 5) =>
+    request<CatalogAssetDetail>(`/catalog/assets/${id}${toQuery({ depth })}`),
+  catalogAssetByFqn: (fqn: string, depth = 5) =>
+    request<CatalogAssetDetail>(`/catalog/assets/by-fqn/${encodeURIComponent(fqn)}${toQuery({ depth })}`),
+  catalogSummary: () => request<CatalogSummary>('/catalog/summary'),
+  glossaryTerms: (p: { q?: string; domain?: string; status?: string; limit?: number; offset?: number } = {}) =>
+    request<GlossaryTermList>(`/glossary/terms${toQuery({ ...p })}`),
+  glossaryTerm: (id: string) => request<GlossaryTermDetail>(`/glossary/terms/${id}`),
+  glossaryCreate: (body: GlossaryTermCreate) =>
+    request<ApprovalCreated>('/glossary/terms', { method: 'POST', body: JSON.stringify(body) }),
+  glossaryProposeUpdate: (id: string, body: Record<string, unknown>) =>
+    request<ApprovalCreated>(`/glossary/terms/${id}/propose-update`, { method: 'POST', body: JSON.stringify(body) }),
+  glossaryProposeDeprecate: (id: string, baseVersion: number) =>
+    request<ApprovalCreated>(`/glossary/terms/${id}/propose-deprecate`, {
+      method: 'POST',
+      body: JSON.stringify({ base_version: baseVersion }),
+    }),
+  glossaryAddLink: (id: string, body: { asset_id: string; column_name?: string | null }) =>
+    request<{ id: string; term_id: string; asset_id: string; column_name: string }>(
+      `/glossary/terms/${id}/links`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  glossaryRemoveLink: (id: string, linkId: string) =>
+    request<void>(`/glossary/terms/${id}/links/${linkId}`, { method: 'DELETE' }),
+  classifications: () => request<{ classifications: Classification[] }>('/governance/classifications'),
+  governanceUsers: () => request<{ users: { id: string; email: string; display_name: string; is_active?: boolean }[] }>('/governance/users'),
+  governanceScorecard: (domain?: string) =>
+    request<GovernanceScorecard>(`/governance/scorecard${toQuery({ domain })}`),
+  assetGovernanceRequest: (assetId: string, body: AssetGovernanceRequest) =>
+    request<ApprovalCreated>(`/catalog/assets/${assetId}/governance-requests`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  approvals: (p: { status?: string; domain?: string; mine?: boolean; actionable_only?: boolean; limit?: number; offset?: number } = {}) =>
+    request<ApprovalList>(`/approvals${toQuery({ ...p })}`),
+  approval: (id: string) => request<ApprovalDetail>(`/approvals/${id}`),
+  approvalDecision: (id: string, decision: 'approve' | 'reject', comment?: string) =>
+    request<{ request_id: string; status: string }>(`/approvals/${id}/decision`, {
+      method: 'POST',
+      body: JSON.stringify({ decision, comment }),
+    }),
+  approvalCancel: (id: string) =>
+    request<{ request_id: string; status: string }>(`/approvals/${id}/cancel`, { method: 'POST' }),
+  adminDomains: () => request<{ domains: AdminDomain[] }>('/admin/domains'),
+  adminDomainCreate: (body: DomainCreate) =>
+    request<AdminDomain>('/admin/domains', { method: 'POST', body: JSON.stringify(body) }),
+  adminDomainPatch: (id: string, body: DomainPatch) =>
+    request<AdminDomain>(`/admin/domains/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  adminDomainDelete: (id: string) => request<void>(`/admin/domains/${id}`, { method: 'DELETE' }),
+  adminBindingCreate: (userId: string, body: { role_name: string; domain_id?: string | null }) =>
+    request<{ id: string; user_id: string; role: string; domain_id: string | null }>(`/admin/users/${userId}/bindings`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  adminBindingDelete: (userId: string, bindingId: string) =>
+    request<void>(`/admin/users/${userId}/bindings/${bindingId}`, { method: 'DELETE' }),
+  ingestionRuns: (p: { limit?: number; offset?: number; source_type?: string; status?: string } = {}) =>
+    request<{ runs: IngestionRun[]; total: number; limit: number; offset: number }>(`/ingestion/runs${toQuery({ ...p })}`),
+  ingestionDbtUpload: async (form: FormData) => {
+    const res = await fetch('/api/v1/ingestion/dbt/upload', { method: 'POST', credentials: 'include', body: form })
+    const text = await res.text()
+    let data: unknown
+    if (text) {
+      try {
+        data = JSON.parse(text)
+      } catch {
+        data = undefined
+      }
+    }
+    if (!res.ok) {
+      throw new ApiError(res.status, errorEnvelope(res, text))
+    }
+    return data as IngestionUploadAccepted
+  },
+  assetImpact: (id: string, depth = 5, column?: string) =>
+    request<ImpactSummary>(`/catalog/assets/${id}/impact${toQuery({ depth, column })}`),
+  assetEdits: (id: string, body: AssetEditRequest) =>
+    request<{ mode: string; approval_request_id?: string; edit_version?: number; status?: string }>(
+      `/catalog/assets/${id}/edits`,
+      { method: 'POST', body: JSON.stringify(body) },
+    ),
+  assetQualitySummary: (id: string) =>
+    request<QualitySummary>(`/catalog/assets/${id}/quality-summary`),
+  qualityAssertionsForFqn: (p: QualityListParams = {}) =>
+    request<QualityAssertionList>(`/quality/assertions${toQuery({ ...p })}`),
+  assetProfile: (id: string) => request<AssetProfile>(`/catalog/assets/${id}/profile`),
+  qualityAssertions: (p: QualityListParams = {}) =>
+    request<QualityAssertionList>(`/quality/assertions${toQuery({ ...p })}`),
+  qualitySummary: (p: QualityListParams = {}) =>
+    request<QualitySummary>(`/quality/summary${toQuery({ ...p })}`),
+  qualityCreate: (body: Record<string, unknown>) =>
+    request<QualityAssertion>('/quality/assertions', { method: 'POST', body: JSON.stringify(body) }),
+  // Unified tags (Fase 3.10)
+  tagGroups: () => request<{ groups: TagGroup[] }>('/tag-groups'),
+  tagGroupCreate: (body: TagGroupCreate) =>
+    request<TagGroup>('/tag-groups', { method: 'POST', body: JSON.stringify(body) }),
+  tagGroupPatch: (id: string, body: TagGroupPatch) =>
+    request<TagGroup>(`/tag-groups/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  tagGroupDelete: (id: string) => request<void>(`/tag-groups/${id}`, { method: 'DELETE' }),
+  tags: (p: { group_id?: string; group_slug?: string; q?: string } = {}) =>
+    request<{ tags: Tag[] }>(`/tags${toQuery({ ...p })}`),
+  tagCreate: (body: TagCreate) => request<Tag>('/tags', { method: 'POST', body: JSON.stringify(body) }),
+  tagPatch: (id: string, body: TagPatch) =>
+    request<Tag>(`/tags/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  tagDelete: (id: string) => request<void>(`/tags/${id}`, { method: 'DELETE' }),
+  assetTagAssign: (assetId: string, body: { tag_id: string; column_name?: string | null; replace_in_group?: boolean }) =>
+    request<{ asset_id: string; column_name: string; tag: Record<string, unknown> }>(`/catalog/assets/${assetId}/tags`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
+  assetTagUnassign: (assetId: string, tagId: string, columnName?: string) =>
+    request<void>(`/catalog/assets/${assetId}/tags/${tagId}${toQuery({ column_name: columnName })}`, { method: 'DELETE' }),
+}
+
+export type GlossaryTerm = Schema['GlossaryTerm']
+export type GlossaryTermList = Schema['GlossaryTermList']
+export type GlossaryTermDetail = Schema['GlossaryTermDetail']
+export type GlossaryTermLink = Schema['GlossaryTermLink']
+export type Classification = Schema['Classification']
+export type GovernanceScorecard = Schema['GovernanceScorecard']
+export type ApprovalList = Schema['ApprovalList']
+export type ApprovalRequestItem = Schema['ApprovalRequestItem']
+export type ApprovalDetail = Schema['ApprovalDetail']
+export type ApprovalStep = Schema['ApprovalStep']
+export type ApprovalCreated = Schema['ApprovalCreated']
+export type AssetGovernanceRequest = Schema['AssetGovernanceRequest']
+export type GlossaryTermCreate = Schema['GlossaryTermCreate']
+export type ImpactSummary = Schema['ImpactSummary']
+export type ImpactedAsset = Schema['ImpactSummary']['impacted_assets'][number]
+export type AssetEditRequest = Schema['AssetEditRequest']
+export type QualityAssertion = Schema['QualityAssertion']
+export type QualityAssertionList = Schema['QualityAssertionList']
+export type QualitySummary = Schema['QualitySummary']
+export type AssetProfile = Schema['AssetProfile']
+export type AdminDomain = Schema['AdminDomain']
+export type DomainCreate = Schema['DomainCreate']
+export type DomainPatch = Schema['DomainPatch']
+export type IngestionRun = Schema['IngestionRun']
+export type IngestionUploadAccepted = Schema['IngestionUploadAccepted']
+export type TagItem = Schema['TagItem']
+export type Tag = Schema['Tag']
+export type TagGroup = Schema['TagGroup']
+export type TagGroupCreate = Schema['TagGroupCreate']
+export type TagGroupPatch = Schema['TagGroupPatch']
+export type TagCreate = Schema['TagCreate']
+export type TagPatch = Schema['TagPatch']
+

@@ -1,0 +1,19 @@
+# Local env & secrets
+.env
+.env.*
+!.env.example
+
+# Build artifacts
+backend/bin/
+backend/coverage.out
+frontend/dist/
+frontend/node_modules/
+worker/.venv/
+worker/.pytest_cache/
+**/__pycache__/
+*.pyc
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store

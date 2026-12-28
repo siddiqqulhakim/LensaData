@@ -1,0 +1,261 @@
+package catalog
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	sqlcdb "lensadata/backend/internal/db"
+)
+
+// QueriesFacet is the structured query-history payload carried in metadata.lensadata_queries.
+type QueriesFacet struct {
+	BatchIndex int             `json:"batch_index"`
+	BatchTotal int             `json:"batch_total"`
+	IsFinal    bool            `json:"is_final"`
+	Queries    []QueryLineage  `json:"queries"`
+}
+
+type QueryLineage struct {
+	QueryID       string             `json:"query_id"`
+	Dialect       string             `json:"dialect"`
+	ExecutedAt    string             `json:"executed_at"`
+	TargetAssetKey string            `json:"target_asset_key"`
+	TargetAsset   QueryTargetAsset   `json:"target_asset"`
+	TableEdges    []DbtEdge          `json:"table_edges"`
+	ColumnEdges   []DbtColumnEdge    `json:"column_edges"`
+}
+
+type QueryTargetAsset struct {
+	AssetKey   string            `json:"asset_key"`
+	Platform   string            `json:"platform"`
+	Database   string            `json:"database"`
+	Schema     string            `json:"schema"`
+	Name       string            `json:"name"`
+	AssetType  string            `json:"asset_type"`
+	Description string           `json:"description"`
+	DomainSlug string            `json:"domain_slug"`
+	Columns    []QueryAssetColumn `json:"columns"`
+}
+
+type QueryAssetColumn struct {
+	Name     string `json:"name"`
+	DataType string `json:"data_type"`
+}
+
+// IngestQueriesBatch upserts target assets (as table/view), lineage edges and column edges
+// derived from query history. It also records an ingestion_run with source_type 'query_history'.
+func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType string, facet QueriesFacet) (IngestResult, error) {
+	q := sqlcdb.New(tx)
+	res := IngestResult{}
+
+	uploaded := 0
+	edges := 0
+	colEdges := 0
+	for _, ql := range facet.Queries {
+		targetKey, err := normalizeKey(ql.TargetAssetKey)
+		if err != nil {
+			if ql.TargetAsset.AssetKey == "" {
+				continue
+			}
+			targetKey, err = normalizeKey(ql.TargetAsset.AssetKey)
+			if err != nil {
+				return IngestResult{}, err
+			}
+		}
+		ta := ql.TargetAsset
+		seg := splitKey(targetKey)
+		platform := strings.ToLower(strings.TrimSpace(ta.Platform))
+		if platform == "" {
+			platform = seg[0]
+		}
+		databaseName := strings.TrimSpace(ta.Database)
+		if databaseName == "" {
+			databaseName = seg[1]
+		}
+		schemaName := strings.TrimSpace(ta.Schema)
+		if schemaName == "" {
+			schemaName = seg[2]
+		}
+		name := strings.TrimSpace(ta.Name)
+		if name == "" {
+			name = seg[3]
+		}
+		assetType := strings.TrimSpace(ta.AssetType)
+		if assetType == "" {
+			assetType = "table"
+		}
+		domainSlug := strings.TrimSpace(ta.DomainSlug)
+		if domainSlug == "" {
+			domainSlug = defaultDomain
+		}
+		domainID, derr := resolveDomainID(ctx, q, domainSlug)
+		if derr != nil {
+			return IngestResult{}, derr
+		}
+		cols := make([]DbtColumn, 0, len(ta.Columns))
+		for _, c := range ta.Columns {
+			cols = append(cols, DbtColumn{Name: c.Name, DataType: c.DataType})
+		}
+		a := DbtAsset{
+			AssetKey:    targetKey,
+			Platform:    platform,
+			Database:    databaseName,
+			Schema:      schemaName,
+			Name:        name,
+			AssetType:   assetType,
+			Description: ta.Description,
+			DomainSlug:  domainSlug,
+			Columns:     cols,
+			Tags:        []string{},
+		}
+		assetID, aerr := upsertAsset(ctx, q, a, func(string) (pgtype.UUID, error) { return domainID, nil })
+		if aerr != nil {
+			return IngestResult{}, fmt.Errorf("upsert query target %q: %w", targetKey, aerr)
+		}
+		for _, c := range cols {
+			if cerr := upsertColumn(ctx, q, assetID, c); cerr != nil {
+				return IngestResult{}, cerr
+			}
+		}
+		uploaded++
+
+		for _, e := range ql.TableEdges {
+			skey, serr := normalizeKey(e.SourceAssetKey)
+			if serr != nil {
+				return IngestResult{}, serr
+			}
+			tkey, terr := normalizeKey(e.TargetAssetKey)
+			if terr != nil {
+				return IngestResult{}, terr
+			}
+			srcID, err := q.GetCatalogAssetIDByKey(ctx, skey)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					// Stub upstream asset for query-history edges.
+					sseg := splitKey(skey)
+					dID, derr := resolveDomainID(ctx, q, defaultDomain)
+					if derr != nil {
+						return IngestResult{}, derr
+					}
+					srcID, err = q.UpsertStubAsset(ctx, sqlcdb.UpsertStubAssetParams{
+						AssetKey: skey, Platform: defaultPlatform, ServiceName: sseg[0], DatabaseName: sseg[1], SchemaName: sseg[2], Name: sseg[3], DomainID: dID,
+					})
+					if err != nil {
+						return IngestResult{}, err
+					}
+				} else {
+					return IngestResult{}, err
+				}
+			}
+			tgtID, err := q.GetCatalogAssetIDByKey(ctx, tkey)
+			if err != nil {
+				return IngestResult{}, err
+			}
+			if _, err := q.InsertLineageEdge(ctx, sqlcdb.InsertLineageEdgeParams{
+				SourceAssetID: srcID, TargetAssetID: tgtID, EdgeSource: "query_history",
+			}); err != nil {
+				return IngestResult{}, err
+			}
+			edges++
+		}
+		for _, ce := range ql.ColumnEdges {
+			skey, serr := normalizeKey(ce.SourceAssetKey)
+			if serr != nil {
+				return IngestResult{}, serr
+			}
+			tkey, terr := normalizeKey(ce.TargetAssetKey)
+			if terr != nil {
+				return IngestResult{}, terr
+			}
+			srcID, err := q.GetCatalogAssetIDByKey(ctx, skey)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					continue
+				}
+				return IngestResult{}, err
+			}
+			tgtID, err := q.GetCatalogAssetIDByKey(ctx, tkey)
+			if err != nil {
+				if errors.Is(err, pgx.ErrNoRows) {
+					continue
+				}
+				return IngestResult{}, err
+			}
+			tr := strings.TrimSpace(ce.Transform)
+			if tr == "" {
+				tr = "SQL"
+			}
+			if _, err := q.InsertLineageColumnEdge(ctx, sqlcdb.InsertLineageColumnEdgeParams{
+				FromAssetID: srcID, FromColumn: strings.TrimSpace(ce.SourceColumn),
+				ToAssetID: tgtID, ToColumn: strings.TrimSpace(ce.TargetColumn),
+				EdgeSource: "query_history", Transform: tr,
+			}); err != nil {
+				return IngestResult{}, err
+			}
+			colEdges++
+		}
+	}
+
+	// ingestion_runs row for the query history batch.
+	summary, _ := json.Marshal(map[string]any{"queries": len(facet.Queries), "batch_index": facet.BatchIndex})
+	run, err := q.GetIngestionRunForUpdate(ctx, runID)
+	if err != nil {
+		if !errors.Is(err, pgx.ErrNoRows) {
+			return IngestResult{}, err
+		}
+		inserted, ierr := q.InsertIngestionRun(ctx, sqlcdb.InsertIngestionRunParams{
+			SourceType: "query_history", RunID: runID, Producer: producer, Status: "completed", Summary: summary,
+		})
+		if ierr != nil {
+			return IngestResult{}, ierr
+		}
+		run.ID = inserted.ID
+		run.Summary = inserted.Summary
+		run.Status = inserted.Status
+	} else {
+		if _, err := q.UpdateIngestionRun(ctx, sqlcdb.UpdateIngestionRunParams{
+			Status: "completed", AssetsUpserted: int32(uploaded), EdgesUpserted: int32(edges),
+			Summary: summary, FinishedAt: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}, ID: run.ID,
+		}); err != nil {
+			return IngestResult{}, err
+		}
+	}
+	_ = eventType
+	res.AssetsUpserted = uploaded
+	res.EdgesUpserted = edges
+	res.ColumnEdgesUpserted = colEdges
+	return res, nil
+}
+
+func resolveDomainID(ctx context.Context, q *sqlcdb.Queries, slug string) (pgtype.UUID, error) {
+	key := strings.ToLower(strings.TrimSpace(slug))
+	if key == "" {
+		key = defaultDomain
+	}
+	dom, err := q.GetActiveDomainBySlug(ctx, key)
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) && key != defaultDomain {
+			dom, err = q.GetActiveDomainBySlug(ctx, defaultDomain)
+		}
+		if err != nil {
+			return pgtype.UUID{}, fmt.Errorf("domain %q not found: %w", key, err)
+		}
+	}
+	return dom.ID, nil
+}
+
+// uuidStr helper used in logs/audit.
+func uuidStr(id pgtype.UUID) string {
+	if !id.Valid {
+		return ""
+	}
+	return uuid.UUID(id.Bytes).String()
+}

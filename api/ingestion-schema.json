@@ -1,0 +1,644 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://lensadata.local/schemas/ingestion-event.json",
+  "title": "LensaData Metadata Ingestion Event",
+  "description": "Neutral metadata scan event contract shared by the Python ingestion worker and the Go Control Plane API. Modeled on OpenLineage run events. Backwards compatible with Fase 0 events; dbt batches are carried in metadata.lensadata_dbt.",
+  "type": "object",
+  "required": [
+    "event_type",
+    "event_time",
+    "producer",
+    "job"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "event_type": {
+      "type": "string",
+      "enum": [
+        "START",
+        "RUNNING",
+        "COMPLETE",
+        "FAIL",
+        "ABORT",
+        "OTHER"
+      ],
+      "description": "Lifecycle state of the metadata scan run."
+    },
+    "event_time": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC 3339 timestamp when the event occurred."
+    },
+    "producer": {
+      "type": "string",
+      "minLength": 1,
+      "description": "URI or identifier of the producer, e.g. https://lensadata.local/ingestion-worker"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique identifier of this scan run."
+    },
+    "job": {
+      "type": "object",
+      "required": [
+        "namespace",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
+    },
+    "inputs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/dataset"
+      }
+    },
+    "outputs": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/dataset"
+      }
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "lensadata_dbt": {
+          "$ref": "#/$defs/lensadata_dbt"
+        },
+        "lensadata_queries": {
+          "$ref": "#/$defs/lensadata_queries"
+        }
+      },
+      "description": "Free-form producer-specific metadata. The optional lensadata_dbt facet carries structured dbt catalog data."
+    }
+  },
+  "$defs": {
+    "dataset": {
+      "type": "object",
+      "required": [
+        "namespace",
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "namespace": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "facets": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "lensadata_dbt": {
+      "type": "object",
+      "description": "A batch of dbt catalog assets and lineage edges. One dbt ingest run is split into one or more batches sharing the same run_id; the batch with is_final=true closes the ingestion run.",
+      "required": [
+        "batch_index",
+        "batch_total",
+        "is_final",
+        "assets"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "batch_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "batch_total": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "is_final": {
+          "type": "boolean"
+        },
+        "assets": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/dbt_asset"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dbt_edge"
+          }
+        },
+        "column_edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dbt_column_edge"
+          }
+        },
+        "quality_assertions": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dbt_quality_assertion"
+          }
+        }
+      }
+    },
+    "dbt_column_edge": {
+      "type": "object",
+      "required": [
+        "source_asset_key",
+        "source_column",
+        "target_asset_key",
+        "target_column"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "source_column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "target_column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "transform": {
+          "type": "string",
+          "enum": [
+            "Direct",
+            "Derived",
+            "SQL"
+          ]
+        }
+      }
+    },
+    "asset_key_pattern": {
+      "$comment": "Canonical lowercase FQN: <platform>.<database>.<schema>.<name>",
+      "type": "string",
+      "pattern": "^[a-z0-9_$-]+(\\.[a-z0-9_$-]+){3}$"
+    },
+    "dbt_asset": {
+      "type": "object",
+      "required": [
+        "asset_key",
+        "asset_type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "platform": {
+          "type": "string",
+          "minLength": 1
+        },
+        "database": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "asset_type": {
+          "type": "string",
+          "enum": [
+            "model",
+            "source",
+            "seed",
+            "snapshot",
+            "table",
+            "view"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "domain_slug": {
+          "type": "string"
+        },
+        "dbt_unique_id": {
+          "type": "string"
+        },
+        "materialization": {
+          "type": "string"
+        },
+        "package_name": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "meta": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "owner_hint": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dbt_column"
+          }
+        },
+        "run_status": {
+          "$ref": "#/$defs/dbt_run_status"
+        },
+        "catalog_stats": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "catalog_comment": {
+          "type": "string"
+        }
+      }
+    },
+    "dbt_column": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ordinal_position": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "data_type": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "meta": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "constraints": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "quote": {
+          "type": "boolean"
+        }
+      }
+    },
+    "dbt_run_status": {
+      "type": "object",
+      "required": [
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "success",
+            "error",
+            "fail",
+            "warn",
+            "skipped",
+            "pass"
+          ]
+        },
+        "duration_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "completed_at": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "message": {
+          "type": "string",
+          "maxLength": 500
+        }
+      }
+    },
+    "dbt_edge": {
+      "type": "object",
+      "required": [
+        "source_asset_key",
+        "target_asset_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "target_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        }
+      }
+    },
+    "lensadata_queries": {
+      "type": "object",
+      "required": [
+        "batch_index",
+        "batch_total",
+        "is_final",
+        "queries"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "batch_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "batch_total": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "is_final": {
+          "type": "boolean"
+        },
+        "queries": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "$ref": "#/$defs/query_lineage"
+          }
+        }
+      }
+    },
+    "query_lineage": {
+      "type": "object",
+      "required": [
+        "query_id",
+        "dialect",
+        "target_asset_key",
+        "target_asset"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "query_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "dialect": {
+          "type": "string"
+        },
+        "executed_at": {
+          "type": "string"
+        },
+        "target_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "target_asset": {
+          "$ref": "#/$defs/query_target_asset"
+        },
+        "table_edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dbt_edge"
+          }
+        },
+        "column_edges": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dbt_column_edge"
+          }
+        }
+      }
+    },
+    "query_target_asset": {
+      "type": "object",
+      "required": [
+        "asset_key",
+        "asset_type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "platform": {
+          "type": "string"
+        },
+        "database": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "asset_type": {
+          "type": "string",
+          "enum": [
+            "model",
+            "source",
+            "seed",
+            "snapshot",
+            "table",
+            "view"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "domain_slug": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1
+              },
+              "data_type": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "dbt_quality_assertion": {
+      "type": "object",
+      "required": [
+        "asset_key",
+        "assertion_type",
+        "name",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "column_name": {
+          "type": "string"
+        },
+        "assertion_type": {
+          "type": "string",
+          "enum": [
+            "freshness",
+            "row_count_min",
+            "not_null",
+            "unique",
+            "schema_drift",
+            "custom"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "config": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "fail",
+            "warn",
+            "error",
+            "skipped",
+            "not_run",
+            "unknown"
+          ]
+        },
+        "last_result": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "last_run_at": {
+          "type": "string"
+        },
+        "dimension": {
+          "type": "string"
+        },
+        "severity": {
+          "type": "string"
+        },
+        "blocking": {
+          "type": "boolean"
+        },
+        "threshold_pct": {
+          "type": "number"
+        },
+        "level": {
+          "type": "string",
+          "enum": [
+            "column",
+            "model"
+          ]
+        },
+        "dbt_unique_id": {
+          "type": "string"
+        },
+        "attached_node": {
+          "type": "string"
+        },
+        "alias": {
+          "type": "string"
+        },
+        "original_file_path": {
+          "type": "string"
+        },
+        "fail_calc": {
+          "type": "string"
+        },
+        "warn_if": {
+          "type": "string"
+        },
+        "error_if": {
+          "type": "string"
+        },
+        "where": {
+          "type": "string"
+        },
+        "raw_code": {
+          "type": "string"
+        },
+        "compiled_code": {
+          "type": "string"
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "failures": {
+          "type": "integer"
+        },
+        "execution_time": {
+          "type": "number"
+        },
+        "message": {
+          "type": "string"
+        },
+        "source": {
+          "type": "string"
+        },
+        "kwargs": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "test_metadata": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "meta": {
+          "type": "object",
+          "additionalProperties": true
+        },
+        "timing": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      }
+    }
+  }
+}
