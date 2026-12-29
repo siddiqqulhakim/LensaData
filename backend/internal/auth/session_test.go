@@ -27,7 +27,12 @@ func TestSignerRejectsTamperedToken(t *testing.T) {
 	s := NewSigner("0123456789abcdef0123456789abcdef", 24*time.Hour)
 	uid := uuid.New()
 	token, _, _ := s.Issue(uid)
-	bad := token[:len(token)-1] + "0"
+	last := token[len(token)-1]
+	flipped := "0"
+	if last == '0' {
+		flipped = "1"
+	}
+	bad := token[:len(token)-1] + flipped
 	if _, err := s.Verify(bad); err == nil {
 		t.Fatal("expected tampered token to be rejected")
 	}

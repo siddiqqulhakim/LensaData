@@ -139,6 +139,7 @@ func (s *Server) handleAssetImpact(w http.ResponseWriter, r *http.Request) {
 			AssetID: pgUUID(assetID), MaxDepth: int32(depth),
 		})
 		if err != nil {
+			s.logger.Error("impact_query_failed", "request_id", RequestIDFromContext(ctx), "error", err)
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to compute impact")
 			return
 		}
@@ -478,6 +479,41 @@ func (s *Server) applyAssetEditBatch(ctx context.Context, tx pgx.Tx, q *sqlcdb.Q
 	}); err != nil {
 		return err
 	}
+	// Maintain explicit manual override locks: non-empty manual values lock the field
+	// against ingestion overwrite; clearing the value releases the lock again.
+	updateLock := func(key string, locked bool) error {
+		if locked {
+			_, lerr := q.AddManualOverride(ctx, sqlcdb.AddManualOverrideParams{ID: asset.ID, Keys: []string{key}})
+			return lerr
+		}
+		_, lerr := q.RemoveManualOverride(ctx, sqlcdb.RemoveManualOverrideParams{ID: asset.ID, Key: key})
+		return lerr
+	}
+	if req.Description != nil {
+		if err := updateLock("description", strings.TrimSpace(desc) != ""); err != nil {
+			return err
+		}
+	}
+	if req.Tier != nil {
+		if err := updateLock("tier", tier.Valid && strings.TrimSpace(tier.String) != ""); err != nil {
+			return err
+		}
+	}
+	if req.CertificationStatus != nil {
+		if err := updateLock("certification_status", cert != "" && cert != "none"); err != nil {
+			return err
+		}
+	}
+	if req.OwnerUserID != nil {
+		if err := updateLock("owner_user_id", owner.Valid); err != nil {
+			return err
+		}
+	}
+	if req.StewardUserID != nil {
+		if err := updateLock("steward_user_id", steward.Valid); err != nil {
+			return err
+		}
+	}
 	if req.Tags != nil {
 		if terr := catalog.SyncGeneralTags(ctx, q, asset.ID, "", req.Tags, "manual"); terr != nil {
 			return terr
@@ -492,6 +528,18 @@ func (s *Server) applyAssetEditBatch(ctx context.Context, tx pgx.Tx, q *sqlcdb.Q
 			Description: cdesc, Tags: c.Tags, AssetID: asset.ID, Name: c.Name,
 		}); cerr != nil {
 			return cerr
+		}
+		if c.Description != nil {
+			lockKey := "column_description:" + strings.ToLower(strings.TrimSpace(c.Name))
+			if strings.TrimSpace(cdesc) != "" {
+				if _, lerr := q.AddManualOverride(ctx, sqlcdb.AddManualOverrideParams{ID: asset.ID, Keys: []string{lockKey}}); lerr != nil {
+					return lerr
+				}
+			} else {
+				if _, lerr := q.RemoveManualOverride(ctx, sqlcdb.RemoveManualOverrideParams{ID: asset.ID, Key: lockKey}); lerr != nil {
+					return lerr
+				}
+			}
 		}
 		if c.Tags != nil {
 			if terr := catalog.SyncGeneralTags(ctx, q, asset.ID, c.Name, c.Tags, "manual"); terr != nil {

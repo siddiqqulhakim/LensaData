@@ -1144,6 +1144,8 @@ paths:
                 catalog: { type: string, format: binary }
                 run_results: { type: string, format: binary }
                 platform: { type: string, enum: ['', snowflake, postgres, bigquery, duckdb, spark] }
+                service_name: { type: string, description: FQN prefix (lowercase) for ingested assets }
+                service_id: { type: string, format: uuid, description: Optional dbt service; FQN prefix resolves to its target warehouse service }
       responses:
         '202':
           description: Accepted (queued)
@@ -1164,6 +1166,8 @@ paths:
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
         - { name: source_type, in: query, schema: { type: string } }
         - { name: status, in: query, schema: { type: string } }
+        - { name: service_id, in: query, schema: { type: string, format: uuid } }
+        - { name: platform, in: query, schema: { type: string } }
       responses:
         '200':
           description: Ingestion runs
@@ -1182,6 +1186,122 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
 
+  /services:
+    get:
+      tags: [Services]
+      summary: List ingestion services (connectors)
+      description: Requires `metadata:read` (or `ingestion:run` / `admin:manage`). Secrets are never returned — only env var names.
+      parameters:
+        - { name: platform, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Services
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [services, total, limit, offset]
+                properties:
+                  services: { type: array, items: { $ref: '#/components/schemas/Service' } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Services]
+      summary: Create a service (connector)
+      description: Requires `ingestion:run` or `admin:manage`. `connection_config` stores only non-secret settings and env var names.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServiceCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /services/{id}:
+    get:
+      tags: [Services]
+      summary: Get service detail including env-var configured booleans
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Service detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    patch:
+      tags: [Services]
+      summary: Update a service
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServicePatch' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Services]
+      summary: Delete a service (409 when referenced as target_service_id)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Deleted, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean }, message: { type: string } } } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /services/{id}/test:
+    post:
+      tags: [Services]
+      summary: Test connection to a Snowflake service (requires ingestion:run or admin:manage)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Test result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message, capabilities]
+                properties:
+                  ok: { type: boolean }
+                  message: { type: string }
+                  capabilities: { type: object, additionalProperties: true }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /services/{id}/run:
+    post:
+      tags: [Services]
+      summary: Trigger a Snowflake ingestion run (requires ingestion:run or admin:manage)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceRunAccepted' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /tag-groups:
     get:
       tags: [Tags]
@@ -1735,6 +1855,8 @@ components:
           type: integer
         column_edges_upserted:
           type: integer
+        assets_stale:
+          type: integer
     CatalogAssetListItem:
       type: object
       required: [id, asset_key, name, platform, asset_type, source_origin, column_count]
@@ -1857,6 +1979,20 @@ components:
             $ref: '#/components/schemas/TagItem'
         meta:
           type: object
+          additionalProperties: true
+        is_nullable:
+          type: boolean
+          nullable: true
+        default_value:
+          type: string
+          nullable: true
+        is_primary_key:
+          type: boolean
+        is_foreign_key:
+          type: boolean
+        foreign_key_ref:
+          type: object
+          nullable: true
           additionalProperties: true
     LineageNode:
       type: object
@@ -1998,6 +2134,28 @@ components:
               type: integer
             can_direct_save:
               type: boolean
+            table_type:
+              type: string
+              nullable: true
+            ddl:
+              type: string
+              nullable: true
+            last_altered_at:
+              type: string
+              format: date-time
+              nullable: true
+            deleted_in_source_at:
+              type: string
+              format: date-time
+              nullable: true
+            manual_overrides:
+              type: array
+              items:
+                type: string
+            service_id:
+              type: string
+              format: uuid
+              nullable: true
         columns:
           type: array
           items:
@@ -2656,15 +2814,75 @@ components:
         source_type: { type: string }
         run_id: { type: string }
         producer: { type: string }
-        status: { type: string, enum: [queued, running, completed, failed] }
+        status: { type: string, enum: [queued, running, completed, partial, failed] }
+        service_id: { type: string, format: uuid, nullable: true }
+        service_name: { type: string, nullable: true }
+        service_platform: { type: string, nullable: true }
         uploaded_by: { type: string, format: uuid, nullable: true }
         uploaded_by_name: { type: string, nullable: true }
         assets_upserted: { type: integer }
+        assets_enriched: { type: integer }
+        assets_stale: { type: integer }
         edges_upserted: { type: integer }
+        warnings:
+          type: array
+          items: { type: string }
         summary: { type: object, additionalProperties: true }
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time, nullable: true }
         error_message: { type: string, nullable: true }
+    Service:
+      type: object
+      required: [id, name, display_name, platform, description, connection_config, is_enabled, asset_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        display_name: { type: string }
+        platform: { type: string, enum: [snowflake, dbt, postgres, bigquery, duckdb, spark] }
+        description: { type: string }
+        target_service_id: { type: string, format: uuid, nullable: true }
+        target_service_name: { type: string, nullable: true }
+        connection_config: { type: object, additionalProperties: true }
+        is_enabled: { type: boolean }
+        last_tested_at: { type: string, format: date-time, nullable: true }
+        last_test_status: { type: string, nullable: true }
+        last_test_message: { type: string, nullable: true }
+        last_run_at: { type: string, format: date-time, nullable: true }
+        last_run_status: { type: string, nullable: true }
+        asset_count: { type: integer }
+        secret_configured:
+          type: object
+          additionalProperties: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ServiceCreate:
+      type: object
+      required: [name, platform]
+      properties:
+        name: { type: string }
+        display_name: { type: string }
+        platform: { type: string, enum: [snowflake, dbt, postgres, bigquery, duckdb, spark] }
+        description: { type: string }
+        target_service_id: { type: string, format: uuid, nullable: true }
+        connection_config: { type: object, additionalProperties: true }
+        is_enabled: { type: boolean }
+    ServicePatch:
+      type: object
+      properties:
+        display_name: { type: string }
+        platform: { type: string }
+        description: { type: string }
+        target_service_id: { type: string, format: uuid, nullable: true }
+        clear_target_service_id: { type: boolean }
+        connection_config: { type: object, additionalProperties: true }
+        is_enabled: { type: boolean }
+    ServiceRunAccepted:
+      type: object
+      required: [run_id, job_id, status]
+      properties:
+        run_id: { type: string }
+        job_id: { type: integer, format: int64 }
+        status: { type: string }
 
     TagItem:
       type: object

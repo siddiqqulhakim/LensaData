@@ -82,6 +82,7 @@ func setupEnv(t *testing.T, appEnv string) *testEnv {
 		Logger:    logger,
 		Ingestion: ingest,
 		DbtUploadEnqueue: enqueuer.EnqueueDbtUploadTx,
+		SnowflakeRunEnqueue: enqueuer.EnqueueSnowflakeIngestTx,
 		PingEnqueue: func(ctx context.Context, userID uuid.UUID) (httpapi.PingResult, error) {
 			res, err := enqueuer.EnqueuePing(ctx, userID)
 			if err != nil {

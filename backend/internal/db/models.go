@@ -118,6 +118,13 @@ type CatalogAsset struct {
 	EditVersion         int32              `json:"edit_version"`
 	ServiceName         string             `json:"service_name"`
 	DomainSource        string             `json:"domain_source"`
+	ServiceID           pgtype.UUID        `json:"service_id"`
+	TableType           pgtype.Text        `json:"table_type"`
+	Ddl                 pgtype.Text        `json:"ddl"`
+	LastAlteredAt       pgtype.Timestamptz `json:"last_altered_at"`
+	DeletedInSourceAt   pgtype.Timestamptz `json:"deleted_in_source_at"`
+	ManualOverrides     []string           `json:"manual_overrides"`
+	LastSeenRunID       pgtype.Text        `json:"last_seen_run_id"`
 }
 
 type CatalogColumn struct {
@@ -131,6 +138,11 @@ type CatalogColumn struct {
 	Meta            []byte             `json:"meta"`
 	CreatedAt       pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+	IsNullable      pgtype.Bool        `json:"is_nullable"`
+	DefaultValue    pgtype.Text        `json:"default_value"`
+	IsPrimaryKey    bool               `json:"is_primary_key"`
+	IsForeignKey    bool               `json:"is_foreign_key"`
+	ForeignKeyRef   []byte             `json:"foreign_key_ref"`
 }
 
 type Classification struct {
@@ -167,6 +179,11 @@ type IngestionRun struct {
 	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
 	UploadedBy     pgtype.UUID        `json:"uploaded_by"`
 	ErrorMessage   pgtype.Text        `json:"error_message"`
+	ServiceID      pgtype.UUID        `json:"service_id"`
+	AssetsEnriched int32              `json:"assets_enriched"`
+	AssetsStale    int32              `json:"assets_stale"`
+	Warnings       []byte             `json:"warnings"`
+	TriggeredBy    pgtype.UUID        `json:"triggered_by"`
 }
 
 type LineageColumnEdge struct {
@@ -242,6 +259,25 @@ type Role struct {
 type RolePermission struct {
 	RoleID       pgtype.UUID `json:"role_id"`
 	PermissionID pgtype.UUID `json:"permission_id"`
+}
+
+type Service struct {
+	ID               pgtype.UUID        `json:"id"`
+	Name             string             `json:"name"`
+	DisplayName      string             `json:"display_name"`
+	Platform         string             `json:"platform"`
+	Description      string             `json:"description"`
+	TargetServiceID  pgtype.UUID        `json:"target_service_id"`
+	ConnectionConfig []byte             `json:"connection_config"`
+	IsEnabled        bool               `json:"is_enabled"`
+	LastTestedAt     pgtype.Timestamptz `json:"last_tested_at"`
+	LastTestStatus   pgtype.Text        `json:"last_test_status"`
+	LastTestMessage  pgtype.Text        `json:"last_test_message"`
+	LastRunAt        pgtype.Timestamptz `json:"last_run_at"`
+	LastRunStatus    pgtype.Text        `json:"last_run_status"`
+	CreatedBy        pgtype.UUID        `json:"created_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
 }
 
 type Tag struct {

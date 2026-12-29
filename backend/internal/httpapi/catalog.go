@@ -373,6 +373,11 @@ type catalogColumnDTO struct {
 	Description     string          `json:"description"`
 	Tags            []tagItemDTO    `json:"tags"`
 	Meta            json.RawMessage `json:"meta"`
+	IsNullable      *bool           `json:"is_nullable"`
+	DefaultValue    *string         `json:"default_value"`
+	IsPrimaryKey    bool            `json:"is_primary_key"`
+	IsForeignKey    bool            `json:"is_foreign_key"`
+	ForeignKeyRef   json.RawMessage `json:"foreign_key_ref"`
 }
 
 type lineageNodeDTO struct {
@@ -501,14 +506,20 @@ func (s *Server) writeAssetDetail(w http.ResponseWriter, r *http.Request, assetI
 			ctags = []tagItemDTO{}
 		}
 		dto := catalogColumnDTO{
-			ID:          uuid.UUID(c.ID.Bytes).String(),
-			Name:        c.Name,
-			Description: c.Description,
-			Tags:        ctags,
-			Meta:        json.RawMessage(c.Meta),
+			ID:            uuid.UUID(c.ID.Bytes).String(),
+			Name:          c.Name,
+			Description:   c.Description,
+			Tags:          ctags,
+			Meta:          json.RawMessage(c.Meta),
+			IsPrimaryKey:  c.IsPrimaryKey,
+			IsForeignKey:  c.IsForeignKey,
+			ForeignKeyRef: json.RawMessage(c.ForeignKeyRef),
 		}
-		if len(dto.Meta) == 0 {
+		if len(dto.Meta) == 0 || string(dto.Meta) == "{}" {
 			dto.Meta = json.RawMessage("{}")
+		}
+		if len(dto.ForeignKeyRef) == 0 || string(dto.ForeignKeyRef) == "null" {
+			dto.ForeignKeyRef = nil
 		}
 		if c.OrdinalPosition.Valid {
 			v := int(c.OrdinalPosition.Int32)
@@ -517,6 +528,14 @@ func (s *Server) writeAssetDetail(w http.ResponseWriter, r *http.Request, assetI
 		if c.DataType.Valid {
 			v := c.DataType.String
 			dto.DataType = &v
+		}
+		if c.IsNullable.Valid {
+			v := c.IsNullable.Bool
+			dto.IsNullable = &v
+		}
+		if c.DefaultValue.Valid && strings.TrimSpace(c.DefaultValue.String) != "" {
+			v := c.DefaultValue.String
+			dto.DefaultValue = &v
 		}
 		colsOut = append(colsOut, dto)
 	}
@@ -562,6 +581,12 @@ func (s *Server) writeAssetDetail(w http.ResponseWriter, r *http.Request, assetI
 		"updated_at":           asset.UpdatedAt.Time.UTC().Format(time.RFC3339),
 		"edit_version":         int(asset.EditVersion),
 		"can_direct_save":      s.canDirectSaveFromCtx(r, asset.DomainID),
+		"table_type":           nullableText(asset.TableType),
+		"ddl":                  nullableText(asset.Ddl),
+		"last_altered_at":      nullableTime(asset.LastAlteredAt),
+		"deleted_in_source_at": nullableTime(asset.DeletedInSourceAt),
+		"manual_overrides":     nonNilStrings(asset.ManualOverrides),
+		"service_id":           nullableUUIDStr(asset.ServiceID),
 	}
 
 	// Governance fields (Fase 2/3.6): effective owner/steward with source + explicit overrides.

@@ -1,11 +1,16 @@
 """Internal HTTP server for the ingestion worker (Docker network only).
 
-Endpoint:
+Endpoints (all require Authorization: Bearer <INGESTION_SERVICE_TOKEN>):
   POST /internal/ingest-dbt
-    Authorization: Bearer <INGESTION_SERVICE_TOKEN>
-    Body: {"run_id": "...", "dir": "/data/uploads/<run_id>", "platform": "snowflake"}
-    -> parses the dbt artifacts in ``dir`` and posts the chunked ingestion events
-       to the Control Plane API using the given ``run_id``.
+    Body: {"run_id": "...", "dir": "/data/uploads/<run_id>", "platform": "snowflake",
+           "service_name": "...", "service_id": "uuid"}
+    -> parses the dbt artifacts in ``dir`` and posts chunked ingestion events.
+  POST /internal/test-snowflake
+    Body: {"connection_config": {...}, "service_id": "...", "name": "..."}
+    -> validates connectivity + metadata privileges; returns capabilities.
+  POST /internal/ingest-snowflake
+    Body: {"run_id": "...", "service_id": "...", "service_name": "...", "connection_config": {...}}
+    -> extracts Snowflake metadata and posts chunked lensadata_snowflake events.
 """
 
 from __future__ import annotations
@@ -20,6 +25,7 @@ from typing import Any
 
 from .main import run_ingest_dbt
 from .main import self_check
+from .snowflake_extractor import SnowflakeConfigError, run_ingest_snowflake, test_connection
 
 logger = logging.getLogger("metadata_worker.internal")
 
@@ -45,7 +51,7 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not_found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path != "/internal/ingest-dbt":
+        if self.path not in ("/internal/ingest-dbt", "/internal/test-snowflake", "/internal/ingest-snowflake"):
             self._send(404, {"error": "not_found"})
             return
         expected = os.environ.get("INGESTION_SERVICE_TOKEN", "")
@@ -63,10 +69,17 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._send(400, {"error": "invalid_json"})
             return
+        if self.path == "/internal/test-snowflake":
+            self._handle_test_snowflake(payload)
+            return
+        if self.path == "/internal/ingest-snowflake":
+            self._handle_ingest_snowflake(payload)
+            return
         run_id = str(payload.get("run_id") or "").strip()
         target_dir = str(payload.get("dir") or "").strip()
         platform = payload.get("platform") or None
         service_name = payload.get("service_name") or None
+        service_id = payload.get("service_id") or None
         if not run_id or not target_dir:
             self._send(422, {"error": "run_id and dir are required"})
             return
@@ -78,7 +91,8 @@ class _Handler(BaseHTTPRequestHandler):
         try:
             code = run_ingest_dbt(
                 target_dir, api_url, token, platform=platform, run_id_override=run_id,
-                service_name=service_name, validator=self.server.validator  # type: ignore[attr-defined]
+                service_name=service_name, service_id=service_id,
+                validator=self.server.validator,  # type: ignore[attr-defined]
             )
         except FileNotFoundError as exc:
             logger.error("internal_ingest_failed", extra={"error": str(exc)})
@@ -92,6 +106,58 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(502, {"error": "one or more chunks failed"})
             return
         self._send(200, {"ok": True, "run_id": run_id})
+
+    def _handle_test_snowflake(self, payload: dict[str, Any]) -> None:
+        cfg = payload.get("connection_config") or {}
+        if not isinstance(cfg, dict):
+            self._send(422, {"ok": False, "message": "connection_config must be an object", "capabilities": {}})
+            return
+        try:
+            res = test_connection(cfg)
+        except SnowflakeConfigError as exc:
+            self._send(200, {"ok": False, "message": str(exc), "capabilities": {}})
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.error("snowflake_test_failed", extra={"error": str(exc)})
+            self._send(200, {"ok": False, "message": f"{type(exc).__name__}: {exc}", "capabilities": {}})
+            return
+        self._send(200, res)
+
+    def _handle_ingest_snowflake(self, payload: dict[str, Any]) -> None:
+        run_id = str(payload.get("run_id") or "").strip()
+        cfg = payload.get("connection_config") or {}
+        if not run_id:
+            self._send(422, {"ok": False, "error": "run_id is required"})
+            return
+        if not isinstance(cfg, dict):
+            self._send(422, {"ok": False, "error": "connection_config must be an object"})
+            return
+        api_url = os.environ.get("INGESTION_API_URL", "http://api:8080")
+        token = os.environ.get("INGESTION_SERVICE_TOKEN", "")
+        try:
+            code, summary = run_ingest_snowflake(
+                payload, api_url, token, validator=self.server.validator,  # type: ignore[attr-defined]
+            )
+        except SnowflakeConfigError as exc:
+            logger.error("snowflake_ingest_config_error", extra={"error": str(exc)})
+            self._send(200, {"ok": False, "error": str(exc), "warnings": []})
+            return
+        except Exception as exc:  # noqa: BLE001
+            logger.error("snowflake_ingest_failed", extra={"error": str(exc)})
+            self._send(200, {"ok": False, "error": f"{type(exc).__name__}: {exc}", "warnings": []})
+            return
+        warnings = list(summary.get("warnings") or [])
+        out = {
+            "ok": code == 0,
+            "run_id": run_id,
+            "assets": summary.get("assets", 0),
+            "warnings": warnings,
+        }
+        if code != 0:
+            out["error"] = "one or more chunks failed"
+            self._send(502, out)
+            return
+        self._send(200, out)
 
 
 class InternalServer(ThreadingHTTPServer):

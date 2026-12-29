@@ -155,35 +155,41 @@ export default function SettingsUsersPage() {
       </div>
 
       <Card>
-        <CardContent className="flex flex-col gap-3 p-4 sm:flex-row sm:flex-wrap sm:items-center">
-          <div className="relative min-w-[220px] flex-1">
-            <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <Input
-              value={qInput}
-              onChange={(e) => setQInput(e.target.value)}
-              onKeyDown={(e) => { if (e.key === 'Enter') submitSearch() }}
-              placeholder="Search name or email…"
-              className="h-10 pl-9 text-sm"
-            />
+        <CardContent className="p-4">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <div className="relative min-w-0 flex-[1_1_220px]">
+              <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+              <Input
+                value={qInput}
+                onChange={(e) => setQInput(e.target.value)}
+                onKeyDown={(e) => { if (e.key === 'Enter') submitSearch() }}
+                placeholder="Search name or email…"
+                className="h-10 w-full pl-9 text-sm"
+              />
+            </div>
+            <div className="min-w-[140px] flex-[1_1_160px] sm:max-w-[190px]">
+              <SelectMenu
+                value={roleFilter}
+                onValueChange={(v) => applyFilter(setRoleFilter, v)}
+                ariaLabel="Filter role"
+                size="md"
+                className="w-full min-w-0"
+                options={[{ value: '', label: 'All roles' }, ...ROLES.map((r) => ({ value: r, label: r }))]}
+              />
+            </div>
+            <div className="min-w-[130px] flex-[1_1_150px] sm:max-w-[180px]">
+              <SelectMenu
+                value={statusFilter}
+                onValueChange={(v) => applyFilter(setStatusFilter, v)}
+                ariaLabel="Filter status"
+                size="md"
+                className="w-full min-w-0"
+                options={[{ value: '', label: 'Any status' }, { value: 'active', label: 'Active' }, { value: 'inactive', label: 'Inactive' }]}
+              />
+            </div>
+            <Button variant="outline" className="h-10 shrink-0" onClick={submitSearch}>Search</Button>
+            <span className="ml-auto shrink-0 text-xs text-slate-500">{users.isLoading ? 'Loading…' : `${total} user${total === 1 ? '' : 's'}`}</span>
           </div>
-          <SelectMenu
-            value={roleFilter}
-            onValueChange={(v) => applyFilter(setRoleFilter, v)}
-            ariaLabel="Filter role"
-            size="md"
-            className="w-[170px]"
-            options={[{ value: '', label: 'All roles' }, ...ROLES.map((r) => ({ value: r, label: r }))]}
-          />
-          <SelectMenu
-            value={statusFilter}
-            onValueChange={(v) => applyFilter(setStatusFilter, v)}
-            ariaLabel="Filter status"
-            size="md"
-            className="w-[160px]"
-            options={[{ value: '', label: 'Any status' }, { value: 'active', label: 'Active' }, { value: 'inactive', label: 'Inactive' }]}
-          />
-          <Button variant="outline" className="h-10" onClick={submitSearch}>Search</Button>
-          <span className="ml-auto text-xs text-slate-500">{users.isLoading ? 'Loading…' : `${total} user${total === 1 ? '' : 's'}`}</span>
         </CardContent>
       </Card>
 

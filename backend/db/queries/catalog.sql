@@ -12,7 +12,8 @@ VALUES (@source_type, @run_id, @producer, @status, @summary, now())
 RETURNING id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at;
 
 -- name: GetIngestionRunForUpdate :one
-SELECT id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at
+SELECT id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at,
+       service_id, assets_enriched, assets_stale, warnings, error_message
 FROM ingestion_runs WHERE run_id = $1 FOR UPDATE;
 
 -- name: UpdateIngestionRun :one
@@ -34,21 +35,26 @@ RETURNING id, source_type, run_id, producer, status, assets_upserted, edges_upse
 --   - owner_hint: existing wins unless empty
 --   - latest_run_*: EXCLUDED wins when provided
 INSERT INTO catalog_assets (
-    asset_key, platform, service_name, database_name, schema_name, name, asset_type, domain_id, domain_source,
+    asset_key, platform, service_name, service_id, database_name, schema_name, name, asset_type, domain_id, domain_source,
     description, source_origin, dbt_unique_id, materialization, package_name, tags, meta,
     owner_hint, latest_run_status, latest_run_duration_ms, latest_run_at
 ) VALUES (
-    @asset_key, @platform, @service_name, @database_name, @schema_name, @name, @asset_type, @domain_id, @domain_source,
-    @description, @source_origin, @dbt_unique_id, @materialization, @package_name, @tags, @meta,
+    @asset_key, @platform, @service_name, @service_id, @database_name, @schema_name, @name, @asset_type, @domain_id, @domain_source,
+    CASE WHEN 'description' = ANY(COALESCE(@manual_overrides::text[], '{}')) THEN '' ELSE @description::text END,
+    @source_origin, @dbt_unique_id, @materialization, @package_name, @tags, @meta::jsonb,
     @owner_hint, @latest_run_status, @latest_run_duration_ms, @latest_run_at
 )
 ON CONFLICT (asset_key) DO UPDATE SET
-    platform = EXCLUDED.platform,
-    service_name = EXCLUDED.service_name,
+    platform = COALESCE(NULLIF(catalog_assets.platform, ''), EXCLUDED.platform),
+    service_name = CASE WHEN catalog_assets.service_name = '' OR catalog_assets.meta->>'stub' = 'true' THEN EXCLUDED.service_name ELSE catalog_assets.service_name END,
+    service_id = COALESCE(EXCLUDED.service_id, catalog_assets.service_id),
     database_name = EXCLUDED.database_name,
     schema_name = EXCLUDED.schema_name,
     name = EXCLUDED.name,
-    asset_type = EXCLUDED.asset_type,
+    asset_type = CASE
+        WHEN catalog_assets.meta->>'stub' = 'true' OR catalog_assets.asset_type = 'source' THEN EXCLUDED.asset_type
+        ELSE catalog_assets.asset_type
+    END,
     domain_id = CASE
         WHEN catalog_assets.domain_source = 'manual' THEN catalog_assets.domain_id
         WHEN catalog_assets.meta->>'stub' = 'true' AND EXCLUDED.domain_id IS NOT NULL THEN EXCLUDED.domain_id
@@ -59,7 +65,10 @@ ON CONFLICT (asset_key) DO UPDATE SET
         WHEN EXCLUDED.domain_id IS NOT NULL THEN EXCLUDED.domain_source
         ELSE catalog_assets.domain_source
     END,
-    description = COALESCE(NULLIF(EXCLUDED.description, ''), catalog_assets.description),
+    description = CASE
+        WHEN 'description' = ANY(catalog_assets.manual_overrides) THEN catalog_assets.description
+        ELSE COALESCE(NULLIF(EXCLUDED.description, ''), catalog_assets.description)
+    END,
     source_origin = (
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
@@ -71,7 +80,7 @@ ON CONFLICT (asset_key) DO UPDATE SET
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_assets.tags || EXCLUDED.tags) AS x
     ),
-    meta = (catalog_assets.meta - 'stub') || EXCLUDED.meta,
+    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
     owner_hint = COALESCE(catalog_assets.owner_hint, EXCLUDED.owner_hint),
     latest_run_status = COALESCE(EXCLUDED.latest_run_status, catalog_assets.latest_run_status),
     latest_run_duration_ms = COALESCE(EXCLUDED.latest_run_duration_ms, catalog_assets.latest_run_duration_ms),
@@ -93,6 +102,7 @@ ON CONFLICT (asset_key) DO UPDATE SET
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
     ),
+    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
     updated_at = now()
 RETURNING id;
 
@@ -101,16 +111,21 @@ SELECT id FROM catalog_assets WHERE lower(asset_key) = lower($1);
 
 -- name: UpsertCatalogColumn :one
 INSERT INTO catalog_columns (asset_id, name, ordinal_position, data_type, description, tags, meta)
-VALUES (@asset_id, @name, @ordinal_position, @data_type, @description, @tags, @meta)
+VALUES (@asset_id, lower(@name), @ordinal_position, @data_type,
+        CASE WHEN lower(@name) = ANY(COALESCE(@locked_columns::text[], '{}')) THEN '' ELSE @description::text END,
+        @tags, @meta::jsonb)
 ON CONFLICT (asset_id, name) DO UPDATE SET
     ordinal_position = COALESCE(EXCLUDED.ordinal_position, catalog_columns.ordinal_position),
     data_type = COALESCE(NULLIF(EXCLUDED.data_type, ''), catalog_columns.data_type),
-    description = COALESCE(NULLIF(EXCLUDED.description, ''), catalog_columns.description),
+    description = CASE
+        WHEN lower(catalog_columns.name) = ANY(COALESCE(@locked_columns::text[], '{}')) THEN catalog_columns.description
+        ELSE COALESCE(NULLIF(EXCLUDED.description, ''), catalog_columns.description)
+    END,
     tags = (
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_columns.tags || EXCLUDED.tags) AS x
     ),
-    meta = catalog_columns.meta || EXCLUDED.meta,
+    meta = merge_asset_meta(catalog_columns.meta, EXCLUDED.meta),
     updated_at = now()
 RETURNING id;
 
@@ -267,7 +282,8 @@ SELECT a.id, a.asset_key, a.platform, a.service_name, a.database_name, a.schema_
        a.steward_user_id AS explicit_steward_user_id,
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
-       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source
+       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
+       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -287,7 +303,8 @@ SELECT a.id, a.asset_key, a.platform, a.service_name, a.database_name, a.schema_
        a.steward_user_id AS explicit_steward_user_id,
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
-       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source
+       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
+       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -295,7 +312,8 @@ LEFT JOIN users su ON su.id = COALESCE(a.steward_user_id, d.default_steward_user
 WHERE lower(a.asset_key) = lower($1);
 
 -- name: ListCatalogColumns :many
-SELECT id, asset_id, name, ordinal_position, data_type, description, tags, meta
+SELECT id, asset_id, name, ordinal_position, data_type, description, tags, meta,
+       is_nullable, default_value, is_primary_key, is_foreign_key, foreign_key_ref
 FROM catalog_columns
 WHERE asset_id = $1
 ORDER BY ordinal_position ASC NULLS LAST, name ASC;
@@ -416,7 +434,7 @@ SELECT a.id, a.asset_key, a.name, a.asset_type, a.domain_id, d.slug AS domain_sl
 FROM down
 JOIN catalog_assets a ON a.id = down.asset_id
 LEFT JOIN domains d ON d.id = a.domain_id
-GROUP BY a.id, a.asset_key, a.name, a.asset_type, a.domain_id, d.slug, a.certification_status
+GROUP BY a.id, a.asset_key, a.name, a.asset_type, a.domain_id, d.slug, d.name, a.certification_status
 ORDER BY level ASC, a.asset_key ASC;
 
 -- name: ImpactDownstreamColumnAssets :many
@@ -696,3 +714,57 @@ SET domain_id = @domain_id::uuid,
     updated_at = now()
 WHERE id = @asset_id::uuid
   AND domain_source <> 'manual';
+
+-- ============================================================
+-- Fase 4A — manual override locks & zero-data-loss helpers
+-- ============================================================
+
+-- name: AddManualOverride :execrows
+UPDATE catalog_assets
+SET manual_overrides = (
+    SELECT array_agg(DISTINCT x ORDER BY x) FROM unnest(manual_overrides || @keys::text[]) AS x
+), updated_at = now()
+WHERE id = @id;
+
+-- name: RemoveManualOverride :execrows
+UPDATE catalog_assets
+SET manual_overrides = array_remove(manual_overrides, @key::text), updated_at = now()
+WHERE id = @id;
+
+-- name: RemoveManualOverridePrefix :execrows
+UPDATE catalog_assets
+SET manual_overrides = (
+    SELECT COALESCE(array_agg(x), '{}'::text[]) FROM unnest(manual_overrides) AS x
+    WHERE x NOT LIKE @prefix::text || '%'
+), updated_at = now()
+WHERE id = @id;
+
+-- name: SyncDbtOwnerGuarded :execrows
+UPDATE catalog_assets
+SET owner_user_id = @owner_user_id::uuid,
+    meta = COALESCE(meta, '{}'::jsonb) || '{"governance":{"owner_source":"dbt"}}'::jsonb,
+    updated_at = now()
+WHERE id = @asset_id::uuid
+  AND COALESCE((meta->'governance'->>'owner_manual')::bool, FALSE) = FALSE
+  AND NOT ('owner_user_id' = ANY(manual_overrides))
+  AND COALESCE(meta->'governance'->>'owner_source', '') <> 'manual';
+
+-- name: SyncDbtDomainGuarded :execrows
+UPDATE catalog_assets
+SET domain_id = @domain_id::uuid,
+    domain_source = 'dbt',
+    updated_at = now()
+WHERE id = @asset_id::uuid
+  AND domain_source <> 'manual'
+  AND NOT ('domain_id' = ANY(manual_overrides));
+
+-- name: UpdateColumnDescriptionOnly :execrows
+UPDATE catalog_columns
+SET description = @description::text, updated_at = now()
+WHERE asset_id = @asset_id AND lower(name) = lower(@name::text);
+
+
+-- name: ListCatalogAssetIDsRequiringCompat :many
+SELECT id, asset_key, service_name, platform, database_name, schema_name, name
+FROM catalog_assets
+WHERE service_id IS NULL OR platform = 'unknown';

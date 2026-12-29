@@ -725,3 +725,48 @@ Satu event = satu batch. `metadata.lensadata_dbt` = `{batch_index, batch_total, 
 - Explore: unified grouped Tags filter (`TagFilterPicker`), all filter selects via SelectMenu, domain display names.
 - Added `domain_name` display across approvals, settings, command palette, lineage, glossary pages.
 - OpenAPI updated with tag endpoints/schemas + domain_name fields; `schema.d.ts` regenerated.
+
+
+---
+
+# FASE 4A — Service Registry, Enhanced Ingestion UI & Core Snowflake Ingestion
+
+> Ditambahkan 2026-12-29. Live verification against Snowflake trial account `ce72134.ap-southeast-3.aws` (DEV_ENT_AMMAN_DATA: 30 Snowflake objects = 26 base tables + 3 dynamic tables + 4 views? actual: 30 assets: 23 BASE TABLE + 3 DYNAMIC TABLE + 3/4 VIEW; 89 dbt-only assets unchanged; 15 dbt assets enriched, not duplicated).
+
+## Files & migration
+- Migration `backend/db/migrations/00013_services_and_snowflake_ingestion.sql`: `services` table; `ingestion_runs` + `service_id/assets_enriched/assets_stale/warnings/triggered_by`; `catalog_assets` + `service_id/table_type/ddl/last_altered_at/deleted_in_source_at/manual_overrides[]/last_seen_run_id TEXT`; `catalog_columns` + `is_nullable/default_value/is_primary_key/is_foreign_key/foreign_key_ref[]`; seeds `snowflake` tag group; backfills services from existing FQN prefixes; lowercases FQN/columns (deterministic `_dup_<hash>` suffix on lowercase collision); creates `merge_asset_meta(JSONB,JSONB)` SQL function.
+- Queries `backend/db/queries/services.sql` (services CRUD, runs-by-service, `UpsertSnowflakeAsset`, `UpsertSnowflakeStubAsset`, `ListCatalogAssetsByServiceForStale`, `MarkCatalogAssetsStale`, `ResetStaleForSeenRun`, `GetCatalogColumnByLowerName`, `UpdateSnowflakeColumn`, `InsertSnowflakeColumn`, `UpsertSnowflakeTag`, `DeleteSnowflakeTagAssignmentsForAsset`, `UpsertSnowflakeAssetProfile`, `UpdateServiceLastRunStatus`, `SetIngestionRunServiceID`, `ListManualColumnLocks`, `GetCatalogAssetOriginsByID`, `IsStubAsset`, etc.). `catalog.sql` modified: `UpsertCatalogAsset` (service_id, manual_overrides, conditional description, merge_asset_meta, lower()), `UpsertCatalogColumn` (lower(name), locked_columns, merge_asset_meta), `GetCatalogAsset`/`ByFQN` + new columns, `ListCatalogColumns` + PK/FK, `AddManualOverride`/`RemoveManualOverride` + `SyncDbtOwnerGuarded`/`SyncDbtDomainGuarded`, `Updated GROUP BY d.name` in `ImpactDownstreamAssets`. **Run `sqlc generate` from `backend/db` after any query change.**
+- `backend/internal/catalog/snowflake.go`: `SnowflakeFacet`, `IngestSnowflakeBatch` (zero-data-loss merge, PK/FK reset-per-snapshot, snowflake tag group with `TAG=value`, stale marking on finalize, cumulative run counters), `BuildAssetFQN`.
+- `backend/internal/catalog/ingest.go`: `BuildAssetFQN`, `resolveServiceForFQN` (dbt service → target_service FQN prefix), `upsertAsset(explicitService)`, `upsertColumn(assetID, c, lockedCols)` (case-insensitive; UpdateSnowflakeColumn preserving physical type; dbt desc priority; locked columns untouched), `SyncDbtOwnerGuarded`/`SyncDbtDomainGuarded`, enriched asset counter.
+- `backend/internal/httpapi/services.go`: `/services` CRUD, `POST /services/{id}/test` (worker `/internal/test-snowflake`), `POST /services/{id}/run` (River `snowflake_ingest`, initial status `running`), secret masking (`secret_configured`), plaintext secret stripping.
+- `backend/internal/httpapi/ingestion_upload.go`: `service_id` upload field → `resolveUploadService` (target_service FQN prefix), run listing `ListIngestionRunsByService` with `service_id/platform` filters + enriched fields. `audit.go`/`ingestion.go` pass `*catalog.SnowflakeFacet`; `ProcessEvent` returns `stale`.
+- `backend/internal/jobs/snowflake_ingest.go`: `SnowflakeIngestArgs{run_id, service_id, service_name, connection_config}`, `SnowflakeIngestWorker` (calls `/internal/ingest-snowflake`, 45m timeout, sets run/service status completed/partial/failed, `river.JobCancel` on failure).
+- `backend/internal/httpapi/fase3.go` + `governance.go`: inline edit & approval apply now add/remove `manual_overrides` keys (`description`, `tier`, `certification_status`, `owner_user_id`, `steward_user_id`, `column_description:<lower>`); `catalog.go` detail adds `table_type`, `ddl`, `last_altered_at`, `deleted_in_source_at`, `manual_overrides`, `service_id`, columns add `is_nullable/default_value/is_primary_key/is_foreign_key/foreign_key_ref`.
+- `worker/src/metadata_worker/snowflake_extractor.py`: password & key_pair auth via env-var names only (base64 PEM, passphrase), `test_connection`, `extract_metadata` (INFORMATION_SCHEMA TABLES/COLUMNS, SHOW DYNAMIC TABLES for dynamic table detection/stats, SHOW PRIMARY/IMPORTED KEYS, GET_DDL, `TAG_REFERENCES(fqn,'TABLE')` with `ACCOUNT_USAGE` fallback), `build_snowflake_events` (chunking), `run_ingest_snowflake`. `internal_server.py` adds `/internal/test-snowflake` & `/internal/ingest-snowflake`. `dbt_parser.build_events(..., service_id)`.
+- `api/ingestion-schema.json` (+ embed copy): `lensadata_snowflake` defs (`snowflake_scope/fk_ref/column/tag_value/asset`), `lensadata_dbt.service_id`; `api/openapi.yaml` + `frontend/src/api/schema.d.ts` regenerated.
+- Frontend: `pages/ingestion.tsx` rewritten (Services | Runs tabs, Services table, Add/Edit Service modal with Snowflake/dbt forms + Test Connection + env-var badge, Run Now, Delete confirm, dbt upload card with service picker, Runs table with Upserted/Enriched/Stale/Edges/Duration/Triggered By + expandable warnings), `api/client.ts` service methods/types, `asset-detail.tsx` PK/FK badges + Stale badge + SQL modes with `DDL (Snowflake)` default when dbt SQL absent.
+- Compose: `env_file: ../.env` on `ingestion-worker` and `api`; `.env.example` documents `SNOWFLAKE_*` env vars.
+
+## Snowflake live account setup (done during this phase)
+- Trial account `ce72134.ap-southeast-3.aws`, user `siddiqqulhakim` (ACCOUNTADMIN). Executed `prompts/snowflake_enterprise_setup_lensadata (4).sql` (188/192 ok; 3 fixed: child task COMMENT order, `GRANT READ ON ALL TAGS` invalid syntax → per-tag GRANT READ, `SP_RUN_QUICK_DQ_CHECK` VALUES expression → declared variable).
+- Service account `SVC_LENSADATA_INGEST` password reset to a strong dev value (stored in local `.env` as `SNOWFLAKE_AMMAN_PASSWORD`; **rotate before prod / don't commit**), role `RL_INGESTION_LENSADATA`, warehouse `WH_OPS_XS`. Role can read INFORMATION_SCHEMA, GET_DDL (except secure view `VW_SEC_EXECUTIVE_SUMMARY` → warning), SHOW PRIMARY/IMPORTED KEYS, TAG_REFERENCES, ACCOUNT_USAGE.TAG_REFERENCES.
+- Service seeded by migration `amman_snowflake` (id `a2891459-a7c5-4f13-a352-be184371374b`) has connection_config configured; dbt service `dbt_amman_platform` created with target `amman_snowflake`.
+
+## Gotchas
+- `merge_asset_meta` SQL must use `jsonb_each(...) AS e(key, value)` style (not a subquery referencing `k` in WHERE); replace-and-retest via migrations — goose applies statement by statement.
+- SQL function referenced in sqlc-managed upserts (`merge_asset_meta`) must exist BEFORE the queries run (migration creates it).
+- `TAG_REFERENCES('<fqn>', 'TABLE')` object type must be `'TABLE'` for all table-like objects (views/dynamic tables), never `'BASE TABLE'`/'VIEW'.
+- `INSERT ... ON CONFLICT` cannot case-insensitively match a case-sensitive UNIQUE(asset_id, name): Snowflake column upsert looks up `GetCatalogColumnByLowerName` then UPDATE or INSERT (never creates duplicates).
+- Snowflake `INFORMATION_SCHEMA.TABLES` reports dynamic tables as `BASE TABLE`; use `SHOW DYNAMIC TABLES IN DATABASE` to detect them and pull rows/bytes.
+- `UpdateSnowflakeColumnParams` needs explicit casts (`@data_type::text`, `@default_value::text`, `@foreign_key_ref::jsonb`) or sqlc emits `interface{}`.
+- `CatalogAsset.ID` from `UpsertSnowflakeAsset` is `pgtype.UUID` (created row returns id) — don't use `.ID` on CreateService (returns `pgtype.UUID` directly).
+- Nginx proxy caches API container IP: after `docker compose up --force-recreate api`, restart `frontend` (`docker compose restart frontend`) or requests hit 502.
+- `env_file: ../.env` paths in compose are relative to `deploy/`.
+- Integration test cleanup (`cleanupDomains` in fase36) deletes all ingestion_runs with `producer='lensadata-ui'` — wipes manually triggered `sf-...` runs when running the full suite.
+- `TestFase4A_*` cleanup pattern uses `asset_key LIKE 'testf4a%'` (service prefix `testf4a-sf...`).
+- Flask-free participant: `TestSignerRejectsTamperedToken` could tamper to the same char — fixed flip logic.
+
+## Verification
+- Migration 00013 applied (goose v13). Backend `go vet` + all tests ok (incl. `TestFase4A_ServiceCRUDAndSecretMasking`, `TestFase4A_ZeroDataLossMergeContract`, `TestFase4A_ManualOverrideAndStale`). Worker pytest 43 passed (incl. 15 new snowflake extractor tests). Frontend lint 0 errors (10 warnings), tsc clean, vite build OK; `rg "<select"` = 0.
+- Live Snowflake: Test Connection ok (all caps true), Run Now → `ingestion_runs` completed with 30 assets (23 base + 3 dynamic + 4 views), `assets_enriched` 0 on repeat, 1 warning (GET_DDL on secure view). Merged assets had origin `{dbt, snowflake}`, DDL, table_type, meta.dbt preserved, PK/FK set, Snowflake tags in `snowflake` group with `TAG=value` names, `asset_profiles.row_count` set.
+- Playwright smoke: `/settings/ingestion` Services tab, Add Service dbt → target Amman Snowflake (row `→ amman_snowflake`), Edit modal shows `Configured` for `SNOWFLAKE_AMMAN_PASSWORD`, Runs tab with Service/Run, Enriched/Stale, warnings expand, Duration column; `/table/.../schema` PK/FK badges; `/table/.../sql` shows `DDL (Snowflake)` and Copy SQL.

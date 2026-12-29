@@ -4,7 +4,7 @@ import { Link } from 'react-router-dom'
 import { CheckCircle2, ChevronDown, Copy, Search, TriangleAlert, X, XCircle } from 'lucide-react'
 import { api } from '@/api/client'
 import type { QualityAssertion } from '@/api/client'
-import { Badge, Card, CardContent, Input } from '@/components/ui'
+import { Badge, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import { SelectMenu } from '@/components/ui/pickers'
 import { qualityStatusBadgeClass } from '@/lib/badges'
 import { useToast } from '@/components/toast'
@@ -446,17 +446,20 @@ export default function QualityExplorer({ assetId, fqn, domain, showAssetColumn 
 
       {/* Score cards: single uniform row — Pass Rate ring + 5 native dbt statuses */}
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
-        <Card>
-          <CardContent className="flex h-full items-center gap-3 p-3.5">
-            <div className="relative h-12 w-12 shrink-0">
-              <svg viewBox="0 0 64 64" className="h-12 w-12 -rotate-90">
-                <circle cx="32" cy="32" r="26" fill="none" strokeWidth="7" className="stroke-slate-100 dark:stroke-slate-800" />
+        <Card className="min-w-0">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+            <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+              <span className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" /> Pass Rate
+            </CardTitle>
+            <div className="relative h-6 w-6 shrink-0">
+              <svg viewBox="0 0 64 64" className="h-6 w-6 -rotate-90">
+                <circle cx="32" cy="32" r="26" fill="none" strokeWidth="8" className="stroke-slate-100 dark:stroke-slate-800" />
                 <circle
                   cx="32"
                   cy="32"
                   r="26"
                   fill="none"
-                  strokeWidth="7"
+                  strokeWidth="8"
                   strokeLinecap="round"
                   className={ringColor}
                   stroke="currentColor"
@@ -465,11 +468,10 @@ export default function QualityExplorer({ assetId, fqn, domain, showAssetColumn 
                 />
               </svg>
             </div>
-            <div className="min-w-0">
-              <div className="text-[11px] font-medium text-slate-500">Pass Rate</div>
-              <div className="mt-0.5 text-xl font-bold tabular-nums leading-6">{s ? `${passRate.toFixed(1)}%` : '…'}</div>
-              <div className="mt-0.5 truncate text-[11px] text-slate-400">{s ? `${s.pass} / ${s.total} tests` : ''}</div>
-            </div>
+          </CardHeader>
+          <CardContent className="min-w-0">
+            <div className="text-xl font-bold tabular-nums leading-6">{s ? `${passRate.toFixed(1)}%` : '…'}</div>
+            <div className="mt-1 truncate text-[11px] text-slate-400">{s ? `${s.pass} / ${s.total} tests` : '\u00a0'}</div>
           </CardContent>
         </Card>
 
@@ -479,15 +481,16 @@ export default function QualityExplorer({ assetId, fqn, domain, showAssetColumn 
             type="button"
             onClick={() => toggleCard(k.key)}
             aria-pressed={k.active}
-            className="rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50"
+            className="min-w-0 rounded-xl text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/50"
           >
-            <Card className={cn('h-full transition-colors hover:border-slate-300 dark:hover:border-slate-600', k.active && `${k.ring} ring-1 ring-current/20`)}>
-              <CardContent className="flex h-full flex-col justify-center p-3.5">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-slate-500">
-                  <span className={cn('h-2 w-2 rounded-full', k.dot)} />
-                  {k.label}
-                </div>
-                <div className={cn('mt-1 text-2xl font-bold tabular-nums leading-7', k.tone)}>{k.value}</div>
+            <Card className={cn('h-full min-w-0 transition-colors hover:border-slate-300 dark:hover:border-slate-600', k.active && `${k.ring} ring-1 ring-current/20`)}>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                  <span className={cn('h-2 w-2 shrink-0 rounded-full', k.dot)} /> {k.label}
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="min-w-0">
+                <div className={cn('truncate text-xl font-bold tabular-nums leading-6', k.tone)} title={k.value}>{k.value}</div>
               </CardContent>
             </Card>
           </button>
@@ -558,64 +561,74 @@ export default function QualityExplorer({ assetId, fqn, domain, showAssetColumn 
 
       {/* Filter toolbar */}
       <Card>
-        <CardContent className="flex flex-col gap-3 p-3 sm:p-4">
-          <div className="flex flex-wrap items-center gap-3">
-            <SelectMenu
-              value={dimension}
-              onValueChange={setDimension}
-              ariaLabel="Filter dimension"
-              className="w-[160px]"
-              options={[{ value: '', label: 'All dimensions' }, ...DIMENSIONS.map((d) => ({ value: d, label: d }))]}
-            />
-            <SelectMenu
-              value={severity}
-              onValueChange={setSeverity}
-              ariaLabel="Filter severity"
-              className="w-[140px]"
-              options={[{ value: '', label: 'Any severity' }, ...SEVERITIES.map((v) => ({ value: v, label: v }))]}
-            />
-            <SelectMenu
-              value={blocking}
-              onValueChange={setBlocking}
-              ariaLabel="Filter blocking"
-              className="w-[160px]"
-              options={[
-                { value: '', label: 'Blocking: any' },
-                { value: 'true', label: 'Blocking: true' },
-                { value: 'false', label: 'Blocking: false' },
-              ]}
-            />
-            <SelectMenu
-              value={level}
-              onValueChange={setLevel}
-              ariaLabel="Filter level"
-              className="w-[150px]"
-              options={[
-                { value: '', label: 'All levels' },
-                { value: 'column', label: 'Column' },
-                { value: 'model', label: 'Table / Model' },
-              ]}
-            />
-            <SelectMenu
-              value={status}
-              onValueChange={setStatus}
-              ariaLabel="Filter status"
-              className="w-[170px]"
-              options={[{ value: '', label: 'Any status' }, ...STATUSES.map((st) => ({ value: st, label: statusLabel(st) }))]}
-            />
-            <div className="relative min-w-[200px] flex-1">
+        <CardContent className="p-3 sm:p-4">
+          <div className="flex flex-wrap items-center gap-2 sm:gap-3">
+            <div className="min-w-[140px] flex-[1_1_150px]">
+              <SelectMenu
+                value={dimension}
+                onValueChange={setDimension}
+                ariaLabel="Filter dimension"
+                className="w-full min-w-0"
+                options={[{ value: '', label: 'All dimensions' }, ...DIMENSIONS.map((d) => ({ value: d, label: d }))]}
+              />
+            </div>
+            <div className="min-w-[120px] flex-[1_1_130px]">
+              <SelectMenu
+                value={severity}
+                onValueChange={setSeverity}
+                ariaLabel="Filter severity"
+                className="w-full min-w-0"
+                options={[{ value: '', label: 'Any severity' }, ...SEVERITIES.map((v) => ({ value: v, label: v }))]}
+              />
+            </div>
+            <div className="min-w-[130px] flex-[1_1_140px]">
+              <SelectMenu
+                value={blocking}
+                onValueChange={setBlocking}
+                ariaLabel="Filter blocking"
+                className="w-full min-w-0"
+                options={[
+                  { value: '', label: 'Blocking: any' },
+                  { value: 'true', label: 'Blocking: true' },
+                  { value: 'false', label: 'Blocking: false' },
+                ]}
+              />
+            </div>
+            <div className="min-w-[130px] flex-[1_1_140px]">
+              <SelectMenu
+                value={level}
+                onValueChange={setLevel}
+                ariaLabel="Filter level"
+                className="w-full min-w-0"
+                options={[
+                  { value: '', label: 'All levels' },
+                  { value: 'column', label: 'Column' },
+                  { value: 'model', label: 'Table / Model' },
+                ]}
+              />
+            </div>
+            <div className="min-w-[140px] flex-[1_1_150px]">
+              <SelectMenu
+                value={status}
+                onValueChange={setStatus}
+                ariaLabel="Filter status"
+                className="w-full min-w-0"
+                options={[{ value: '', label: 'Any status' }, ...STATUSES.map((st) => ({ value: st, label: statusLabel(st) }))]}
+              />
+            </div>
+            <div className="relative min-w-[200px] flex-[2_1_240px]">
               <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
               <Input
                 value={searchInput}
                 onChange={(e) => setSearchInput(e.target.value)}
                 onKeyDown={(e) => { if (e.key === 'Enter') setSearch(searchInput.trim()) }}
                 placeholder="Search test name or column…"
-                className="h-10 pl-9 text-sm"
+                className="h-9 pl-9 text-sm"
                 aria-label="Search test cases"
               />
             </div>
             {hasFilters && (
-              <button type="button" onClick={clearFilters} className="inline-flex h-10 items-center gap-1 rounded-md px-2.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40">
+              <button type="button" onClick={clearFilters} className="inline-flex h-9 shrink-0 items-center gap-1 rounded-md px-2.5 text-xs font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40">
                 <X className="h-3.5 w-3.5" /> Reset filters
               </button>
             )}

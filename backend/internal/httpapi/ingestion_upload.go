@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"lensadata/backend/internal/auth"
@@ -96,6 +95,15 @@ func (s *Server) handleDbtUpload(w http.ResponseWriter, r *http.Request) {
 	if serviceName != "" && !serviceNameRe.MatchString(serviceName) {
 		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "service_name must match ^[a-z0-9_$-]+$", ErrorDetail{Path: "/service_name", Message: "invalid service name"})
 		return
+	}
+	serviceIDRaw := strings.TrimSpace(r.FormValue("service_id"))
+	uploadServiceID, resolvedServiceName, serr := s.resolveUploadService(r.Context(), serviceIDRaw, serviceName, platform)
+	if serr != nil {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", serr.Error(), ErrorDetail{Path: "/service_id", Message: serr.Error()})
+		return
+	}
+	if resolvedServiceName != "" {
+		serviceName = resolvedServiceName
 	}
 
 	readFile := func(field string) ([]byte, error) {
@@ -209,7 +217,7 @@ func (s *Server) handleDbtUpload(w http.ResponseWriter, r *http.Request) {
 
 	summary, _ := json.Marshal(map[string]any{
 		"files": map[string]bool{"manifest": true, "catalog": catalogErr == nil, "run_results": rrErr == nil},
-		"platform": platform, "service_name": serviceName,
+		"platform": platform, "service_name": serviceName, "service_id": serviceIDRaw,
 	})
 	if _, err := q.CreateUploadIngestionRun(ctx, sqlcdb.CreateUploadIngestionRunParams{
 		SourceType: "dbt", RunID: runID, Producer: "lensadata-ui", Status: "queued",
@@ -224,14 +232,17 @@ func (s *Server) handleDbtUpload(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
 		return
 	}
-	jobID, err := s.dbtUploadEnqueue(ctx, tx, jobs.DbtUploadIngestArgs{RunID: runID, Dir: dir, Platform: platform, ServiceName: serviceName})
+	if uploadServiceID.Valid {
+		_, _ = q.SetIngestionRunServiceID(ctx, sqlcdb.SetIngestionRunServiceIDParams{ServiceID: uploadServiceID, RunID: runID})
+	}
+	jobID, err := s.dbtUploadEnqueue(ctx, tx, jobs.DbtUploadIngestArgs{RunID: runID, Dir: dir, Platform: platform, ServiceName: serviceName, ServiceID: serviceIDRaw})
 	if err != nil {
 		_ = os.RemoveAll(dir)
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to enqueue ingestion job")
 		return
 	}
 	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "ingestion.dbt.uploaded", "ingestion_run", runID, map[string]any{
-		"job_id": jobID, "platform": platform, "service_name": serviceName, "files_bytes": total,
+		"job_id": jobID, "platform": platform, "service_name": serviceName, "service_id": serviceIDRaw, "files_bytes": total,
 	}))
 	if err := tx.Commit(ctx); err != nil {
 		_ = os.RemoveAll(dir)
@@ -264,26 +275,38 @@ func (s *Server) handleIngestionRuns(w http.ResponseWriter, r *http.Request) {
 			off = n
 		}
 	}
-	params := sqlcdb.ListIngestionRunsAdminParams{
+	var serviceID pgtype.UUID
+	if v := strings.TrimSpace(q.Get("service_id")); v != "" {
+		if sid, err := uuid.Parse(v); err == nil {
+			serviceID = pgUUID(sid)
+		}
+	}
+	params := sqlcdb.ListIngestionRunsByServiceParams{
+		ServiceID:  serviceID,
+		Platform:   textOrNull(strings.ToLower(strings.TrimSpace(q.Get("platform")))),
 		SourceType: textOrNull(q.Get("source_type")),
 		Status:     textOrNull(q.Get("status")),
 		Lim:        int32(lim), Off: int32(off),
 	}
-	rows, err := s.pool.Queries.ListIngestionRunsAdmin(r.Context(), params)
+	rows, err := s.pool.Queries.ListIngestionRunsByService(r.Context(), params)
 	if err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to list ingestion runs")
 		return
 	}
-	total, _ := s.pool.Queries.CountIngestionRuns(r.Context(), sqlcdb.CountIngestionRunsParams{
-		SourceType: params.SourceType, Status: params.Status,
+	total, _ := s.pool.Queries.CountIngestionRunsByService(r.Context(), sqlcdb.CountIngestionRunsByServiceParams{
+		ServiceID: params.ServiceID, Platform: params.Platform, SourceType: params.SourceType, Status: params.Status,
 	})
 	out := make([]map[string]any, 0, len(rows))
 	for _, row := range rows {
 		out = append(out, map[string]any{
 			"id": uuidString(row.ID), "source_type": row.SourceType, "run_id": row.RunID,
 			"producer": row.Producer, "status": row.Status,
+			"service_id": uuidPtrFromPg(row.ServiceID), "service_name": nullableText(row.ServiceName),
+			"service_platform": nullableText(row.ServicePlatform),
 			"uploaded_by": uuidPtrFromPg(row.UploadedBy), "uploaded_by_name": nullableText(row.UploadedByName),
-			"assets_upserted": row.AssetsUpserted, "edges_upserted": row.EdgesUpserted,
+			"assets_upserted": row.AssetsUpserted, "assets_enriched": row.AssetsEnriched,
+			"assets_stale": row.AssetsStale, "edges_upserted": row.EdgesUpserted,
+			"warnings": rawOrEmptyArray(row.Warnings),
 			"summary": rawOrEmptyObject(row.Summary), "started_at": row.StartedAt.Time.UTC().Format(time.RFC3339),
 			"finished_at": nullableTime(row.FinishedAt), "error_message": nullableText(row.ErrorMessage),
 		})
@@ -291,5 +314,9 @@ func (s *Server) handleIngestionRuns(w http.ResponseWriter, r *http.Request) {
 	WriteJSON(w, http.StatusOK, map[string]any{"runs": out, "total": total, "limit": lim, "offset": off})
 }
 
-var _ = pgx.ErrNoRows
-var _ = pgtype.UUID{}
+func rawOrEmptyArray(b []byte) json.RawMessage {
+	if len(b) == 0 {
+		return json.RawMessage("[]")
+	}
+	return json.RawMessage(b)
+}

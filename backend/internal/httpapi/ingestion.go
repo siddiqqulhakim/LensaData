@@ -21,7 +21,7 @@ var schemaFS embed.FS
 // IngestionStore persists validated ingestion events.
 type IngestionStore interface {
 	InsertIngestionAudit(ctx context.Context, resourceID string, payload json.RawMessage) (string, error)
-	ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, runID, producer, eventType string) (auditID string, assets, edges, colEdges int, err error)
+	ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, runID, producer, eventType string) (auditID string, assets, edges, colEdges, stale int, err error)
 }
 
 // IngestionHandler validates ingestion events and records them.
@@ -97,24 +97,25 @@ func (h *IngestionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resourceID, runID, producer, eventType, dbt, queries, err := extractDbtFacet(body)
+	resourceID, runID, producer, eventType, dbt, queries, snowflake, err := extractDbtFacet(body)
 	if err != nil {
 		WriteError(w, r, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
 
-	auditID, assets, edges, colEdges, err := h.store.ProcessEvent(r.Context(), resourceID, body, dbt, queries, runID, producer, eventType)
+	auditID, assets, edges, colEdges, stale, err := h.store.ProcessEvent(r.Context(), resourceID, body, dbt, queries, snowflake, runID, producer, eventType)
 	if err != nil {
 		h.logger.Error("ingestion_process_failed", "request_id", RequestIDFromContext(r.Context()), "error", err)
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to record ingestion event")
 		return
 	}
 	WriteJSON(w, http.StatusAccepted, map[string]any{
-		"accepted":               true,
-		"audit_log_id":           auditID,
-		"assets_upserted":        assets,
-		"edges_upserted":         edges,
-		"column_edges_upserted":  colEdges,
+		"accepted":              true,
+		"audit_log_id":          auditID,
+		"assets_upserted":       assets,
+		"edges_upserted":        edges,
+		"column_edges_upserted": colEdges,
+		"assets_stale":          stale,
 	})
 }
 
@@ -123,17 +124,18 @@ type rawEvent struct {
 	RunID     string `json:"run_id"`
 	Producer  string `json:"producer"`
 	Metadata  struct {
-		LensadataDbt     *catalog.DbtFacet     `json:"lensadata_dbt"`
-		LensadataQueries *catalog.QueriesFacet `json:"lensadata_queries"`
+		LensadataDbt       *catalog.DbtFacet       `json:"lensadata_dbt"`
+		LensadataQueries   *catalog.QueriesFacet   `json:"lensadata_queries"`
+		LensadataSnowflake *catalog.SnowflakeFacet `json:"lensadata_snowflake"`
 	} `json:"metadata"`
 }
 
-func extractDbtFacet(body []byte) (resourceID, runID, producer, eventType string, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, err error) {
+func extractDbtFacet(body []byte) (resourceID, runID, producer, eventType string, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, err error) {
 	var ev rawEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
-		return "", "", "", "", nil, nil, errors.New("invalid JSON body")
+		return "", "", "", "", nil, nil, nil, errors.New("invalid JSON body")
 	}
-	return ev.RunID, ev.RunID, ev.Producer, ev.EventType, ev.Metadata.LensadataDbt, ev.Metadata.LensadataQueries, nil
+	return ev.RunID, ev.RunID, ev.Producer, ev.EventType, ev.Metadata.LensadataDbt, ev.Metadata.LensadataQueries, ev.Metadata.LensadataSnowflake, nil
 }
 
 func bearerToken(r *http.Request) string {

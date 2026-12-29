@@ -116,12 +116,13 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 			Columns:     cols,
 			Tags:        []string{},
 		}
-		assetID, aerr := upsertAsset(ctx, q, a, func(string) (pgtype.UUID, error) { return domainID, nil })
+		assetID, aerr := upsertAsset(ctx, q, a, "", func(string) (pgtype.UUID, error) { return domainID, nil })
 		if aerr != nil {
 			return IngestResult{}, fmt.Errorf("upsert query target %q: %w", targetKey, aerr)
 		}
+		lockedCols, _ := q.ListManualColumnLocks(ctx, assetID)
 		for _, c := range cols {
-			if cerr := upsertColumn(ctx, q, assetID, c); cerr != nil {
+			if cerr := upsertColumn(ctx, q, assetID, c, lockedCols); cerr != nil {
 				return IngestResult{}, cerr
 			}
 		}

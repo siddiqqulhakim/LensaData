@@ -1715,10 +1715,36 @@ func (s *Server) applyApprovedRequest(ctx context.Context, tx pgx.Tx, q *sqlcdb.
 				return err
 			}
 		}
-		_, err = q.UpdateAssetGovernance(ctx, sqlcdb.UpdateAssetGovernanceParams{
+		if _, err = q.UpdateAssetGovernance(ctx, sqlcdb.UpdateAssetGovernanceParams{
 			CertificationStatus: cert, Tier: tier, OwnerUserID: owner, StewardUserID: steward, ID: areq.TargetID,
-		})
-		return err
+		}); err != nil {
+			return err
+		}
+		setLock := func(key string, locked bool) error {
+			if locked {
+				_, lerr := q.AddManualOverride(ctx, sqlcdb.AddManualOverrideParams{ID: areq.TargetID, Keys: []string{key}})
+				return lerr
+			}
+			_, lerr := q.RemoveManualOverride(ctx, sqlcdb.RemoveManualOverrideParams{ID: areq.TargetID, Key: key})
+			return lerr
+		}
+		if err := setLock("owner_user_id", owner.Valid); err != nil {
+			return err
+		}
+		if err := setLock("steward_user_id", steward.Valid); err != nil {
+			return err
+		}
+		if p.Tier != nil {
+			if err := setLock("tier", tier.Valid && strings.TrimSpace(tier.String) != ""); err != nil {
+				return err
+			}
+		}
+		if p.CertificationStatus != "" {
+			if err := setLock("certification_status", cert != "" && cert != "none"); err != nil {
+				return err
+			}
+		}
+		return nil
 	case "classification_change":
 		if !areq.TargetID.Valid {
 			return errors.New("missing target")

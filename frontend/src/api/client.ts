@@ -221,8 +221,20 @@ export const api = {
     }),
   adminBindingDelete: (userId: string, bindingId: string) =>
     request<void>(`/admin/users/${userId}/bindings/${bindingId}`, { method: 'DELETE' }),
-  ingestionRuns: (p: { limit?: number; offset?: number; source_type?: string; status?: string } = {}) =>
+  ingestionRuns: (p: { limit?: number; offset?: number; source_type?: string; status?: string; service_id?: string; platform?: string } = {}) =>
     request<{ runs: IngestionRun[]; total: number; limit: number; offset: number }>(`/ingestion/runs${toQuery({ ...p })}`),
+  // Services & connectors (Fase 4A)
+  services: (p: { platform?: string; q?: string; limit?: number; offset?: number } = {}) =>
+    request<{ services: Service[]; total: number; limit: number; offset: number }>(`/services${toQuery({ ...p })}`),
+  service: (id: string) => request<Service>(`/services/${id}`),
+  serviceCreate: (body: ServiceCreate) => request<Service>('/services', { method: 'POST', body: JSON.stringify(body) }),
+  servicePatch: (id: string, body: ServicePatch) =>
+    request<Service>(`/services/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  serviceDelete: (id: string) => request<{ deleted: boolean; message?: string }>(`/services/${id}`, { method: 'DELETE' }),
+  serviceTest: (id: string) =>
+    request<{ ok: boolean; message: string; capabilities: Record<string, unknown> }>(`/services/${id}/test`, { method: 'POST' }),
+  serviceRun: (id: string) =>
+    request<{ run_id: string; job_id: number; status: string }>(`/services/${id}/run`, { method: 'POST' }),
   ingestionDbtUpload: async (form: FormData) => {
     const res = await fetch('/api/v1/ingestion/dbt/upload', { method: 'POST', credentials: 'include', body: form })
     const text = await res.text()
@@ -304,6 +316,9 @@ export type DomainCreate = Schema['DomainCreate']
 export type DomainPatch = Schema['DomainPatch']
 export type IngestionRun = Schema['IngestionRun']
 export type IngestionUploadAccepted = Schema['IngestionUploadAccepted']
+export type Service = Schema['Service']
+export type ServiceCreate = Schema['ServiceCreate']
+export type ServicePatch = Schema['ServicePatch']
 export type TagItem = Schema['TagItem']
 export type Tag = Schema['Tag']
 export type TagGroup = Schema['TagGroup']

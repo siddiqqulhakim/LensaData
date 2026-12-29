@@ -38,10 +38,10 @@ func (a *AuditWriter) InsertIngestionAudit(ctx context.Context, resourceID strin
 // ProcessEvent handles a validated ingestion event in one transaction:
 //   - always records audit_logs
 //   - when dbt != nil, upserts catalog assets/columns/edges/column-edges and the ingestion run
-func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, runID, producer, eventType string) (string, int, int, int, error) {
+func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, runID, producer, eventType string) (string, int, int, int, int, error) {
 	tx, err := a.pool.Begin(ctx)
 	if err != nil {
-		return "", 0, 0, 0, fmt.Errorf("begin tx: %w", err)
+		return "", 0, 0, 0, 0, fmt.Errorf("begin tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -54,29 +54,39 @@ func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, paylo
 		Metadata:     payload,
 	})
 	if err != nil {
-		return "", 0, 0, 0, fmt.Errorf("insert audit log: %w", err)
+		return "", 0, 0, 0, 0, fmt.Errorf("insert audit log: %w", err)
 	}
 
-	assets, edges, colEdges := 0, 0, 0
+	assets, edges, colEdges, stale := 0, 0, 0, 0
+	if snowflake != nil {
+		res, err := catalog.IngestSnowflakeBatch(ctx, tx, runID, producer, eventType, *snowflake)
+		if err != nil {
+			return "", 0, 0, 0, 0, err
+		}
+		assets += res.AssetsUpserted
+		stale += res.AssetsStale
+	}
 	if dbt != nil {
 		res, err := catalog.IngestDbtBatch(ctx, tx, runID, producer, eventType, *dbt)
 		if err != nil {
-			return "", 0, 0, 0, err
+			return "", 0, 0, 0, 0, err
 		}
-		assets, edges, colEdges = res.AssetsUpserted, res.EdgesUpserted, res.ColumnEdgesUpserted
+		assets += res.AssetsUpserted
+		edges += res.EdgesUpserted
+		colEdges += res.ColumnEdgesUpserted
 
 		// Reconcile PII propagation for targets touched by table/column lineage.
 		targets, colTargets := collectDbtTargets(ctx, q, dbt)
 		if len(targets) > 0 || len(colTargets) > 0 {
 			if _, perr := catalog.ReconcileForEdges(ctx, tx, targets, colTargets); perr != nil {
-				return "", 0, 0, 0, perr
+				return "", 0, 0, 0, 0, perr
 			}
 		}
 	}
 	if queries != nil {
 		res, err := catalog.IngestQueriesBatch(ctx, tx, runID, producer, eventType, *queries)
 		if err != nil {
-			return "", 0, 0, 0, err
+			return "", 0, 0, 0, 0, err
 		}
 		assets += res.AssetsUpserted
 		edges += res.EdgesUpserted
@@ -84,13 +94,13 @@ func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, paylo
 		qt, qc := collectQueryTargets(ctx, q, queries)
 		if len(qt) > 0 || len(qc) > 0 {
 			if _, perr := catalog.ReconcileForEdges(ctx, tx, qt, qc); perr != nil {
-				return "", 0, 0, 0, perr
+				return "", 0, 0, 0, 0, perr
 			}
 		}
 	}
 
 	if err := tx.Commit(ctx); err != nil {
-		return "", 0, 0, 0, fmt.Errorf("commit tx: %w", err)
+		return "", 0, 0, 0, 0, fmt.Errorf("commit tx: %w", err)
 	}
-	return uuid.UUID(auditRow.ID.Bytes).String(), assets, edges, colEdges, nil
+	return uuid.UUID(auditRow.ID.Bytes).String(), assets, edges, colEdges, stale, nil
 }

@@ -28,6 +28,7 @@ type Server struct {
 	logger      *slog.Logger
 	pingEnqueue func(ctx context.Context, userID uuid.UUID) (PingResult, error)
 	dbtUploadEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
+	snowflakeRunEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.SnowflakeIngestArgs) (int64, error)
 	ingest      *IngestionHandler
 }
 
@@ -47,6 +48,7 @@ type Deps struct {
 	Logger      *slog.Logger
 	PingEnqueue func(ctx context.Context, userID uuid.UUID) (PingResult, error)
 	DbtUploadEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
+	SnowflakeRunEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.SnowflakeIngestArgs) (int64, error)
 	Ingestion   *IngestionHandler
 }
 
@@ -59,6 +61,7 @@ func NewServer(d Deps) *Server {
 		logger:      d.Logger,
 		pingEnqueue: d.PingEnqueue,
 		dbtUploadEnqueue: d.DbtUploadEnqueue,
+		snowflakeRunEnqueue: d.SnowflakeRunEnqueue,
 		ingest:      d.Ingestion,
 	}
 }

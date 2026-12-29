@@ -279,13 +279,22 @@ export function TagChip({
   onRemove,
   title,
   className,
+  linkTo,
 }: {
   tag: { name: string; fqn: string; group_name?: string; group_slug?: string; color_key?: string; source?: string; description?: string }
   onRemove?: () => void
   title?: string
   className?: string
+  /** When set, the chip label links to this destination (e.g. /explore?tag=fqn). */
+  linkTo?: string
 }) {
   const label = tag.name
+  const content = (
+    <>
+      <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', tagColorDotClass(tag.color_key))} />
+      {linkTo ? <Link to={linkTo} onClick={(e) => e.stopPropagation()} className="hover:underline">{label}</Link> : label}
+    </>
+  )
   return (
     <span
       title={title ?? `${tag.group_name}${tag.description ? ': ' + tag.description : ''} (${tag.fqn})`}
@@ -295,8 +304,7 @@ export function TagChip({
         className,
       )}
     >
-      <span className={cn('h-1.5 w-1.5 shrink-0 rounded-full', tagColorDotClass(tag.color_key))} />
-      {label}
+      {content}
       {tag.source === 'propagated' && <span className="text-[9px] opacity-70">↗</span>}
       {onRemove && (
         <button

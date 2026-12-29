@@ -17,6 +17,7 @@ import {
 } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import { formatBytes, formatCompactNumber } from '@/components/quality-explorer'
+import { PlatformIcon } from '@/components/platform-icon'
 import type { AssetEditRequest, ImpactSummary, TagItem } from '@/api/client'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import { GlossaryChip, GlossaryTermPicker, MultiTagPicker, SearchableCombobox, SelectMenu, TagChip } from '@/components/ui/pickers'
@@ -122,7 +123,7 @@ export default function AssetDetailPage() {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [columnSearch, setColumnSearch] = useState('')
   const [columnSort, setColumnSort] = useState<'ordinal' | 'name' | 'type'>('ordinal')
-  const [sqlMode, setSqlMode] = useState<'compiled' | 'raw'>('raw')
+  const [sqlMode, setSqlMode] = useState<'compiled' | 'raw' | 'ddl'>('raw')
   const [expandedDesc, setExpandedDesc] = useState<Record<string, boolean>>({})
 
   const detail = useQuery({
@@ -303,7 +304,13 @@ export default function AssetDetailPage() {
   const dbtMeta = (asset.meta ?? {}) as DbtMeta
   const compiledCode = dbtMeta.dbt?.compiled_code ?? ''
   const rawCode = dbtMeta.dbt?.raw_code ?? ''
-  const activeSql = sqlMode === 'compiled' && compiledCode ? compiledCode : rawCode
+  const ddlCode = asset.ddl ?? ''
+  const sqlModes: { key: 'raw' | 'compiled' | 'ddl'; label: string; content: string }[] = []
+  if (rawCode) sqlModes.push({ key: 'raw', label: 'Raw', content: rawCode })
+  if (compiledCode) sqlModes.push({ key: 'compiled', label: 'Compiled', content: compiledCode })
+  if (ddlCode) sqlModes.push({ key: 'ddl', label: 'DDL (Snowflake)', content: ddlCode })
+  const initialSqlMode = (sqlMode as string) && sqlModes.some((m) => m.key === sqlMode) ? sqlMode : (rawCode ? 'raw' : compiledCode ? 'compiled' : 'ddl')
+  const activeSql = sqlModes.find((m) => m.key === initialSqlMode)?.content ?? ''
   const copy = (text: string, what: string) => {
     void navigator.clipboard?.writeText(text).then(() => toast.success(`${what} copied`)).catch(() => toast.error('Copy failed'))
   }
@@ -385,7 +392,9 @@ export default function AssetDetailPage() {
                 <div className="flex flex-wrap gap-1.5">
                   <Badge variant="palette" className={typeBadgeClass(asset.asset_type)}>{asset.asset_type}</Badge>
                   {asset.source_origin.map((o) => (
-                    <Badge key={o} variant="palette" className={sourceOriginBadgeClass(o)}>{o}</Badge>
+                    <Badge key={o} variant="palette" className={sourceOriginBadgeClass(o)}>
+                      <span className="inline-flex items-center gap-1"><PlatformIcon platform={o} className="h-3 w-3" />{o}</span>
+                    </Badge>
                   ))}
                   {qualitySummary.data && qualitySummary.data.total > 0 && (
                     <Badge variant="palette" className={qualityStatusBadgeClass(qualitySummary.data.fail > 0 ? 'fail' : 'pass')}>
@@ -394,6 +403,11 @@ export default function AssetDetailPage() {
                   )}
                   {asset.latest_run_status && (
                     <Badge variant="palette" className={runStatusBadgeClass(asset.latest_run_status)}>{asset.latest_run_status}</Badge>
+                  )}
+                  {asset.deleted_in_source_at && (
+                    <Badge variant="palette" className="border-amber-300 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300" title={`Not seen in the latest source snapshot (${formatDateTime(asset.deleted_in_source_at)})`}>
+                      Stale
+                    </Badge>
                   )}
                 </div>
               </div>
@@ -495,7 +509,10 @@ export default function AssetDetailPage() {
 
                 <div className="flex items-center gap-1.5">
                   <span className="text-slate-400">Platform</span>
-                  <span className="font-medium capitalize text-slate-700 dark:text-slate-200">{asset.platform}</span>
+                  <span className="inline-flex items-center gap-1 font-medium capitalize text-slate-700 dark:text-slate-200">
+                    <PlatformIcon platform={asset.platform} className="h-3.5 w-3.5" />
+                    {asset.platform}
+                  </span>
                 </div>
                 <div className="flex items-center gap-1.5">
                   <span className="text-slate-400">Materialization</span>
@@ -590,7 +607,20 @@ export default function AssetDetailPage() {
                         return (
                           <tr key={c.id} className="border-b border-slate-100 align-top last:border-0 dark:border-slate-800/70">
                             <td className="px-4 py-2 text-slate-400">{c.ordinal_position ?? '—'}</td>
-                            <td className="px-4 py-2 font-mono text-xs">{c.name}</td>
+                            <td className="px-4 py-2 font-mono text-xs">
+                              <span className="inline-flex items-center gap-1">
+                                <span>{c.name}</span>
+                                {c.is_primary_key && (
+                                  <span title="Primary key" className="rounded border border-amber-300 bg-amber-50 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">PK</span>
+                                )}
+                                {c.is_foreign_key && (
+                                  <span
+                                    title={c.foreign_key_ref ? `References ${c.foreign_key_ref.database}.${c.foreign_key_ref.schema}.${c.foreign_key_ref.table}.${c.foreign_key_ref.column}` : 'Foreign key'}
+                                    className="rounded border border-violet-300 bg-violet-50 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-violet-800 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300"
+                                  >FK</span>
+                                )}
+                              </span>
+                            </td>
                             <td className="px-4 py-2 font-mono text-xs text-slate-500">{c.data_type || '—'}</td>
                             <td className="px-4 py-2">
                               {canEdit ? (
@@ -735,19 +765,18 @@ export default function AssetDetailPage() {
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-base">SQL</CardTitle>
-                {(compiledCode || rawCode) && (
+                {sqlModes.length > 0 && (
                   <div className="flex items-center gap-2">
-                    {compiledCode && (
+                    {sqlModes.length > 1 && (
                       <div className="inline-flex rounded-full bg-slate-100 p-1 dark:bg-slate-800">
-                        {(['raw', 'compiled'] as const).map((m) => (
+                        {sqlModes.map((m) => (
                           <button
-                            key={m}
+                            key={m.key}
                             type="button"
-                            disabled={m === 'compiled' ? !compiledCode : !rawCode}
-                            onClick={() => setSqlMode(m)}
-                            className={`rounded-full px-3 py-1 text-xs font-medium disabled:opacity-40 ${sqlMode === m ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100' : 'text-slate-500'}`}
+                            onClick={() => setSqlMode(m.key)}
+                            className={`rounded-full px-3 py-1 text-xs font-medium ${initialSqlMode === m.key ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100' : 'text-slate-500'}`}
                           >
-                            {m === 'compiled' ? 'Compiled' : 'Raw'}
+                            {m.label}
                           </button>
                         ))}
                       </div>
@@ -1004,11 +1033,13 @@ function ProfileTab({
   const columns = (data.columns ?? []).map((c) => ({ name: c.name ?? '', data_type: c.data_type, ordinal_position: c.ordinal_position, description: c.description }))
 
   const kpi = (label: string, value: string, sub?: string, title?: string) => (
-    <Card>
-      <CardContent className="p-4">
-        <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">{label}</div>
-        <div className="mt-1 text-2xl font-bold tabular-nums leading-8 text-slate-900 dark:text-slate-100" title={title}>{value}</div>
-        {sub && <div className="mt-0.5 text-[11px] text-slate-500">{sub}</div>}
+    <Card className="min-w-0">
+      <CardHeader className="pb-2">
+        <CardTitle className="text-xs font-medium text-slate-500">{label}</CardTitle>
+      </CardHeader>
+      <CardContent className="min-w-0">
+        <div className="truncate text-xl font-bold tabular-nums leading-6 text-slate-900 dark:text-slate-100" title={title ?? value}>{value}</div>
+        {sub && <div className="mt-1 truncate text-[11px] text-slate-500" title={sub}>{sub}</div>}
       </CardContent>
     </Card>
   )
@@ -1020,16 +1051,16 @@ function ProfileTab({
         {kpi('Table size', formatBytes(sizeBytes), sizeBytes != null ? `${sizeBytes.toLocaleString()} bytes` : undefined, sizeBytes != null ? `${sizeBytes.toLocaleString()} bytes` : undefined)}
         {kpi('Last modified', lastModified || '—', undefined, lastModified ?? undefined)}
         {kpi('Profiled at', data.profiled_at ? relativeTime(data.profiled_at) : '—', data.profiled_at ? formatDateTime(data.profiled_at) : undefined, data.profiled_at ? formatDateTime(data.profiled_at) : undefined)}
-        <Card>
-          <CardContent className="flex h-full flex-col justify-center p-4">
-            <div className="text-[11px] font-medium uppercase tracking-wide text-slate-400">Status</div>
-            <div className="mt-1">
-              <Badge variant="palette" className={hasStats
-                ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
-                : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'}>
-                {hasStats ? 'Has Stats' : 'No Stats'}
-              </Badge>
-            </div>
+        <Card className="min-w-0">
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+            <CardTitle className="text-xs font-medium text-slate-500">Status</CardTitle>
+          </CardHeader>
+          <CardContent className="min-w-0">
+            <Badge variant="palette" className={hasStats
+              ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300'
+              : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'}>
+              {hasStats ? 'Has Stats' : 'No Stats'}
+            </Badge>
           </CardContent>
         </Card>
       </div>

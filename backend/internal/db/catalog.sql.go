@@ -11,6 +11,31 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const addManualOverride = `-- name: AddManualOverride :execrows
+
+UPDATE catalog_assets
+SET manual_overrides = (
+    SELECT array_agg(DISTINCT x ORDER BY x) FROM unnest(manual_overrides || $1::text[]) AS x
+), updated_at = now()
+WHERE id = $2
+`
+
+type AddManualOverrideParams struct {
+	Keys []string    `json:"keys"`
+	ID   pgtype.UUID `json:"id"`
+}
+
+// ============================================================
+// Fase 4A — manual override locks & zero-data-loss helpers
+// ============================================================
+func (q *Queries) AddManualOverride(ctx context.Context, arg AddManualOverrideParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addManualOverride, arg.Keys, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const applyAssetMetadataEdit = `-- name: ApplyAssetMetadataEdit :one
 UPDATE catalog_assets
 SET description = $1,
@@ -484,7 +509,8 @@ SELECT a.id, a.asset_key, a.platform, a.service_name, a.database_name, a.schema_
        a.steward_user_id AS explicit_steward_user_id,
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
-       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source
+       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
+       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -526,6 +552,12 @@ type GetCatalogAssetRow struct {
 	StewardUserID         pgtype.UUID        `json:"steward_user_id"`
 	StewardName           pgtype.Text        `json:"steward_name"`
 	StewardSource         string             `json:"steward_source"`
+	TableType             pgtype.Text        `json:"table_type"`
+	Ddl                   pgtype.Text        `json:"ddl"`
+	LastAlteredAt         pgtype.Timestamptz `json:"last_altered_at"`
+	DeletedInSourceAt     pgtype.Timestamptz `json:"deleted_in_source_at"`
+	ManualOverrides       []string           `json:"manual_overrides"`
+	ServiceID             pgtype.UUID        `json:"service_id"`
 }
 
 func (q *Queries) GetCatalogAsset(ctx context.Context, id pgtype.UUID) (GetCatalogAssetRow, error) {
@@ -565,6 +597,12 @@ func (q *Queries) GetCatalogAsset(ctx context.Context, id pgtype.UUID) (GetCatal
 		&i.StewardUserID,
 		&i.StewardName,
 		&i.StewardSource,
+		&i.TableType,
+		&i.Ddl,
+		&i.LastAlteredAt,
+		&i.DeletedInSourceAt,
+		&i.ManualOverrides,
+		&i.ServiceID,
 	)
 	return i, err
 }
@@ -582,7 +620,8 @@ SELECT a.id, a.asset_key, a.platform, a.service_name, a.database_name, a.schema_
        a.steward_user_id AS explicit_steward_user_id,
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
-       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source
+       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
+       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -624,6 +663,12 @@ type GetCatalogAssetByFQNRow struct {
 	StewardUserID         pgtype.UUID        `json:"steward_user_id"`
 	StewardName           pgtype.Text        `json:"steward_name"`
 	StewardSource         string             `json:"steward_source"`
+	TableType             pgtype.Text        `json:"table_type"`
+	Ddl                   pgtype.Text        `json:"ddl"`
+	LastAlteredAt         pgtype.Timestamptz `json:"last_altered_at"`
+	DeletedInSourceAt     pgtype.Timestamptz `json:"deleted_in_source_at"`
+	ManualOverrides       []string           `json:"manual_overrides"`
+	ServiceID             pgtype.UUID        `json:"service_id"`
 }
 
 func (q *Queries) GetCatalogAssetByFQN(ctx context.Context, lower string) (GetCatalogAssetByFQNRow, error) {
@@ -663,6 +708,12 @@ func (q *Queries) GetCatalogAssetByFQN(ctx context.Context, lower string) (GetCa
 		&i.StewardUserID,
 		&i.StewardName,
 		&i.StewardSource,
+		&i.TableType,
+		&i.Ddl,
+		&i.LastAlteredAt,
+		&i.DeletedInSourceAt,
+		&i.ManualOverrides,
+		&i.ServiceID,
 	)
 	return i, err
 }
@@ -788,7 +839,8 @@ func (q *Queries) GetDomainBySlug(ctx context.Context, slug string) (GetDomainBy
 }
 
 const getIngestionRunForUpdate = `-- name: GetIngestionRunForUpdate :one
-SELECT id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at
+SELECT id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at,
+       service_id, assets_enriched, assets_stale, warnings, error_message
 FROM ingestion_runs WHERE run_id = $1 FOR UPDATE
 `
 
@@ -803,6 +855,11 @@ type GetIngestionRunForUpdateRow struct {
 	Summary        []byte             `json:"summary"`
 	StartedAt      pgtype.Timestamptz `json:"started_at"`
 	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+	ServiceID      pgtype.UUID        `json:"service_id"`
+	AssetsEnriched int32              `json:"assets_enriched"`
+	AssetsStale    int32              `json:"assets_stale"`
+	Warnings       []byte             `json:"warnings"`
+	ErrorMessage   pgtype.Text        `json:"error_message"`
 }
 
 func (q *Queries) GetIngestionRunForUpdate(ctx context.Context, runID string) (GetIngestionRunForUpdateRow, error) {
@@ -819,6 +876,11 @@ func (q *Queries) GetIngestionRunForUpdate(ctx context.Context, runID string) (G
 		&i.Summary,
 		&i.StartedAt,
 		&i.FinishedAt,
+		&i.ServiceID,
+		&i.AssetsEnriched,
+		&i.AssetsStale,
+		&i.Warnings,
+		&i.ErrorMessage,
 	)
 	return i, err
 }
@@ -879,7 +941,7 @@ SELECT a.id, a.asset_key, a.name, a.asset_type, a.domain_id, d.slug AS domain_sl
 FROM down
 JOIN catalog_assets a ON a.id = down.asset_id
 LEFT JOIN domains d ON d.id = a.domain_id
-GROUP BY a.id, a.asset_key, a.name, a.asset_type, a.domain_id, d.slug, a.certification_status
+GROUP BY a.id, a.asset_key, a.name, a.asset_type, a.domain_id, d.slug, d.name, a.certification_status
 ORDER BY level ASC, a.asset_key ASC
 `
 
@@ -1158,6 +1220,50 @@ func (q *Queries) ListAssetFlagsForGraph(ctx context.Context, assetIds []pgtype.
 			&i.CertificationStatus,
 			&i.Tier,
 			&i.HasPii,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listCatalogAssetIDsRequiringCompat = `-- name: ListCatalogAssetIDsRequiringCompat :many
+SELECT id, asset_key, service_name, platform, database_name, schema_name, name
+FROM catalog_assets
+WHERE service_id IS NULL OR platform = 'unknown'
+`
+
+type ListCatalogAssetIDsRequiringCompatRow struct {
+	ID           pgtype.UUID `json:"id"`
+	AssetKey     string      `json:"asset_key"`
+	ServiceName  string      `json:"service_name"`
+	Platform     string      `json:"platform"`
+	DatabaseName string      `json:"database_name"`
+	SchemaName   string      `json:"schema_name"`
+	Name         string      `json:"name"`
+}
+
+func (q *Queries) ListCatalogAssetIDsRequiringCompat(ctx context.Context) ([]ListCatalogAssetIDsRequiringCompatRow, error) {
+	rows, err := q.db.Query(ctx, listCatalogAssetIDsRequiringCompat)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListCatalogAssetIDsRequiringCompatRow{}
+	for rows.Next() {
+		var i ListCatalogAssetIDsRequiringCompatRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.AssetKey,
+			&i.ServiceName,
+			&i.Platform,
+			&i.DatabaseName,
+			&i.SchemaName,
+			&i.Name,
 		); err != nil {
 			return nil, err
 		}
@@ -1499,7 +1605,8 @@ func (q *Queries) ListCatalogAssetsILike(ctx context.Context, arg ListCatalogAss
 }
 
 const listCatalogColumns = `-- name: ListCatalogColumns :many
-SELECT id, asset_id, name, ordinal_position, data_type, description, tags, meta
+SELECT id, asset_id, name, ordinal_position, data_type, description, tags, meta,
+       is_nullable, default_value, is_primary_key, is_foreign_key, foreign_key_ref
 FROM catalog_columns
 WHERE asset_id = $1
 ORDER BY ordinal_position ASC NULLS LAST, name ASC
@@ -1514,6 +1621,11 @@ type ListCatalogColumnsRow struct {
 	Description     string      `json:"description"`
 	Tags            []string    `json:"tags"`
 	Meta            []byte      `json:"meta"`
+	IsNullable      pgtype.Bool `json:"is_nullable"`
+	DefaultValue    pgtype.Text `json:"default_value"`
+	IsPrimaryKey    bool        `json:"is_primary_key"`
+	IsForeignKey    bool        `json:"is_foreign_key"`
+	ForeignKeyRef   []byte      `json:"foreign_key_ref"`
 }
 
 func (q *Queries) ListCatalogColumns(ctx context.Context, assetID pgtype.UUID) ([]ListCatalogColumnsRow, error) {
@@ -1534,6 +1646,11 @@ func (q *Queries) ListCatalogColumns(ctx context.Context, assetID pgtype.UUID) (
 			&i.Description,
 			&i.Tags,
 			&i.Meta,
+			&i.IsNullable,
+			&i.DefaultValue,
+			&i.IsPrimaryKey,
+			&i.IsForeignKey,
+			&i.ForeignKeyRef,
 		); err != nil {
 			return nil, err
 		}
@@ -2103,6 +2220,47 @@ func (q *Queries) QualitySummaryForAsset(ctx context.Context, assetID pgtype.UUI
 	return items, nil
 }
 
+const removeManualOverride = `-- name: RemoveManualOverride :execrows
+UPDATE catalog_assets
+SET manual_overrides = array_remove(manual_overrides, $1::text), updated_at = now()
+WHERE id = $2
+`
+
+type RemoveManualOverrideParams struct {
+	Key string      `json:"key"`
+	ID  pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) RemoveManualOverride(ctx context.Context, arg RemoveManualOverrideParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeManualOverride, arg.Key, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const removeManualOverridePrefix = `-- name: RemoveManualOverridePrefix :execrows
+UPDATE catalog_assets
+SET manual_overrides = (
+    SELECT COALESCE(array_agg(x), '{}'::text[]) FROM unnest(manual_overrides) AS x
+    WHERE x NOT LIKE $1::text || '%'
+), updated_at = now()
+WHERE id = $2
+`
+
+type RemoveManualOverridePrefixParams struct {
+	Prefix string      `json:"prefix"`
+	ID     pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) RemoveManualOverridePrefix(ctx context.Context, arg RemoveManualOverridePrefixParams) (int64, error) {
+	result, err := q.db.Exec(ctx, removeManualOverridePrefix, arg.Prefix, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const syncDbtDomain = `-- name: SyncDbtDomain :execrows
 UPDATE catalog_assets
 SET domain_id = $1::uuid,
@@ -2119,6 +2277,29 @@ type SyncDbtDomainParams struct {
 
 func (q *Queries) SyncDbtDomain(ctx context.Context, arg SyncDbtDomainParams) (int64, error) {
 	result, err := q.db.Exec(ctx, syncDbtDomain, arg.DomainID, arg.AssetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const syncDbtDomainGuarded = `-- name: SyncDbtDomainGuarded :execrows
+UPDATE catalog_assets
+SET domain_id = $1::uuid,
+    domain_source = 'dbt',
+    updated_at = now()
+WHERE id = $2::uuid
+  AND domain_source <> 'manual'
+  AND NOT ('domain_id' = ANY(manual_overrides))
+`
+
+type SyncDbtDomainGuardedParams struct {
+	DomainID pgtype.UUID `json:"domain_id"`
+	AssetID  pgtype.UUID `json:"asset_id"`
+}
+
+func (q *Queries) SyncDbtDomainGuarded(ctx context.Context, arg SyncDbtDomainGuardedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, syncDbtDomainGuarded, arg.DomainID, arg.AssetID)
 	if err != nil {
 		return 0, err
 	}
@@ -2142,6 +2323,50 @@ type SyncDbtOwnerParams struct {
 
 func (q *Queries) SyncDbtOwner(ctx context.Context, arg SyncDbtOwnerParams) (int64, error) {
 	result, err := q.db.Exec(ctx, syncDbtOwner, arg.OwnerUserID, arg.AssetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const syncDbtOwnerGuarded = `-- name: SyncDbtOwnerGuarded :execrows
+UPDATE catalog_assets
+SET owner_user_id = $1::uuid,
+    meta = COALESCE(meta, '{}'::jsonb) || '{"governance":{"owner_source":"dbt"}}'::jsonb,
+    updated_at = now()
+WHERE id = $2::uuid
+  AND COALESCE((meta->'governance'->>'owner_manual')::bool, FALSE) = FALSE
+  AND NOT ('owner_user_id' = ANY(manual_overrides))
+  AND COALESCE(meta->'governance'->>'owner_source', '') <> 'manual'
+`
+
+type SyncDbtOwnerGuardedParams struct {
+	OwnerUserID pgtype.UUID `json:"owner_user_id"`
+	AssetID     pgtype.UUID `json:"asset_id"`
+}
+
+func (q *Queries) SyncDbtOwnerGuarded(ctx context.Context, arg SyncDbtOwnerGuardedParams) (int64, error) {
+	result, err := q.db.Exec(ctx, syncDbtOwnerGuarded, arg.OwnerUserID, arg.AssetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateColumnDescriptionOnly = `-- name: UpdateColumnDescriptionOnly :execrows
+UPDATE catalog_columns
+SET description = $1::text, updated_at = now()
+WHERE asset_id = $2 AND lower(name) = lower($3::text)
+`
+
+type UpdateColumnDescriptionOnlyParams struct {
+	Description string      `json:"description"`
+	AssetID     pgtype.UUID `json:"asset_id"`
+	Name        string      `json:"name"`
+}
+
+func (q *Queries) UpdateColumnDescriptionOnly(ctx context.Context, arg UpdateColumnDescriptionOnlyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateColumnDescriptionOnly, arg.Description, arg.AssetID, arg.Name)
 	if err != nil {
 		return 0, err
 	}
@@ -2273,21 +2498,26 @@ func (q *Queries) UpsertAssetProfile(ctx context.Context, arg UpsertAssetProfile
 
 const upsertCatalogAsset = `-- name: UpsertCatalogAsset :one
 INSERT INTO catalog_assets (
-    asset_key, platform, service_name, database_name, schema_name, name, asset_type, domain_id, domain_source,
+    asset_key, platform, service_name, service_id, database_name, schema_name, name, asset_type, domain_id, domain_source,
     description, source_origin, dbt_unique_id, materialization, package_name, tags, meta,
     owner_hint, latest_run_status, latest_run_duration_ms, latest_run_at
 ) VALUES (
-    $1, $2, $3, $4, $5, $6, $7, $8, $9,
-    $10, $11, $12, $13, $14, $15, $16,
-    $17, $18, $19, $20
+    $1, $2, $3, $4, $5, $6, $7, $8, $9, $10,
+    CASE WHEN 'description' = ANY(COALESCE($11::text[], '{}')) THEN '' ELSE $12::text END,
+    $13, $14, $15, $16, $17, $18::jsonb,
+    $19, $20, $21, $22
 )
 ON CONFLICT (asset_key) DO UPDATE SET
-    platform = EXCLUDED.platform,
-    service_name = EXCLUDED.service_name,
+    platform = COALESCE(NULLIF(catalog_assets.platform, ''), EXCLUDED.platform),
+    service_name = CASE WHEN catalog_assets.service_name = '' OR catalog_assets.meta->>'stub' = 'true' THEN EXCLUDED.service_name ELSE catalog_assets.service_name END,
+    service_id = COALESCE(EXCLUDED.service_id, catalog_assets.service_id),
     database_name = EXCLUDED.database_name,
     schema_name = EXCLUDED.schema_name,
     name = EXCLUDED.name,
-    asset_type = EXCLUDED.asset_type,
+    asset_type = CASE
+        WHEN catalog_assets.meta->>'stub' = 'true' OR catalog_assets.asset_type = 'source' THEN EXCLUDED.asset_type
+        ELSE catalog_assets.asset_type
+    END,
     domain_id = CASE
         WHEN catalog_assets.domain_source = 'manual' THEN catalog_assets.domain_id
         WHEN catalog_assets.meta->>'stub' = 'true' AND EXCLUDED.domain_id IS NOT NULL THEN EXCLUDED.domain_id
@@ -2298,7 +2528,10 @@ ON CONFLICT (asset_key) DO UPDATE SET
         WHEN EXCLUDED.domain_id IS NOT NULL THEN EXCLUDED.domain_source
         ELSE catalog_assets.domain_source
     END,
-    description = COALESCE(NULLIF(EXCLUDED.description, ''), catalog_assets.description),
+    description = CASE
+        WHEN 'description' = ANY(catalog_assets.manual_overrides) THEN catalog_assets.description
+        ELSE COALESCE(NULLIF(EXCLUDED.description, ''), catalog_assets.description)
+    END,
     source_origin = (
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
@@ -2310,7 +2543,7 @@ ON CONFLICT (asset_key) DO UPDATE SET
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_assets.tags || EXCLUDED.tags) AS x
     ),
-    meta = (catalog_assets.meta - 'stub') || EXCLUDED.meta,
+    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
     owner_hint = COALESCE(catalog_assets.owner_hint, EXCLUDED.owner_hint),
     latest_run_status = COALESCE(EXCLUDED.latest_run_status, catalog_assets.latest_run_status),
     latest_run_duration_ms = COALESCE(EXCLUDED.latest_run_duration_ms, catalog_assets.latest_run_duration_ms),
@@ -2323,12 +2556,14 @@ type UpsertCatalogAssetParams struct {
 	AssetKey            string             `json:"asset_key"`
 	Platform            string             `json:"platform"`
 	ServiceName         string             `json:"service_name"`
+	ServiceID           pgtype.UUID        `json:"service_id"`
 	DatabaseName        string             `json:"database_name"`
 	SchemaName          string             `json:"schema_name"`
 	Name                string             `json:"name"`
 	AssetType           string             `json:"asset_type"`
 	DomainID            pgtype.UUID        `json:"domain_id"`
 	DomainSource        string             `json:"domain_source"`
+	ManualOverrides     []string           `json:"manual_overrides"`
 	Description         string             `json:"description"`
 	SourceOrigin        []string           `json:"source_origin"`
 	DbtUniqueID         pgtype.Text        `json:"dbt_unique_id"`
@@ -2359,12 +2594,14 @@ func (q *Queries) UpsertCatalogAsset(ctx context.Context, arg UpsertCatalogAsset
 		arg.AssetKey,
 		arg.Platform,
 		arg.ServiceName,
+		arg.ServiceID,
 		arg.DatabaseName,
 		arg.SchemaName,
 		arg.Name,
 		arg.AssetType,
 		arg.DomainID,
 		arg.DomainSource,
+		arg.ManualOverrides,
 		arg.Description,
 		arg.SourceOrigin,
 		arg.DbtUniqueID,
@@ -2384,16 +2621,21 @@ func (q *Queries) UpsertCatalogAsset(ctx context.Context, arg UpsertCatalogAsset
 
 const upsertCatalogColumn = `-- name: UpsertCatalogColumn :one
 INSERT INTO catalog_columns (asset_id, name, ordinal_position, data_type, description, tags, meta)
-VALUES ($1, $2, $3, $4, $5, $6, $7)
+VALUES ($1, lower($2), $3, $4,
+        CASE WHEN lower($2) = ANY(COALESCE($5::text[], '{}')) THEN '' ELSE $6::text END,
+        $7, $8::jsonb)
 ON CONFLICT (asset_id, name) DO UPDATE SET
     ordinal_position = COALESCE(EXCLUDED.ordinal_position, catalog_columns.ordinal_position),
     data_type = COALESCE(NULLIF(EXCLUDED.data_type, ''), catalog_columns.data_type),
-    description = COALESCE(NULLIF(EXCLUDED.description, ''), catalog_columns.description),
+    description = CASE
+        WHEN lower(catalog_columns.name) = ANY(COALESCE($5::text[], '{}')) THEN catalog_columns.description
+        ELSE COALESCE(NULLIF(EXCLUDED.description, ''), catalog_columns.description)
+    END,
     tags = (
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_columns.tags || EXCLUDED.tags) AS x
     ),
-    meta = catalog_columns.meta || EXCLUDED.meta,
+    meta = merge_asset_meta(catalog_columns.meta, EXCLUDED.meta),
     updated_at = now()
 RETURNING id
 `
@@ -2403,6 +2645,7 @@ type UpsertCatalogColumnParams struct {
 	Name            string      `json:"name"`
 	OrdinalPosition pgtype.Int4 `json:"ordinal_position"`
 	DataType        pgtype.Text `json:"data_type"`
+	LockedColumns   []string    `json:"locked_columns"`
 	Description     string      `json:"description"`
 	Tags            []string    `json:"tags"`
 	Meta            []byte      `json:"meta"`
@@ -2414,6 +2657,7 @@ func (q *Queries) UpsertCatalogColumn(ctx context.Context, arg UpsertCatalogColu
 		arg.Name,
 		arg.OrdinalPosition,
 		arg.DataType,
+		arg.LockedColumns,
 		arg.Description,
 		arg.Tags,
 		arg.Meta,
@@ -2579,6 +2823,7 @@ ON CONFLICT (asset_key) DO UPDATE SET
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
     ),
+    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
     updated_at = now()
 RETURNING id
 `

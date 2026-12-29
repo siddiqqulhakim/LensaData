@@ -27,6 +27,7 @@ type DbtUploadIngestArgs struct {
 	Dir         string `json:"dir"`
 	Platform    string `json:"platform,omitempty"`
 	ServiceName string `json:"service_name,omitempty"`
+	ServiceID   string `json:"service_id,omitempty"`
 }
 
 func (DbtUploadIngestArgs) Kind() string { return "dbt_upload_ingest" }
@@ -92,6 +93,7 @@ func (w *DbtUploadIngestWorker) Work(ctx context.Context, job *river.Job[DbtUplo
 		"dir":          dir,
 		"platform":     strings.TrimSpace(args.Platform),
 		"service_name": strings.TrimSpace(args.ServiceName),
+		"service_id":   strings.TrimSpace(args.ServiceID),
 	})
 	url := strings.TrimRight(w.WorkerURL, "/") + "/internal/ingest-dbt"
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))

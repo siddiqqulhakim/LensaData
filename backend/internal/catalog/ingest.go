@@ -28,11 +28,12 @@ const (
 
 // DbtFacet is the structured dbt payload carried in metadata.lensadata_dbt.
 type DbtFacet struct {
-	BatchIndex  int              `json:"batch_index"`
-	BatchTotal  int              `json:"batch_total"`
-	IsFinal     bool             `json:"is_final"`
-	Assets      []DbtAsset       `json:"assets"`
-	Edges       []DbtEdge        `json:"edges"`
+	BatchIndex        int                   `json:"batch_index"`
+	BatchTotal        int                   `json:"batch_total"`
+	IsFinal           bool                  `json:"is_final"`
+	ServiceID         string                `json:"service_id"`
+	Assets            []DbtAsset            `json:"assets"`
+	Edges             []DbtEdge             `json:"edges"`
 	ColumnEdges       []DbtColumnEdge       `json:"column_edges"`
 	QualityAssertions []DbtQualityAssertion `json:"quality_assertions"`
 }
@@ -246,7 +247,7 @@ func syncDbtGovernance(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UU
 			return err
 		}
 		if domID.Valid {
-			if _, err := q.SyncDbtDomain(ctx, sqlcdb.SyncDbtDomainParams{DomainID: domID, AssetID: assetID}); err != nil {
+			if _, err := q.SyncDbtDomainGuarded(ctx, sqlcdb.SyncDbtDomainGuardedParams{DomainID: domID, AssetID: assetID}); err != nil {
 				return err
 			}
 		}
@@ -257,7 +258,7 @@ func syncDbtGovernance(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UU
 			return err
 		}
 		if ownerID.Valid {
-			if _, err := q.SyncDbtOwner(ctx, sqlcdb.SyncDbtOwnerParams{OwnerUserID: ownerID, AssetID: assetID}); err != nil {
+			if _, err := q.SyncDbtOwnerGuarded(ctx, sqlcdb.SyncDbtOwnerGuardedParams{OwnerUserID: ownerID, AssetID: assetID}); err != nil {
 				return err
 			}
 		}
@@ -321,6 +322,7 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 		run.ID = inserted.ID
 		run.Summary = inserted.Summary
 		run.Status = inserted.Status
+		run.ServiceID = pgtype.UUID{}
 	}
 
 	summary := runSummary{Batches: map[string]batchSummary{}}
@@ -335,11 +337,53 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 	}
 
 	// --- assets + columns ---
+	// Service registry resolution: facet.service_id -> service name used as FQN prefix.
+	explicitService := ""
+	if strings.TrimSpace(facet.ServiceID) != "" {
+		if sid, err := uuid.Parse(strings.TrimSpace(facet.ServiceID)); err == nil {
+			svc, serr := q.GetServiceTarget(ctx, ToUUID(sid))
+			if serr == nil {
+				if svc.TargetServiceName.Valid {
+					explicitService = strings.ToLower(svc.TargetServiceName.String)
+				} else {
+					explicitService = strings.ToLower(svc.Name)
+				}
+			}
+		}
+	}
+	// Time-scoped run key for re-ingest idempotency (e.g. dbt-<invocation_id>).
+	_, _ = q.UpdateIngestionRunServiceAndTime(ctx, sqlcdb.UpdateIngestionRunServiceAndTimeParams{
+		ServiceID: func() pgtype.UUID {
+			if strings.TrimSpace(facet.ServiceID) != "" {
+				if sid, err := uuid.Parse(strings.TrimSpace(facet.ServiceID)); err == nil {
+					return ToUUID(sid)
+				}
+			}
+			return pgtype.UUID{}
+		}(),
+		RunID: runID,
+	})
+
 	assetsProcessed := 0
+	enrichedApplied := 0
 	for _, a := range facet.Assets {
-		id, err := upsertAsset(ctx, q, a, resolveDomain)
+		id, err := upsertAsset(ctx, q, a, explicitService, resolveDomain)
 		if err != nil {
 			return IngestResult{}, fmt.Errorf("upsert asset %q: %w", a.AssetKey, err)
+		}
+		// Count enriched assets: a dbt asset that existed with a Snowflake origin
+		// (or already had Snowflake structural metadata) is enriched by this ingest.
+		if existingOrigin, oerr := q.GetCatalogAssetOriginsByID(ctx, id); oerr == nil {
+			hasSnowflake := false
+			for _, o := range existingOrigin {
+				if o == "snowflake" {
+					hasSnowflake = true
+					break
+				}
+			}
+			if hasSnowflake {
+				enrichedApplied++
+			}
 		}
 		if err := syncDbtGovernance(ctx, q, id, a.Meta); err != nil {
 			return IngestResult{}, fmt.Errorf("sync dbt governance %q: %w", a.AssetKey, err)
@@ -349,8 +393,9 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 				return IngestResult{}, fmt.Errorf("sync dbt tags %q: %w", a.AssetKey, err)
 			}
 		}
+		lockedCols, _ := q.ListManualColumnLocks(ctx, id)
 		for _, c := range a.Columns {
-			if err := upsertColumn(ctx, q, id, c); err != nil {
+			if err := upsertColumn(ctx, q, id, c, lockedCols); err != nil {
 				return IngestResult{}, fmt.Errorf("upsert column %q on %q: %w", c.Name, a.AssetKey, err)
 			}
 		}
@@ -570,6 +615,45 @@ func normalizeKey(key string) (string, error) {
 	return k, nil
 }
 
+// BuildAssetFQN builds the canonical full-lowercase 4-segment FQN
+// `<service>.<database>.<schema>.<name>`.
+func BuildAssetFQN(serviceName, database, schema, name string) string {
+	seg := func(s string) string { return strings.ToLower(strings.TrimSpace(s)) }
+	return seg(serviceName) + "." + seg(database) + "." + seg(schema) + "." + seg(name)
+}
+
+// resolveServiceForFQN resolves the service_id and the FQN service segment for an
+// incoming asset. When the explicit service resolves to a dbt service with a
+// target_service_id, the target warehouse service name is used as FQN prefix.
+// Returns (serviceID, serviceName, found).
+func resolveServiceForFQN(ctx context.Context, q *sqlcdb.Queries, explicitService string, fqnPrefix string) (pgtype.UUID, string, bool, error) {
+	candidates := []string{strings.ToLower(strings.TrimSpace(explicitService)), strings.ToLower(strings.TrimSpace(fqnPrefix))}
+	for _, name := range candidates {
+		if name == "" {
+			continue
+		}
+		svc, err := q.GetServiceByName(ctx, name)
+		if err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			return pgtype.UUID{}, "", false, err
+		}
+		if svc.TargetServiceID.Valid {
+			target, terr := q.GetServiceTarget(ctx, svc.TargetServiceID)
+			if terr != nil {
+				if errors.Is(terr, pgx.ErrNoRows) {
+					return svc.ID, strings.ToLower(svc.Name), true, nil
+				}
+				return pgtype.UUID{}, "", false, terr
+			}
+			return target.ID, strings.ToLower(target.Name), true, nil
+		}
+		return svc.ID, strings.ToLower(svc.Name), true, nil
+	}
+	return pgtype.UUID{}, "", false, nil
+}
+
 func splitKey(key string) [4]string {
 	parts := strings.SplitN(key, ".", 4)
 	var out [4]string
@@ -579,7 +663,7 @@ func splitKey(key string) [4]string {
 	return out
 }
 
-func upsertAsset(ctx context.Context, q *sqlcdb.Queries, a DbtAsset, resolveDomain func(string) (pgtype.UUID, error)) (pgtype.UUID, error) {
+func upsertAsset(ctx context.Context, q *sqlcdb.Queries, a DbtAsset, explicitService string, resolveDomain func(string) (pgtype.UUID, error)) (pgtype.UUID, error) {
 	key, err := normalizeKey(a.AssetKey)
 	if err != nil {
 		return pgtype.UUID{}, err
@@ -647,16 +731,28 @@ func upsertAsset(ctx context.Context, q *sqlcdb.Queries, a DbtAsset, resolveDoma
 	if dd, ok := a.Meta["data_domain"].(string); ok && strings.TrimSpace(dd) != "" {
 		domainSource = "dbt"
 	}
+	// Resolve the registry service: when the dbt service has a target warehouse
+	// service, the FQN uses the target service name (full lowercase).
+	serviceID, resolvedSvc, foundSvc, serr := resolveServiceForFQN(ctx, q, explicitService, seg[0])
+	if serr != nil {
+		return pgtype.UUID{}, serr
+	}
+	if foundSvc {
+		serviceName = resolvedSvc
+		key = BuildAssetFQN(serviceName, seg[1], seg[2], seg[3])
+	}
 	row, err := q.UpsertCatalogAsset(ctx, sqlcdb.UpsertCatalogAssetParams{
 		AssetKey:            key,
 		Platform:            platform,
 		ServiceName:         serviceName,
+		ServiceID:           serviceID,
 		DatabaseName:        databaseName,
 		SchemaName:          schemaName,
 		Name:                name,
 		AssetType:           a.AssetType,
 		DomainID:            domainID,
 		DomainSource:        domainSource,
+		ManualOverrides:     []string{},
 		Description:         a.Description,
 		SourceOrigin:        []string{"dbt"},
 		DbtUniqueID:         pgtype.Text{String: a.DbtUniqueID, Valid: a.DbtUniqueID != ""},
@@ -754,7 +850,21 @@ func prepareMeta(in map[string]any, rs *DbtRunStatus) []byte {
 	return b
 }
 
-func upsertColumn(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UUID, c DbtColumn) error {
+// ManualColumnLocks returns the lowercase column names whose description is locked
+// by a manual edit (manual_overrides entries prefixed with "column_description:").
+func ListManualColumnLocks(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UUID) ([]string, error) {
+	locks, err := q.ListManualColumnLocks(ctx, assetID)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(locks))
+	for _, l := range locks {
+		out = append(out, strings.ToLower(l))
+	}
+	return out, nil
+}
+
+func upsertColumn(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UUID, c DbtColumn, lockedColumns []string) error {
 	meta := c.Meta
 	if meta == nil {
 		meta = map[string]any{}
@@ -765,11 +875,59 @@ func upsertColumn(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UUID, c
 	if c.OrdinalPosition != nil {
 		ord = pgtype.Int4{Int32: int32(*c.OrdinalPosition), Valid: true}
 	}
+	lowName := strings.ToLower(strings.TrimSpace(c.Name))
+	if existing, gerr := q.GetCatalogColumnByLowerName(ctx, sqlcdb.GetCatalogColumnByLowerNameParams{AssetID: assetID, Name: lowName}); gerr == nil {
+		// Existing column (matched case-insensitively): preserve Snowflake physical type
+		// when dbt has none, never overwrite a locked/manual or non-empty description.
+		desc := c.Description
+		overwrite := false
+		// dbt description has priority over Snowflake COMMENT when non-empty.
+		if strings.TrimSpace(desc) != "" {
+			overwrite = true
+		}
+		for _, lk := range lockedColumns {
+			if lk == lowName {
+				overwrite = false
+				desc = ""
+				break
+			}
+		}
+		// If locked, do not touch description; UpdateSnowflakeColumn respects locked_columns.
+		if _, uerr := q.UpdateSnowflakeColumn(ctx, sqlcdb.UpdateSnowflakeColumnParams{
+			DataType:             c.DataType,
+			OrdinalPosition:      ord,
+			LockedColumns:        lockedColumns,
+			OverwriteDescription: overwrite,
+			Description:          desc,
+			Meta:                 metaJSON,
+			IsNullable:           pgtype.Bool{},
+			DefaultValue:         "",
+			IsPrimaryKey:         false,
+			IsForeignKey:         false,
+			ForeignKeyRef:        nil,
+			ID:                   existing.ID,
+		}); uerr != nil {
+			return uerr
+		}
+		// Union legacy tags through the existing column update query (empty description keeps existing).
+		if _, uerr := q.UpdateColumnDescriptionTags(ctx, sqlcdb.UpdateColumnDescriptionTagsParams{
+			Description: "", Tags: nonNilStrings(c.Tags), AssetID: assetID, Name: lowName,
+		}); uerr != nil {
+			return uerr
+		}
+		if len(c.Tags) > 0 {
+			if terr := SyncDbtTags(ctx, q, assetID, existing.Name, c.Tags); terr != nil {
+				return terr
+			}
+		}
+		return nil
+	}
 	_, err := q.UpsertCatalogColumn(ctx, sqlcdb.UpsertCatalogColumnParams{
 		AssetID:         assetID,
-		Name:            c.Name,
+		Name:            lowName,
 		OrdinalPosition: ord,
 		DataType:        pgtype.Text{String: c.DataType, Valid: c.DataType != ""},
+		LockedColumns:   lockedColumns,
 		Description:     c.Description,
 		Tags:            nonNilStrings(c.Tags),
 		Meta:            metaJSON,
@@ -778,7 +936,7 @@ func upsertColumn(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UUID, c
 		return err
 	}
 	if len(c.Tags) > 0 {
-		if terr := SyncDbtTags(ctx, q, assetID, c.Name, c.Tags); terr != nil {
+		if terr := SyncDbtTags(ctx, q, assetID, lowName, c.Tags); terr != nil {
 			return terr
 		}
 	}

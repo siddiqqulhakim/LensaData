@@ -64,6 +64,7 @@ func main() {
 		Logger:      logger,
 		Ingestion:   ingestHandler,
 		DbtUploadEnqueue: enqueuer.EnqueueDbtUploadTx,
+		SnowflakeRunEnqueue: enqueuer.EnqueueSnowflakeIngestTx,
 		PingEnqueue: func(ctx context.Context, userID uuid.UUID) (httpapi.PingResult, error) {
 			res, err := enqueuer.EnqueuePing(ctx, userID)
 			if err != nil {

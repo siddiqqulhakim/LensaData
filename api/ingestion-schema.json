@@ -78,6 +78,9 @@
         },
         "lensadata_queries": {
           "$ref": "#/$defs/lensadata_queries"
+        },
+        "lensadata_snowflake": {
+          "$ref": "#/$defs/lensadata_snowflake"
         }
       },
       "description": "Free-form producer-specific metadata. The optional lensadata_dbt facet carries structured dbt catalog data."
@@ -152,6 +155,10 @@
           "items": {
             "$ref": "#/$defs/dbt_quality_assertion"
           }
+        },
+        "service_id": {
+          "type": "string",
+          "description": "Optional service registry UUID; dbt FQN prefix resolves to the service's target warehouse service."
         }
       }
     },
@@ -636,6 +643,260 @@
           "items": {
             "type": "object",
             "additionalProperties": true
+          }
+        }
+      }
+    },
+    "snowflake_scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "databases": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "schemas": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "include_views": {
+          "type": "boolean"
+        }
+      }
+    },
+    "snowflake_fk_ref": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "database": {
+          "type": "string"
+        },
+        "schema": {
+          "type": "string"
+        },
+        "table": {
+          "type": "string"
+        },
+        "column": {
+          "type": "string"
+        }
+      }
+    },
+    "snowflake_column": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ordinal_position": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "data_type": {
+          "type": "string"
+        },
+        "is_nullable": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "default_value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "comment": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "is_primary_key": {
+          "type": "boolean"
+        },
+        "is_foreign_key": {
+          "type": "boolean"
+        },
+        "foreign_key_ref": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/snowflake_fk_ref"
+            }
+          ]
+        }
+      }
+    },
+    "snowflake_tag_value": {
+      "type": "object",
+      "required": [
+        "tag_name"
+      ],
+      "properties": {
+        "tag_name": {
+          "type": "string"
+        },
+        "tag_value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "level": {
+          "type": "string"
+        },
+        "column_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "snowflake_asset": {
+      "type": "object",
+      "required": [
+        "asset_key",
+        "database",
+        "schema",
+        "name"
+      ],
+      "properties": {
+        "asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "database": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "table_type": {
+          "type": "string"
+        },
+        "asset_type": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "comment": {
+          "type": "string"
+        },
+        "row_count": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "bytes": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "last_altered_at": {
+          "type": "string"
+        },
+        "ddl": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/snowflake_column"
+          }
+        },
+        "object_tags": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/snowflake_tag_value"
+          }
+        },
+        "owner": {
+          "type": "string"
+        },
+        "clustering_key": {
+          "type": "string"
+        },
+        "retention_time": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        }
+      }
+    },
+    "lensadata_snowflake": {
+      "type": "object",
+      "description": "A batch of Snowflake physical metadata assets (tables/views/columns/PK-FK/DDL/object tags). Shares the ingestion run_id; the final batch (finalize=true) marks assets not seen in this run as stale.",
+      "required": [
+        "batch_index",
+        "batch_total",
+        "is_final",
+        "service_id",
+        "assets"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "batch_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "batch_total": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "is_final": {
+          "type": "boolean"
+        },
+        "finalize": {
+          "type": "boolean"
+        },
+        "service_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/snowflake_scope"
+        },
+        "assets": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/snowflake_asset"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
           }
         }
       }

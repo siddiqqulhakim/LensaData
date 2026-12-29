@@ -59,6 +59,7 @@ def run_ingest_dbt(
     validator: Draft202012Validator | None = None,
     run_id_override: str | None = None,
     service_name: str | None = None,
+    service_id: str | None = None,
 ) -> int:
     """Parse dbt artifacts and send chunked events to the API. Returns exit code."""
     models, run_id, column_edges = parse_dbt_target(target_dir, platform=platform, service_name=service_name)
@@ -75,6 +76,7 @@ def run_ingest_dbt(
         chunk_assets=chunk_assets,
         column_edges=column_edges,
         quality_assertions=quality_assertions,
+        service_id=service_id,
     )
     logger.info(
         "dbt_ingest_prepared",

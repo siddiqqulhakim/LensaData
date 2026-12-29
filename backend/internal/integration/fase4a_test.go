@@ -1,0 +1,504 @@
+package integration
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"testing"
+)
+
+func cleanupFase4A(t *testing.T, env *testEnv) {
+	t.Helper()
+	ctx := context.Background()
+	_, _ = env.pool.Exec(ctx, `DELETE FROM lineage_edges WHERE target_asset_id IN (SELECT id FROM catalog_assets WHERE asset_key LIKE 'testf4a%') OR source_asset_id IN (SELECT id FROM catalog_assets WHERE asset_key LIKE 'testf4a%')`)
+	_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key LIKE 'testf4a%'`)
+	_, _ = env.pool.Exec(ctx, `DELETE FROM ingestion_runs WHERE run_id LIKE 'sf-test-%' OR run_id LIKE 'dbt-test-f4a-%'`)
+	_, _ = env.pool.Exec(ctx, `DELETE FROM tags WHERE fqn LIKE 'snowflake.test_tag%'`)
+	_, _ = env.pool.Exec(ctx, `DELETE FROM services WHERE target_service_id IN (SELECT id FROM services WHERE name LIKE 'testf4a-%')`)
+	_, _ = env.pool.Exec(ctx, `DELETE FROM services WHERE name LIKE 'testf4a-%'`)
+}
+
+func sfBasePayload(runID string) map[string]any {
+	return map[string]any{
+		"event_type": "COMPLETE",
+		"event_time": "2026-12-29T00:00:00Z",
+		"producer":   "https://lensadata.local/ingestion-worker",
+		"run_id":     runID,
+		"job":        map[string]any{"namespace": "snowflake", "name": "ingest"},
+	}
+}
+
+func sfBatch(runID, serviceID, serviceName string, batchIndex, batchTotal int, finalize bool, assets []map[string]any, warnings []string) map[string]any {
+	if warnings == nil {
+		warnings = []string{}
+	}
+	if assets == nil {
+		assets = []map[string]any{}
+	}
+	payload := sfBasePayload(runID)
+	payload["metadata"] = map[string]any{
+		"lensadata_snowflake": map[string]any{
+			"batch_index":  batchIndex,
+			"batch_total":  batchTotal,
+			"is_final":     finalize,
+			"finalize":     finalize,
+			"service_id":   serviceID,
+			"service_name": serviceName,
+			"scope": map[string]any{
+				"databases":     []string{"testf4a_db"},
+				"schemas":       []string{},
+				"include_views": true,
+			},
+			"assets":   assets,
+			"warnings": warnings,
+		},
+	}
+	return payload
+}
+
+func ingestSF(env *testEnv, payload map[string]any) (int, map[string]any) {
+	rec := env.do(http.MethodPost, "/api/v1/ingestion/events", payload, nil, map[string]string{"Authorization": "Bearer " + testServiceToken})
+	var body map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &body)
+	return rec.Code, body
+}
+
+func createServiceHelper(t *testing.T, env *testEnv, admin []*http.Cookie, body map[string]any) (string, map[string]any) {
+	t.Helper()
+	rec := env.do(http.MethodPost, "/api/v1/services", body, admin, nil)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("create service %v: %d %s", body["name"], rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	return out["id"].(string), out
+}
+
+func TestFase4A_ServiceCRUDAndSecretMasking(t *testing.T) {
+	env := setupEnv(t, "development")
+	cleanupFase4A(t, env)
+	t.Cleanup(func() { cleanupFase4A(t, env) })
+	admin := env.login("admin@lensadata.local")
+	viewer := env.login("viewer@lensadata.local")
+	norole := env.login("norole@lensadata.local")
+
+	// viewer can list (metadata:read) but cannot create (needs ingestion:run/admin).
+	createBody := map[string]any{
+		"name": "testf4a-sf", "display_name": "Test SF", "platform": "snowflake",
+		"connection_config": map[string]any{
+			"account": "acct.example", "username": "SVC_X", "auth_type": "password",
+			"password_env": "TESTF4A_SF_PASSWORD", "role": "R", "warehouse": "W",
+			"databases_include": []string{"TESTF4A_DB"},
+		},
+	}
+	if rec := env.do(http.MethodPost, "/api/v1/services", createBody, viewer, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer create service: %d, want 403", rec.Code)
+	}
+	if rec := env.do(http.MethodGet, "/api/v1/services", nil, norole, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("norole list services: %d, want 403", rec.Code)
+	}
+	if rec := env.do(http.MethodGet, "/api/v1/services", nil, viewer, nil); rec.Code != http.StatusOK {
+		t.Fatalf("viewer list services: %d, want 200", rec.Code)
+	}
+
+	// Validation: invalid name / platform / missing credentials.
+	if rec := env.do(http.MethodPost, "/api/v1/services", map[string]any{"name": "Bad Name", "platform": "snowflake"}, admin, nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid name: %d, want 422", rec.Code)
+	}
+	if rec := env.do(http.MethodPost, "/api/v1/services", map[string]any{"name": "testf4a-bad", "platform": "oracle"}, admin, nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid platform: %d, want 422", rec.Code)
+	}
+	badCfg := map[string]any{"name": "testf4a-bad", "platform": "snowflake", "connection_config": map[string]any{"account": "a", "username": "u"}}
+	if rec := env.do(http.MethodPost, "/api/v1/services", badCfg, admin, nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing auth_type: %d, want 422", rec.Code)
+	}
+
+	// Create valid Snowflake service with a plaintext password key present: it must be stripped.
+	createBody["connection_config"].(map[string]any)["password"] = "PLAINTEXT_SHOULD_NOT_PERSIST"
+	sfID, created := createServiceHelper(t, env, admin, createBody)
+	cfgStr, _ := json.Marshal(created["connection_config"])
+	var cfgMap map[string]any
+	_ = json.Unmarshal(cfgStr, &cfgMap)
+	if _, exists := cfgMap["password"]; exists {
+		t.Fatalf("plaintext password leaked into stored connection_config: %s", cfgStr)
+	}
+	if cfgMap["password_env"] != "TESTF4A_SF_PASSWORD" {
+		t.Fatalf("password_env not stored: %v", cfgMap["password_env"])
+	}
+	if _, leaked := created["pLensadata"]; leaked {
+		t.Fatalf("unexpected field")
+	}
+
+	// Duplicate name -> 409.
+	if rec := env.do(http.MethodPost, "/api/v1/services", createBody, admin, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("duplicate service: %d, want 409", rec.Code)
+	}
+
+	// Detail includes secret_configured boolean (false, env var unset in tests).
+	rec := env.do(http.MethodGet, "/api/v1/services/"+sfID, nil, admin, nil)
+	var detail map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
+	sc, _ := detail["secret_configured"].(map[string]any)
+	if _, ok := sc["TESTF4A_SF_PASSWORD"]; !ok {
+		t.Fatalf("secret_configured missing env var name: %v", detail["secret_configured"])
+	}
+	if sc["TESTF4A_SF_PASSWORD"] != false {
+		t.Fatalf("secret_configured for unset env var = %v, want false", sc["TESTF4A_SF_PASSWORD"])
+	}
+
+	// Patch service.
+	rec = env.do(http.MethodPatch, "/api/v1/services/"+sfID, map[string]any{"display_name": "Test SF Updated", "description": "d"}, admin, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("patch service: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Create dbt service targeting the Snowflake service.
+	dbtID, dbtCreated := createServiceHelper(t, env, admin, map[string]any{
+		"name": "testf4a-dbt", "display_name": "Test dbt", "platform": "dbt", "target_service_id": sfID,
+	})
+	if dbtCreated["target_service_name"] != "testf4a-sf" {
+		t.Fatalf("dbt target_service_name = %v, want testf4a-sf", dbtCreated["target_service_name"])
+	}
+
+	// Delete Snowflake service blocked (409) while referenced as target.
+	if rec := env.do(http.MethodDelete, "/api/v1/services/"+sfID, nil, admin, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("delete referenced service: %d, want 409", rec.Code)
+	}
+	// Delete dbt then snowflake -> 200.
+	if rec := env.do(http.MethodDelete, "/api/v1/services/"+dbtID, nil, admin, nil); rec.Code != http.StatusOK {
+		t.Fatalf("delete dbt service: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(http.MethodDelete, "/api/v1/services/"+sfID, nil, admin, nil); rec.Code != http.StatusOK {
+		t.Fatalf("delete snowflake service: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Audit logs written.
+	var audits int
+	_ = env.pool.QueryRow(context.Background(), `SELECT count(*) FROM audit_logs WHERE action IN ('service.created','service.updated','service.deleted') AND resource_id IN ($1,$2)`, sfID, dbtID).Scan(&audits)
+	if audits < 4 {
+		t.Fatalf("expected >=4 service audit logs, got %d", audits)
+	}
+}
+
+func TestFase4A_ZeroDataLossMergeContract(t *testing.T) {
+	env := setupEnv(t, "development")
+	cleanupFase4A(t, env)
+	t.Cleanup(func() { cleanupFase4A(t, env) })
+	admin := env.login("admin@lensadata.local")
+	ctx := context.Background()
+
+	// Snowflake service used as FQN prefix target.
+	sfID, _ := createServiceHelper(t, env, admin, map[string]any{
+		"name": "testf4a-sf", "display_name": "Test SF", "platform": "snowflake",
+		"connection_config": map[string]any{"account": "a", "username": "u", "auth_type": "password", "password_env": "TESTF4A_SF_PASSWORD"},
+	})
+
+	assetKey := "testf4a-sf.testf4a_db.testf4a_sch.tbl_merge"
+	dbtAsset := map[string]any{
+		"asset_key":       assetKey,
+		"platform":        "snowflake",
+		"asset_type":      "model",
+		"description":     "DBT owned description",
+		"domain_slug":     "mining",
+		"materialization": "table",
+		"meta": map[string]any{
+			"data_domain": "Mining Operations",
+			"data_owner":  "data_engineer",
+			"dbt": map[string]any{
+				"raw_code":      "select id from x",
+				"compiled_code": "select id from x",
+			},
+		},
+		"columns": []map[string]any{
+			{"name": "id", "ordinal_position": 1, "data_type": "NUMBER", "description": "DBT col desc"},
+			{"name": "amount", "ordinal_position": 2, "data_type": "NUMBER", "description": "Amount from dbt"},
+		},
+		"run_status": map[string]any{"status": "success", "duration_ms": 100.0},
+	}
+	// 1) dbt ingest first.
+	code, body := ingestDbt(env, dbtBatch("dbt-test-f4a-1", 0, 1, true, []map[string]any{dbtAsset}, nil))
+	if code != http.StatusAccepted {
+		t.Fatalf("dbt ingest: %d %v", code, body)
+	}
+
+	// Snowflake ingest: uppercase names must NOT duplicate columns; type/DDL/PK/FK/tags added.
+	sfAsset := map[string]any{
+		"asset_key": assetKey,
+		"database":  "TESTF4A_DB", "schema": "TESTF4A_SCH", "name": "TBL_MERGE",
+		"table_type": "BASE TABLE", "description": "Snowflake table comment",
+		"row_count": 2500, "bytes": 4096, "last_altered_at": "2026-12-29T01:02:03Z",
+		"ddl": "create table tbl_merge(id number primary key)",
+		"columns": []map[string]any{
+			{"name": "ID", "ordinal_position": 1, "data_type": "NUMBER(38,0)", "is_nullable": false, "comment": "Snowflake comment", "is_primary_key": true},
+			{"name": "AMOUNT", "ordinal_position": 2, "data_type": "NUMBER(12,2)", "is_nullable": true, "comment": "Snowflake amount comment"},
+			{"name": "extra_col", "ordinal_position": 3, "data_type": "VARCHAR", "is_nullable": true, "is_foreign_key": true, "foreign_key_ref": map[string]any{"database": "TESTF4A_DB", "schema": "TESTF4A_SCH", "table": "TBL_OTHER", "column": "ID"}},
+		},
+		"object_tags": []map[string]any{
+			{"tag_name": "TAG_DATA_PRODUCT", "tag_value": "DP01-F01", "level": "TABLE"},
+			{"tag_name": "TAG_PII_CLASSIFICATION", "tag_value": "CONFIDENTIAL", "level": "TABLE"},
+		},
+	}
+	payload := sfBatch("sf-test-merge-1", sfID, "testf4a-sf", 0, 1, true, []map[string]any{sfAsset}, []string{"GET_DDL skipped for x"})
+	code, body = ingestSF(env, payload)
+	if code != http.StatusAccepted {
+		t.Fatalf("snowflake ingest: %d %v", code, body)
+	}
+	if body["assets_upserted"].(float64) != 1 {
+		t.Fatalf("assets_upserted = %v", body["assets_upserted"])
+	}
+
+	// Verify merge preserved dbt data and added Snowflake data.
+	var origin []string
+	var desc, ddl, tableType string
+	var meta []byte
+	var domainSource string
+	var ownerValid bool
+	err := env.pool.QueryRow(ctx, `SELECT source_origin, description, COALESCE(ddl,''), COALESCE(table_type,''), meta, domain_source, owner_user_id IS NOT NULL FROM catalog_assets WHERE asset_key=$1`, assetKey).Scan(&origin, &desc, &ddl, &tableType, &meta, &domainSource, &ownerValid)
+	if err != nil {
+		t.Fatalf("query merged asset: %v", err)
+	}
+	if desc != "DBT owned description" {
+		t.Fatalf("description overwritten by snowflake: %q", desc)
+	}
+	if ddl == "" || tableType != "BASE TABLE" {
+		t.Fatalf("snowflake ddl/table_type missing: ddl=%q type=%q", ddl, tableType)
+	}
+	if len(origin) != 2 {
+		t.Fatalf("source_origin = %v, want [dbt snowflake]", origin)
+	}
+	var metaMap map[string]any
+	_ = json.Unmarshal(meta, &metaMap)
+	for _, k := range []string{"dbt", "snowflake"} {
+		if _, ok := metaMap[k]; !ok {
+			t.Fatalf("meta missing namespace %q: %v", k, metaMap)
+		}
+	}
+	if domainSource != "dbt" || !ownerValid {
+		t.Fatalf("domain_source=%q ownerValid=%v (snowflake must not touch governance)", domainSource, ownerValid)
+	}
+	// raw_code must still exist.
+	dbtMeta, _ := metaMap["dbt"].(map[string]any)
+	if dbtMeta["raw_code"] != "select id from x" {
+		t.Fatalf("meta.dbt.raw_code lost: %v", dbtMeta["raw_code"])
+	}
+
+	// Columns: exactly 3 (id, amount, extra_col), no uppercase duplicates.
+	rows, err := env.pool.Query(ctx, `SELECT lower(name), data_type, description, is_primary_key, is_foreign_key, foreign_key_ref IS NOT NULL, is_nullable FROM catalog_columns WHERE asset_id=(SELECT id FROM catalog_assets WHERE asset_key=$1) ORDER BY lower(name)`, assetKey)
+	if err != nil {
+		t.Fatalf("query columns: %v", err)
+	}
+	type colInfo struct {
+		name, dtype, desc string
+		pk, fk, fkRef     bool
+		nullable          *bool
+	}
+	cols := map[string]colInfo{}
+	for rows.Next() {
+		var ci colInfo
+		var nullable *bool
+		if err := rows.Scan(&ci.name, &ci.dtype, &ci.desc, &ci.pk, &ci.fk, &ci.fkRef, &nullable); err != nil {
+			t.Fatalf("scan col: %v", err)
+		}
+		cols[ci.name] = ci
+	}
+	if len(cols) != 3 {
+		t.Fatalf("expected 3 columns, got %d: %v", len(cols), cols)
+	}
+	// dbt description wins over non-empty snowflake comment.
+	if cols["id"].desc != "DBT col desc" || cols["amount"].desc != "Amount from dbt" {
+		t.Fatalf("column description overwritten: %+v", cols)
+	}
+	if !cols["id"].pk || !cols["extra_col"].fk || !cols["extra_col"].fkRef {
+		t.Fatalf("PK/FK flags missing: %+v", cols)
+	}
+	if cols["extra_col"].dtype != "VARCHAR" {
+		t.Fatalf("extra_col data_type = %q", cols["extra_col"].dtype)
+	}
+
+	// Snowflake tag group assignments exist with values.
+	var tagAssignments int
+	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM tag_assignments ta JOIN tags t ON t.id=ta.tag_id JOIN tag_groups g ON g.id=t.group_id JOIN catalog_assets a ON a.id=ta.asset_id WHERE a.asset_key=$1 AND g.slug='snowflake' AND ta.source='snowflake'`, assetKey).Scan(&tagAssignments)
+	if tagAssignments != 2 {
+		t.Fatalf("snowflake tag assignments = %d, want 2", tagAssignments)
+	}
+
+	// Stats -> asset_profiles.
+	var rowCount int64
+	_ = env.pool.QueryRow(ctx, `SELECT COALESCE(row_count,0) FROM asset_profiles WHERE asset_id=(SELECT id FROM catalog_assets WHERE asset_key=$1)`, assetKey).Scan(&rowCount)
+	if rowCount != 2500 {
+		t.Fatalf("profile row_count = %d, want 2500", rowCount)
+	}
+
+	// Run recorded with warnings.
+	var runStatus string
+	var runAssets, runStale int
+	var runWarnings []byte
+	_ = env.pool.QueryRow(ctx, `SELECT status, assets_upserted, assets_stale, warnings FROM ingestion_runs WHERE run_id='sf-test-merge-1'`).Scan(&runStatus, &runAssets, &runStale, &runWarnings)
+	if runStatus != "completed" || runAssets != 1 {
+		t.Fatalf("run = %s assets=%d", runStatus, runAssets)
+	}
+	if len(runWarnings) == 0 || string(runWarnings) == "[]" {
+		t.Fatalf("run warnings not persisted: %s", runWarnings)
+	}
+
+	// 2) Reverse order: Snowflake ingest first into a fresh key, then dbt ingest.
+	key2 := "testf4a-sf.testf4a_db.testf4a_sch.tbl_merge2"
+	sfAsset2 := map[string]any{
+		"asset_key": key2, "database": "TESTF4A_DB", "schema": "TESTF4A_SCH", "name": "TBL_MERGE2",
+		"table_type": "BASE TABLE", "description": "Snowflake only description",
+		"row_count": 7, "bytes": 100, "ddl": "create table tbl_merge2(x int)",
+		"columns": []map[string]any{
+			{"name": "X", "ordinal_position": 1, "data_type": "NUMBER(38,0)", "is_nullable": true, "comment": ""},
+		},
+	}
+	code, body = ingestSF(env, sfBatch("sf-test-merge-2", sfID, "testf4a-sf", 0, 1, true, []map[string]any{sfAsset2}, nil))
+	if code != http.StatusAccepted {
+		t.Fatalf("snowflake first ingest: %d %v", code, body)
+	}
+	dbtAsset2 := map[string]any{
+		"asset_key": key2, "platform": "snowflake", "asset_type": "model",
+		"description": "", "domain_slug": "mining",
+		"meta": map[string]any{"dbt": map[string]any{"raw_code": "select x from y"}},
+		"columns": []map[string]any{
+			{"name": "x", "ordinal_position": 1, "data_type": "", "description": "dbt x description"},
+		},
+	}
+	code, body = ingestDbt(env, dbtBatch("dbt-test-f4a-2", 0, 1, true, []map[string]any{dbtAsset2}, nil))
+	if code != http.StatusAccepted {
+		t.Fatalf("dbt second ingest: %d %v", code, body)
+	}
+	var desc2, ddl2 string
+	var origin2 []string
+	var colDesc2, colType2 string
+	_ = env.pool.QueryRow(ctx, `SELECT description, COALESCE(ddl,''), source_origin FROM catalog_assets WHERE asset_key=$1`, key2).Scan(&desc2, &ddl2, &origin2)
+	if ddl2 == "" || desc2 != "Snowflake only description" {
+		t.Fatalf("dbt ingest clobbered snowflake fields: desc=%q ddl=%q", desc2, ddl2)
+	}
+	if len(origin2) != 2 {
+		t.Fatalf("origin2 = %v", origin2)
+	}
+	_ = env.pool.QueryRow(ctx, `SELECT description, data_type FROM catalog_columns WHERE asset_id=(SELECT id FROM catalog_assets WHERE asset_key=$1) AND lower(name)='x'`, key2).Scan(&colDesc2, &colType2)
+	if colDesc2 != "dbt x description" || colType2 != "NUMBER(38,0)" {
+		t.Fatalf("column merge: desc=%q type=%q (dbt desc should enrich, snowflake physical type kept)", colDesc2, colType2)
+	}
+}
+
+func TestFase4A_ManualOverrideAndStale(t *testing.T) {
+	env := setupEnv(t, "development")
+	cleanupFase4A(t, env)
+	t.Cleanup(func() { cleanupFase4A(t, env) })
+	admin := env.login("admin@lensadata.local")
+	ctx := context.Background()
+
+	sfID, _ := createServiceHelper(t, env, admin, map[string]any{
+		"name": "testf4a-sf", "display_name": "Test SF", "platform": "snowflake",
+		"connection_config": map[string]any{"account": "a", "username": "u", "auth_type": "password", "password_env": "TESTF4A_SF_PASSWORD"},
+	})
+	keyA := "testf4a-sf.testf4a_db.testf4a_sch.tbl_manual"
+	keyB := "testf4a-sf.testf4a_db.testf4a_sch.tbl_stale"
+	assets := []map[string]any{
+		{
+			"asset_key": keyA, "database": "TESTF4A_DB", "schema": "TESTF4A_SCH", "name": "TBL_MANUAL",
+			"table_type": "BASE TABLE", "description": "Snowflake desc", "ddl": "create A",
+			"columns": []map[string]any{{"name": "id", "ordinal_position": 1, "data_type": "NUMBER", "comment": "Snowflake col comment"}},
+		},
+		{
+			"asset_key": keyB, "database": "TESTF4A_DB", "schema": "TESTF4A_SCH", "name": "TBL_STALE",
+			"table_type": "BASE TABLE", "description": "Will go stale", "ddl": "create B",
+			"columns": []map[string]any{{"name": "id", "ordinal_position": 1, "data_type": "NUMBER"}},
+		},
+	}
+	code, body := ingestSF(env, sfBatch("sf-test-manual-1", sfID, "testf4a-sf", 0, 1, true, assets, nil))
+	if code != http.StatusAccepted {
+		t.Fatalf("initial snowflake ingest: %d %v", code, body)
+	}
+
+	// Fetch asset id + edit_version via admin API.
+	rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/"+keyA, nil, admin, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("asset detail: %d %s", rec.Code, rec.Body.String())
+	}
+	var detail struct {
+		Asset struct {
+			ID          string `json:"id"`
+			EditVersion int    `json:"edit_version"`
+		} `json:"asset"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
+	if rec := env.do(http.MethodPost, "/api/v1/catalog/assets/"+detail.Asset.ID+"/edits", map[string]any{
+		"base_edit_version": detail.Asset.EditVersion,
+		"description":       "Manual steward description",
+		"columns":           []map[string]any{{"name": "id", "description": "Manual col desc"}},
+	}, admin, nil); rec.Code != http.StatusOK {
+		t.Fatalf("inline edit: %d %s", rec.Code, rec.Body.String())
+	}
+
+	// Re-ingest Snowflake with different description/comment: manual must win.
+	assets[0]["description"] = "Snowflake changed desc"
+	assets[0]["columns"] = []map[string]any{{"name": "id", "ordinal_position": 1, "data_type": "NUMBER(38,0)", "comment": "Snowflake changed comment"}}
+	code, body = ingestSF(env, sfBatch("sf-test-manual-2", sfID, "testf4a-sf", 0, 1, true, assets[:1], nil))
+	if code != http.StatusAccepted {
+		t.Fatalf("second snowflake ingest: %d %v", code, body)
+	}
+	var desc, colDesc, dataType string
+	var overrides []string
+	_ = env.pool.QueryRow(ctx, `SELECT description, manual_overrides FROM catalog_assets WHERE asset_key=$1`, keyA).Scan(&desc, &overrides)
+	_ = env.pool.QueryRow(ctx, `SELECT description, data_type FROM catalog_columns WHERE asset_id=(SELECT id FROM catalog_assets WHERE asset_key=$1) AND lower(name)='id'`, keyA).Scan(&colDesc, &dataType)
+	if desc != "Manual steward description" {
+		t.Fatalf("manual description overwritten: %q", desc)
+	}
+	if colDesc != "Manual col desc" {
+		t.Fatalf("manual column description overwritten: %q", colDesc)
+	}
+	if dataType != "NUMBER(38,0)" {
+		t.Fatalf("snowflake physical type not updated: %q", dataType)
+	}
+	if len(overrides) < 2 {
+		t.Fatalf("manual_overrides not recorded: %v", overrides)
+	}
+
+	// Stale: asset B was not in the second run's scope finalize -> marked stale.
+	var staleB bool
+	_ = env.pool.QueryRow(ctx, `SELECT deleted_in_source_at IS NOT NULL FROM catalog_assets WHERE asset_key=$1`, keyB).Scan(&staleB)
+	if !staleB {
+		t.Fatalf("asset B should be marked stale (deleted_in_source_at set)")
+	}
+	var runStale int
+	_ = env.pool.QueryRow(ctx, `SELECT assets_stale FROM ingestion_runs WHERE run_id='sf-test-manual-2'`).Scan(&runStale)
+	if runStale != 1 {
+		t.Fatalf("run assets_stale = %d, want 1", runStale)
+	}
+	// Asset A (seen in run) must not be stale; row still exists (no hard delete).
+	var staleA bool
+	var countB int
+	_ = env.pool.QueryRow(ctx, `SELECT deleted_in_source_at IS NOT NULL FROM catalog_assets WHERE asset_key=$1`, keyA).Scan(&staleA)
+	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM catalog_assets WHERE asset_key=$1`, keyB).Scan(&countB)
+	if staleA || countB != 1 {
+		t.Fatalf("staleA=%v countB=%d", staleA, countB)
+	}
+
+	// Seeing asset B again clears stale.
+	code, _ = ingestSF(env, sfBatch("sf-test-manual-3", sfID, "testf4a-sf", 0, 1, true, assets, nil))
+	if code != http.StatusAccepted {
+		t.Fatalf("third snowflake ingest: %d", code)
+	}
+	_ = env.pool.QueryRow(ctx, `SELECT deleted_in_source_at IS NOT NULL FROM catalog_assets WHERE asset_key=$1`, keyB).Scan(&staleB)
+	if staleB {
+		t.Fatalf("asset B should no longer be stale after being seen again")
+	}
+
+	// Detail exposes manual_overrides and deleted_in_source_at field.
+	rec = env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/"+keyA, nil, admin, nil)
+	var detail2 map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &detail2)
+	asset2 := detail2["asset"].(map[string]any)
+	if _, ok := asset2["manual_overrides"]; !ok {
+		t.Fatalf("detail missing manual_overrides")
+	}
+	if _, ok := asset2["deleted_in_source_at"]; !ok {
+		t.Fatalf("detail missing deleted_in_source_at")
+	}
+
+	_ = fmt.Sprintf("")
+}

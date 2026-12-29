@@ -751,6 +751,7 @@ def build_events(
     chunk_assets: int = DEFAULT_CHUNK_ASSETS,
     column_edges: list[dict[str, Any]] | None = None,
     quality_assertions: list[dict[str, Any]] | None = None,
+    service_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build chunked ingestion event payloads for the given models.
 
@@ -846,6 +847,8 @@ def build_events(
             "assets": facet.get("assets", []),
             "edges": facet.get("edges", []),
         }
+        if service_id:
+            facet_out["service_id"] = service_id
         for key in ("column_edges", "quality_assertions"):
             if facet.get(key):
                 facet_out[key] = facet[key]

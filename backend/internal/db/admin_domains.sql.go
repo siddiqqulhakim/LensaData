@@ -238,10 +238,25 @@ type CreateUploadIngestionRunParams struct {
 	Summary    []byte      `json:"summary"`
 }
 
+type CreateUploadIngestionRunRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	SourceType     string             `json:"source_type"`
+	RunID          string             `json:"run_id"`
+	Producer       string             `json:"producer"`
+	Status         string             `json:"status"`
+	AssetsUpserted int32              `json:"assets_upserted"`
+	EdgesUpserted  int32              `json:"edges_upserted"`
+	Summary        []byte             `json:"summary"`
+	StartedAt      pgtype.Timestamptz `json:"started_at"`
+	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+	UploadedBy     pgtype.UUID        `json:"uploaded_by"`
+	ErrorMessage   pgtype.Text        `json:"error_message"`
+}
+
 // ============================================================
 // Ingestion runs (upload UI)
 // ============================================================
-func (q *Queries) CreateUploadIngestionRun(ctx context.Context, arg CreateUploadIngestionRunParams) (IngestionRun, error) {
+func (q *Queries) CreateUploadIngestionRun(ctx context.Context, arg CreateUploadIngestionRunParams) (CreateUploadIngestionRunRow, error) {
 	row := q.db.QueryRow(ctx, createUploadIngestionRun,
 		arg.SourceType,
 		arg.RunID,
@@ -250,7 +265,7 @@ func (q *Queries) CreateUploadIngestionRun(ctx context.Context, arg CreateUpload
 		arg.UploadedBy,
 		arg.Summary,
 	)
-	var i IngestionRun
+	var i CreateUploadIngestionRunRow
 	err := row.Scan(
 		&i.ID,
 		&i.SourceType,
@@ -498,9 +513,24 @@ SELECT id, source_type, run_id, producer, status, assets_upserted, edges_upserte
 FROM ingestion_runs WHERE run_id = $1
 `
 
-func (q *Queries) GetIngestionRunByRunID(ctx context.Context, runID string) (IngestionRun, error) {
+type GetIngestionRunByRunIDRow struct {
+	ID             pgtype.UUID        `json:"id"`
+	SourceType     string             `json:"source_type"`
+	RunID          string             `json:"run_id"`
+	Producer       string             `json:"producer"`
+	Status         string             `json:"status"`
+	AssetsUpserted int32              `json:"assets_upserted"`
+	EdgesUpserted  int32              `json:"edges_upserted"`
+	Summary        []byte             `json:"summary"`
+	StartedAt      pgtype.Timestamptz `json:"started_at"`
+	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+	UploadedBy     pgtype.UUID        `json:"uploaded_by"`
+	ErrorMessage   pgtype.Text        `json:"error_message"`
+}
+
+func (q *Queries) GetIngestionRunByRunID(ctx context.Context, runID string) (GetIngestionRunByRunIDRow, error) {
 	row := q.db.QueryRow(ctx, getIngestionRunByRunID, runID)
-	var i IngestionRun
+	var i GetIngestionRunByRunIDRow
 	err := row.Scan(
 		&i.ID,
 		&i.SourceType,

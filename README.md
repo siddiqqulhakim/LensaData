@@ -429,3 +429,71 @@ deploy/docker-compose.yaml
 - [ ] Rotasi credential ingestion worker dan simpan di secret manager (bukan `.env` di repo).
 - [ ] Hapus/nonaktifkan user seed dev atau pastikan tidak ada di lingkungan produksi.
 - [ ] Pastikan `audit_logs` tidak dapat diubah user aplikasi secara bebas dan backup DB berjalan.
+
+
+## Fase 4A — Service Registry, Enhanced Ingestion UI & Core Snowflake Ingestion
+
+### Service Registry (`/api/v1/services`, UI `/settings/ingestion`)
+- `services` table (migration `00013_services_and_snowflake_ingestion.sql`): `name` (lowercase slug `^[a-z0-9_$-]+$`), `display_name`, `platform` (`snowflake|dbt|postgres|bigquery|duckdb|spark`), `description`, `target_service_id` (dbt → warehouse service), `connection_config` JSONB, `is_enabled`, last test/run status.
+- **No `environment` column**: environments are represented by distinct database names.
+- Endpoints: `GET/POST /api/v1/services`, `GET/PATCH/DELETE /api/v1/services/{id}`, `POST .../test` (Snowflake live connection test), `POST .../run` (enqueues River `snowflake_ingest`). Reads need `metadata:read`; mutations need `ingestion:run` or `admin:manage`.
+- **Secret masking**: `connection_config` stores only env var **names** (`password_env`, `private_key_env`, `private_key_path_env`, `private_key_passphrase_env`) — plaintext `password`/`private_key` keys are stripped on write and never returned. `GET /services/{id}` returns `secret_configured: {ENV_VAR_NAME: bool}` (existence only).
+- Delete blocked with `409` while another service references it as `target_service_id`; deleting leaves catalog assets intact (`service_id` set to NULL).
+
+### Snowflake auth (password & key-pair) via `.env`
+`connection_config` example:
+```json
+{
+  "account": "ce72134.ap-southeast-3.aws",
+  "username": "SVC_LENSADATA_INGEST",
+  "role": "RL_INGESTION_LENSADATA",
+  "warehouse": "WH_OPS_XS",
+  "auth_type": "password",
+  "password_env": "SNOWFLAKE_AMMAN_PASSWORD",
+  "databases_include": ["DEV_ENT_AMMAN_DATA"],
+  "schemas_exclude": ["INFORMATION_SCHEMA"],
+  "include_views": true, "include_ddl": true,
+  "include_constraints": true, "include_object_tags": true
+}
+```
+Key-pair: `"auth_type": "key_pair"` plus `private_key_env` (inline PEM or base64 PEM) **or** `private_key_path_env` (PEM file path inside the worker container), optionally `private_key_passphrase_env`.
+
+`deploy/docker-compose.yaml` loads `.env` into `ingestion-worker` (and `api`, for `secret_configured`) via `env_file: ../.env`; the compose file also passes the existing `.env` vars into the containers' `environment`. Put the secret values in the gitignored `.env`:
+```
+SNOWFLAKE_AMMAN_PASSWORD=...
+# or:
+# SNOWFLAKE_AMMAN_PRIVATE_KEY=-----BEGIN PRIVATE KEY-----...
+# SNOWFLAKE_AMMAN_PRIVATE_KEY_PATH=/data/secrets/snowflake_key.p8
+# SNOWFLAKE_AMMAN_PRIVATE_KEY_PASSPHRASE=...
+```
+
+### FQN full lowercase & service resolution
+- Canonical FQN `<service>.<database>.<schema>.<name>` is **full lowercase** everywhere (DB, API, dbt worker, Snowflake worker). Migration `00013` lowercases existing `asset_key`/`service_name`/`database_name`/`schema_name`/`name` and `catalog_columns.name`.
+- When a dbt service has `target_service_id`, the FQN prefix uses the **target warehouse service name** (`BuildAssetFQN`); `POST /ingestion/dbt/upload` accepts optional `service_id` (resolved through `target_service`).
+- Columns are matched case-insensitively (`lower(name)`); Snowflake uppercase columns and dbt lowercase columns never duplicate.
+
+### Zero Data Loss Merge Contract (Snowflake × dbt × Manual)
+- Snowflake-owned: `table_type`, `ddl`, `last_altered_at`, `asset_profiles` stats (`row_count`/`size_bytes`), physical columns (`data_type`, `ordinal_position`, `is_nullable`, `default_value`, `is_primary_key`, `is_foreign_key`, `foreign_key_ref`), `meta.snowflake`, `source_origin` union (`['dbt','snowflake']`), Snowflake `OBJECT_TAGS` → `snowflake` tag group (`source='snowflake'`, name `TAG_NAME=value`, non-exclusive).
+- dbt-owned: description priority over Snowflake COMMENT when non-empty, `meta.dbt` (`raw_code`/`compiled_code` etc.), `materialization`, `latest_run_*`, lineage edges, DQ assertions. dbt ingestion does not clear Snowflake `ddl`/stats/PK-FK.
+- **Manual override locks** in `catalog_assets.manual_overrides TEXT[]` (keys `description`, `owner_user_id`, `steward_user_id`, `domain_id`, `tier`, `certification_status`, `column_description:<lower_name>`): inline edit / approval apply add the key when a value is set manually, and remove it when cleared. Snowflake and dbt ingestion skip locked fields.
+- `meta` merges per top-level namespace via `merge_asset_meta()` (shallow merge for `meta.dbt`/`meta.snowflake`), never `meta = EXCLUDED.meta`.
+- **Stale detection**: every Snowflake upsert stamps `last_seen_run_id = run_id`. The final batch (`finalize: true`) marks active assets of that `service_id` inside the run's database scope whose `last_seen_run_id != run_id` as `deleted_in_source_at = now()` (records `ingestion_runs.assets_stale`); assets seen again have `deleted_in_source_at` cleared. Never hard-deleted.
+
+### Snowflake worker extractor (`worker/src/metadata_worker/snowflake_extractor.py`)
+- Reads `INFORMATION_SCHEMA.TABLES`/`COLUMNS`, `SHOW DYNAMIC TABLES`, `SHOW PRIMARY KEYS` / `SHOW IMPORTED KEYS`, `GET_DDL`, and tags via `TABLE(<db>.INFORMATION_SCHEMA.TAG_REFERENCES('<fqn>', 'TABLE'))` with `SNOWFLAKE.ACCOUNT_USAGE.TAG_REFERENCES` fallback. Missing privileges degrade gracefully into `warnings`.
+- Streams chunked events (`metadata.lensadata_snowflake`) under the API's 1 MiB limit via `build_snowflake_events` (default 700 KB / 150 assets per chunk); `finalize: true` on the last batch.
+- Internal server endpoints: `POST /internal/test-snowflake`, `POST /internal/ingest-snowflake` (Bearer `INGESTION_SERVICE_TOKEN`). `job-worker` River job `snowflake_ingest` calls `/internal/ingest-snowflake`.
+- `GET /api/v1/ingestion/runs` now supports `service_id` & `platform` filters and returns `assets_upserted`, `assets_enriched`, `assets_stale`, `warnings[]`, `service_name/service_platform`.
+
+### Ingestion UI (`/settings/ingestion`)
+- Two tabs: **Services** (table with platform icon, target, enabled status, asset count, last test/run; actions Test Connection / Run Now for Snowflake, Upload Artifacts for dbt, Edit, Delete) and **Runs** (filter by service/status; columns Upserted / Enriched / Stale / Edges / Started / Duration / Triggered By; expandable row for warnings & error).
+- `+ Add Service` modal: connector picker (Snowflake / dbt) → Snowflake form (account/username/role/warehouse, auth type password vs key-pair with env var name inputs + `Configured`/`Missing` badge, databases include, schemas/tables exclude, include views/DDL/constraints/object tags toggles, Test Connection) or dbt form (target service combobox). Plaintext secrets are never accepted/returned.
+- dbt upload card remains with optional dbt service selection (FQN prefix resolves to target service).
+- Asset detail: `PK`/`FK` badges in the Schema column list (FK tooltip shows `database.schema.table.column`), amber `Stale` badge when `deleted_in_source_at` is set, and SQL tab auto-shows `DDL (Snowflake)` when neither raw nor compiled dbt SQL exists.
+
+### Required env vars (Fase 4A)
+| Var | Purpose |
+|---|---|
+| `SNOWFLAKE_<NAME>_PASSWORD` (referenced by `password_env`) | Snowflake password auth secret (only the env var name is stored in `connection_config`) |
+| `SNOWFLAKE_<NAME>_PRIVATE_KEY` / `_PRIVATE_KEY_PATH` | RSA private key for key-pair auth (PEM / base64 PEM inline, or path in container) |
+| `SNOWFLAKE_<NAME>_PRIVATE_KEY_PASSPHRASE` (optional) | Passphrase for encrypted private key |

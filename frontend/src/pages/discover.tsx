@@ -8,6 +8,7 @@ import { useAuth, useHasPermissionAnywhere } from '@/hooks/auth'
 import { Badge, Button, Input } from '@/components/ui'
 import { SelectMenu, TagChip } from '@/components/ui/pickers'
 import { certificationBadgeClass, domainBadgeClass, piiBadgeClass, runStatusBadgeClass, sourceOriginBadgeClass, tierBadgeClass, typeBadgeClass } from '@/lib/badges'
+import { PlatformIcon } from '@/components/platform-icon'
 import { ForbiddenPage } from '@/pages/errors'
 
 const ASSET_TYPES = ['model', 'source', 'seed', 'snapshot', 'table', 'view']
@@ -67,7 +68,9 @@ function AssetRow({ a }: { a: CatalogAssetListItem }) {
           <span className="truncate font-mono text-[11px] text-slate-500">{a.asset_key}</span>
           {a.domain_slug && <Badge variant="palette" className={`${domainBadgeClass(a.domain_slug)} !px-1.5 !py-0 !text-[10px]`}>{a.domain_name || a.domain_slug}</Badge>}
           {a.source_origin.map((o) => (
-            <Badge key={o} variant="palette" className={`${sourceOriginBadgeClass(o)} !px-1.5 !py-0 !text-[10px]`}>{o}</Badge>
+            <Badge key={o} variant="palette" className={`${sourceOriginBadgeClass(o)} !px-1.5 !py-0 !text-[10px]`}>
+              <span className="inline-flex items-center gap-1"><PlatformIcon platform={o} className="h-2.5 w-2.5" />{o}</span>
+            </Badge>
           ))}
         </div>
       </div>
@@ -113,7 +116,9 @@ function AssetCard({ a }: { a: CatalogAssetListItem }) {
         <span className="truncate font-mono text-[11px] text-slate-500">{a.asset_key}</span>
         {a.domain_slug && <Badge variant="palette" className={`${domainBadgeClass(a.domain_slug)} !px-1.5 !py-0 !text-[10px]`}>{a.domain_name || a.domain_slug}</Badge>}
         {a.source_origin.map((o) => (
-          <Badge key={o} variant="palette" className={`${sourceOriginBadgeClass(o)} !px-1.5 !py-0 !text-[10px]`}>{o}</Badge>
+          <Badge key={o} variant="palette" className={`${sourceOriginBadgeClass(o)} !px-1.5 !py-0 !text-[10px]`}>
+            <span className="inline-flex items-center gap-1"><PlatformIcon platform={o} className="h-2.5 w-2.5" />{o}</span>
+          </Badge>
         ))}
       </div>
       {/* Row 3 */}

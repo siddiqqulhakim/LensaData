@@ -2291,6 +2291,13 @@ export interface paths {
                         run_results?: string;
                         /** @enum {string} */
                         platform?: "" | "snowflake" | "postgres" | "bigquery" | "duckdb" | "spark";
+                        /** @description FQN prefix (lowercase) for ingested assets */
+                        service_name?: string;
+                        /**
+                         * Format: uuid
+                         * @description Optional dbt service; FQN prefix resolves to its target warehouse service
+                         */
+                        service_id?: string;
                     };
                 };
             };
@@ -2347,6 +2354,8 @@ export interface paths {
                     offset?: number;
                     source_type?: string;
                     status?: string;
+                    service_id?: string;
+                    platform?: string;
                 };
                 header?: never;
                 path?: never;
@@ -2374,6 +2383,298 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/services": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List ingestion services (connectors)
+         * @description Requires `metadata:read` (or `ingestion:run` / `admin:manage`). Secrets are never returned — only env var names.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    platform?: string;
+                    q?: string;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Services */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            services: components["schemas"]["Service"][];
+                            total: number;
+                            limit: number;
+                            offset: number;
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        /**
+         * Create a service (connector)
+         * @description Requires `ingestion:run` or `admin:manage`. `connection_config` stores only non-secret settings and env var names.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ServiceCreate"];
+                };
+            };
+            responses: {
+                /** @description Created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Service"];
+                    };
+                };
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/services/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get service detail including env-var configured booleans */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Service detail */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Service"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        /** Delete a service (409 when referenced as target_service_id) */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            deleted?: boolean;
+                            message?: string;
+                        };
+                    };
+                };
+                409: components["responses"]["Conflict"];
+            };
+        };
+        options?: never;
+        head?: never;
+        /** Update a service */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ServicePatch"];
+                };
+            };
+            responses: {
+                /** @description Updated */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["Service"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        trace?: never;
+    };
+    "/services/{id}/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test connection to a Snowflake service (requires ingestion:run or admin:manage) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Test result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            message: string;
+                            capabilities: {
+                                [key: string]: unknown;
+                            };
+                        };
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/services/{id}/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger a Snowflake ingestion run (requires ingestion:run or admin:manage) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Accepted */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ServiceRunAccepted"];
+                    };
+                };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -2916,6 +3217,7 @@ export interface components {
             assets_upserted: number;
             edges_upserted: number;
             column_edges_upserted?: number;
+            assets_stale?: number;
         };
         CatalogAssetListItem: {
             /** Format: uuid */
@@ -2972,6 +3274,13 @@ export interface components {
             meta?: {
                 [key: string]: unknown;
             };
+            is_nullable?: boolean | null;
+            default_value?: string | null;
+            is_primary_key?: boolean;
+            is_foreign_key?: boolean;
+            foreign_key_ref?: {
+                [key: string]: unknown;
+            } | null;
         };
         LineageNode: {
             /** Format: uuid */
@@ -3037,6 +3346,15 @@ export interface components {
                 explicit_steward_user_id?: string | null;
                 edit_version?: number;
                 can_direct_save?: boolean;
+                table_type?: string | null;
+                ddl?: string | null;
+                /** Format: date-time */
+                last_altered_at?: string | null;
+                /** Format: date-time */
+                deleted_in_source_at?: string | null;
+                manual_overrides?: string[];
+                /** Format: uuid */
+                service_id?: string | null;
             };
             columns: components["schemas"]["CatalogColumn"][];
             classifications: components["schemas"]["AssetClassification"][];
@@ -3606,12 +3924,19 @@ export interface components {
             run_id: string;
             producer?: string;
             /** @enum {string} */
-            status: "queued" | "running" | "completed" | "failed";
+            status: "queued" | "running" | "completed" | "partial" | "failed";
+            /** Format: uuid */
+            service_id?: string | null;
+            service_name?: string | null;
+            service_platform?: string | null;
             /** Format: uuid */
             uploaded_by?: string | null;
             uploaded_by_name?: string | null;
             assets_upserted: number;
+            assets_enriched?: number;
+            assets_stale?: number;
             edges_upserted: number;
+            warnings?: string[];
             summary?: {
                 [key: string]: unknown;
             };
@@ -3620,6 +3945,68 @@ export interface components {
             /** Format: date-time */
             finished_at?: string | null;
             error_message?: string | null;
+        };
+        Service: {
+            /** Format: uuid */
+            id: string;
+            name: string;
+            display_name: string;
+            /** @enum {string} */
+            platform: "snowflake" | "dbt" | "postgres" | "bigquery" | "duckdb" | "spark";
+            description: string;
+            /** Format: uuid */
+            target_service_id?: string | null;
+            target_service_name?: string | null;
+            connection_config: {
+                [key: string]: unknown;
+            };
+            is_enabled: boolean;
+            /** Format: date-time */
+            last_tested_at?: string | null;
+            last_test_status?: string | null;
+            last_test_message?: string | null;
+            /** Format: date-time */
+            last_run_at?: string | null;
+            last_run_status?: string | null;
+            asset_count: number;
+            secret_configured?: {
+                [key: string]: boolean;
+            };
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ServiceCreate: {
+            name: string;
+            display_name?: string;
+            /** @enum {string} */
+            platform: "snowflake" | "dbt" | "postgres" | "bigquery" | "duckdb" | "spark";
+            description?: string;
+            /** Format: uuid */
+            target_service_id?: string | null;
+            connection_config?: {
+                [key: string]: unknown;
+            };
+            is_enabled?: boolean;
+        };
+        ServicePatch: {
+            display_name?: string;
+            platform?: string;
+            description?: string;
+            /** Format: uuid */
+            target_service_id?: string | null;
+            clear_target_service_id?: boolean;
+            connection_config?: {
+                [key: string]: unknown;
+            };
+            is_enabled?: boolean;
+        };
+        ServiceRunAccepted: {
+            run_id: string;
+            /** Format: int64 */
+            job_id: number;
+            status: string;
         };
         TagItem: {
             id: string;
