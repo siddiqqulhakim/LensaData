@@ -22,7 +22,7 @@ import { Link } from 'react-router-dom'
 import type { ImpactSummary, LineageGraph, GraphNode, ImpactedAsset } from '@/api/client'
 import { SelectMenu } from '@/components/ui/pickers'
 import { Badge, Button } from '@/components/ui'
-import { certificationBadgeClass, domainBadgeClass, piiBadgeClass, tierBadgeClass, typeBadgeClass } from '@/lib/badges'
+import { certificationBadgeClass, domainBadgeClass, edgeSourceBadgeClass, edgeSourceLabel, piiBadgeClass, tierBadgeClass, typeBadgeClass } from '@/lib/badges'
 
 // ----------------------------------------------------------------------------
 // Graph model
@@ -234,7 +234,7 @@ function buildFlowGraph(
       const dedupeKey = `${e.from}::${fromCol}>${e.to}::${toCol}`
       if (seenColEdge.has(dedupeKey)) return null
       seenColEdge.add(dedupeKey)
-      return { from: e.from, from_column: fromCol, to: e.to, to_column: toCol, transform: e.transform }
+      return { from: e.from, from_column: fromCol, to: e.to, to_column: toCol, transform: e.transform, edge_source: e.edge_source }
     })
     .filter((e): e is NonNullable<typeof e> => e !== null)
   const visibleColEdges = resolvedColEdges
@@ -313,7 +313,8 @@ function buildFlowGraph(
         sourceHandle: `out-${ce.from}-${ce.from_column}`,
         target: ce.to,
         targetHandle: `in-${ce.to}-${ce.to_column}`,
-        label: ce.transform,
+        label: ce.edge_source ? `${ce.transform} · ${edgeSourceLabel(ce.edge_source)}` : ce.transform,
+        data: { edgeSource: ce.edge_source },
         animated: active,
         style: { stroke: trace ? (active ? highLightColor : dimColor) : '#94a3b8', strokeWidth: active ? 2.5 : 1.5 },
         labelStyle: { fontSize: 10, fill: '#64748b' },
@@ -328,6 +329,7 @@ function buildFlowGraph(
         id: key,
         source: e.from,
         target: e.to,
+        data: { edgeSource: e.edge_source },
         animated: active,
         style: { stroke: trace ? (active ? highLightColor : dimColor) : '#94a3b8', strokeWidth: active ? 2.5 : 1.5 },
         markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: trace ? (active ? highLightColor : dimColor) : '#94a3b8' },
@@ -523,6 +525,7 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
                           <ArrowRight className="h-3 w-3" />
                           <span>{ce.to_column}</span>
                           <Badge variant="outline" className="ml-auto !text-[9px]">{ce.transform}</Badge>
+                          {ce.edge_source && <Badge variant="palette" className={`${edgeSourceBadgeClass(ce.edge_source)} !px-1 !py-0 !text-[9px]`}>{edgeSourceLabel(ce.edge_source)}</Badge>}
                         </div>
                         <div className="mt-1 text-slate-500">{nameOf(ce.from)} â†’ {nameOf(ce.to)}</div>
                       </div>
@@ -547,22 +550,30 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
                     <h5 className="mb-2 text-sm font-semibold">Reads from ({upstreamNeighbors.length})</h5>
                     {upstreamNeighbors.length === 0 && <p className="text-xs text-slate-500">Nothing upstream.</p>}
                     <div className="space-y-1">
-                      {upstreamNeighbors.map((id) => (
-                        <button key={id} type="button" onClick={() => setSelected({ node: id })} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
-                          <ArrowLeft className="h-3.5 w-3.5 text-slate-400" /> {nameOf(id)}
-                        </button>
-                      ))}
+                      {upstreamNeighbors.map((id) => {
+                        const src = graph.edges.find((e) => e.from === id && e.to === selNode.id)?.edge_source
+                        return (
+                          <button key={id} type="button" onClick={() => setSelected({ node: id })} title={src ? `Source: ${edgeSourceLabel(src)}` : undefined} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
+                            <ArrowLeft className="h-3.5 w-3.5 text-slate-400" /> <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
+                            {src && <Badge variant="palette" className={`${edgeSourceBadgeClass(src)} !px-1 !py-0 !text-[9px]`}>{edgeSourceLabel(src)}</Badge>}
+                          </button>
+                        )
+                      })}
                     </div>
                   </section>
                   <section>
                     <h5 className="mb-2 text-sm font-semibold">Feeds into ({downstreamNeighbors.length})</h5>
                     {downstreamNeighbors.length === 0 && <p className="text-xs text-slate-500">Nothing downstream.</p>}
                     <div className="space-y-1">
-                      {downstreamNeighbors.map((id) => (
-                        <button key={id} type="button" onClick={() => setSelected({ node: id })} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
-                          <ArrowRight className="h-3.5 w-3.5 text-slate-400" /> {nameOf(id)}
-                        </button>
-                      ))}
+                      {downstreamNeighbors.map((id) => {
+                        const src = graph.edges.find((e) => e.from === selNode.id && e.to === id)?.edge_source
+                        return (
+                          <button key={id} type="button" onClick={() => setSelected({ node: id })} title={src ? `Source: ${edgeSourceLabel(src)}` : undefined} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
+                            <ArrowRight className="h-3.5 w-3.5 text-slate-400" /> <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
+                            {src && <Badge variant="palette" className={`${edgeSourceBadgeClass(src)} !px-1 !py-0 !text-[9px]`}>{edgeSourceLabel(src)}</Badge>}
+                          </button>
+                        )
+                      })}
                     </div>
                   </section>
                 </>

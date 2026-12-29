@@ -666,16 +666,18 @@ type graphColumnDTO struct {
 }
 
 type graphEdgeDTO struct {
-	From string `json:"from"`
-	To   string `json:"to"`
+	From       string `json:"from"`
+	To         string `json:"to"`
+	EdgeSource string `json:"edge_source,omitempty"`
 }
 
 type graphColumnEdgeDTO struct {
-	From      string `json:"from"`
-	FromCol   string `json:"from_column"`
-	To        string `json:"to"`
-	ToCol     string `json:"to_column"`
-	Transform string `json:"transform"`
+	From       string `json:"from"`
+	FromCol    string `json:"from_column"`
+	To         string `json:"to"`
+	ToCol      string `json:"to_column"`
+	Transform  string `json:"transform"`
+	EdgeSource string `json:"edge_source,omitempty"`
 }
 
 type lineageGraphDTO struct {
@@ -828,21 +830,47 @@ func (s *Server) buildLineageGraph(
 	colEdges := make([]graphColumnEdgeDTO, 0)
 	if len(ids) > 0 {
 		if rows, err := s.pool.Queries.ListLineageEdgesAmongAssets(ctx, ids); err == nil {
+			// Dedupe parallel edges per (from,to): keep the highest-priority source
+			// so the graph never draws duplicate lines.
+			priority := map[string]int{"dbt": 4, "snowflake_ddl": 3, "snowflake_dependency": 2, "query_history": 1}
+			idxByPair := map[string]int{}
 			for _, e := range rows {
-				edges = append(edges, graphEdgeDTO{
-					From: uuid.UUID(e.SourceAssetID.Bytes).String(),
-					To:   uuid.UUID(e.TargetAssetID.Bytes).String(),
-				})
+				from := uuid.UUID(e.SourceAssetID.Bytes).String()
+				to := uuid.UUID(e.TargetAssetID.Bytes).String()
+				pair := from + ">" + to
+				rank := priority[e.EdgeSource]
+				if idx, ok := idxByPair[pair]; ok {
+					if rank > priority[edges[idx].EdgeSource] {
+						edges[idx].EdgeSource = e.EdgeSource
+					}
+					continue
+				}
+				idxByPair[pair] = len(edges)
+				edges = append(edges, graphEdgeDTO{From: from, To: to, EdgeSource: e.EdgeSource})
 			}
 		}
 		if rows, err := s.pool.Queries.ListLineageColumnEdgesInGraph(ctx, ids); err == nil {
+			priority := map[string]int{"dbt": 4, "snowflake_ddl": 3, "query_history": 1}
+			idxByKey := map[string]int{}
 			for _, e := range rows {
+				from := uuid.UUID(e.FromAssetID.Bytes).String()
+				to := uuid.UUID(e.ToAssetID.Bytes).String()
+				key := from + "::" + e.FromColumn + ">" + to + "::" + e.ToColumn
+				if idx, ok := idxByKey[key]; ok {
+					if priority[e.EdgeSource] > priority[colEdges[idx].EdgeSource] {
+						colEdges[idx].EdgeSource = e.EdgeSource
+						colEdges[idx].Transform = e.Transform
+					}
+					continue
+				}
+				idxByKey[key] = len(colEdges)
 				colEdges = append(colEdges, graphColumnEdgeDTO{
-					From:      uuid.UUID(e.FromAssetID.Bytes).String(),
-					FromCol:   e.FromColumn,
-					To:        uuid.UUID(e.ToAssetID.Bytes).String(),
-					ToCol:     e.ToColumn,
-					Transform: e.Transform,
+					From:       from,
+					FromCol:    e.FromColumn,
+					To:         to,
+					ToCol:      e.ToColumn,
+					Transform:  e.Transform,
+					EdgeSource: e.EdgeSource,
 				})
 			}
 		}

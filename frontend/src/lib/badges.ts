@@ -252,6 +252,38 @@ export function requestTypeLabel(type?: string | null): string {
         .join(' ') || 'Request'
   }
 }
+
+/** Lineage edge source label + palette classes. */
+export function edgeSourceLabel(source?: string | null): string {
+  switch ((source ?? '').toLowerCase()) {
+    case 'dbt':
+      return 'dbt'
+    case 'snowflake_ddl':
+      return 'Snowflake DDL'
+    case 'snowflake_dependency':
+      return 'Snowflake Dep'
+    case 'query_history':
+      return 'Query History'
+    default:
+      return source || ''
+  }
+}
+
+export function edgeSourceBadgeClass(source?: string | null): string {
+  switch ((source ?? '').toLowerCase()) {
+    case 'dbt':
+      return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
+    case 'snowflake_ddl':
+      return 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800'
+    case 'snowflake_dependency':
+      return 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
+    case 'query_history':
+      return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+    default:
+      return 'bg-slate-50 text-slate-700 border-slate-200 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
+  }
+}
+
 /** Unified tag colour palette (color_key → pill classes). */
 const TAG_COLORS: Record<string, { pill: string; dot: string }> = {
   green: { pill: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800', dot: 'bg-emerald-500' },

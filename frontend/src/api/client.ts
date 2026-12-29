@@ -153,6 +153,11 @@ export const api = {
     request<MeResponse>('/auth/dev-login', { method: 'POST', body: JSON.stringify({ email }) }),
   logout: () => request<void>('/auth/logout', { method: 'POST' }),
   adminOverview: () => request<AdminOverview>('/admin/overview'),
+  adminNuke: (confirm: string) =>
+    request<{ ok: boolean; deleted: Record<string, number>; kept: Record<string, unknown> }>('/admin/nuke', {
+      method: 'POST',
+      body: JSON.stringify({ confirm }),
+    }),
   adminUsers: (params: AdminUsersParams = {}) =>
     request<{ users: AdminUser[]; total: number; limit: number; offset: number }>(`/admin/users${toQuery({ ...params })}`),
   adminUserCreate: (body: { email: string; display_name: string; is_active?: boolean; bindings?: UserBindingInput[] }) =>
@@ -223,6 +228,8 @@ export const api = {
     request<void>(`/admin/users/${userId}/bindings/${bindingId}`, { method: 'DELETE' }),
   ingestionRuns: (p: { limit?: number; offset?: number; source_type?: string; status?: string; service_id?: string; platform?: string } = {}) =>
     request<{ runs: IngestionRun[]; total: number; limit: number; offset: number }>(`/ingestion/runs${toQuery({ ...p })}`),
+  ingestionRunLogs: (runId: string, p: { limit?: number; after_id?: number } = {}) =>
+    request<{ run_id: string; logs: IngestionRunLog[]; total: number }>(`/ingestion/runs/${encodeURIComponent(runId)}/logs${toQuery({ ...p })}`),
   // Services & connectors (Fase 4A)
   services: (p: { platform?: string; q?: string; limit?: number; offset?: number } = {}) =>
     request<{ services: Service[]; total: number; limit: number; offset: number }>(`/services${toQuery({ ...p })}`),
@@ -232,7 +239,18 @@ export const api = {
     request<Service>(`/services/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   serviceDelete: (id: string) => request<{ deleted: boolean; message?: string }>(`/services/${id}`, { method: 'DELETE' }),
   serviceTest: (id: string) =>
-    request<{ ok: boolean; message: string; capabilities: Record<string, unknown> }>(`/services/${id}/test`, { method: 'POST' }),
+    request<ServiceTestResult>(`/services/${id}/test`, { method: 'POST' }),
+  serviceTestConfig: (body: {
+    name?: string
+    platform?: string
+    connection_config: Record<string, unknown>
+    credentials?: Record<string, string>
+    service_id?: string
+  }) =>
+    request<ServiceTestResult>('/services/test', {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   serviceRun: (id: string) =>
     request<{ run_id: string; job_id: number; status: string }>(`/services/${id}/run`, { method: 'POST' }),
   ingestionDbtUpload: async (form: FormData) => {
@@ -315,6 +333,14 @@ export type AdminDomain = Schema['AdminDomain']
 export type DomainCreate = Schema['DomainCreate']
 export type DomainPatch = Schema['DomainPatch']
 export type IngestionRun = Schema['IngestionRun']
+export type IngestionRunLog = Schema['IngestionRunLog']
+export type ServiceTestResult = {
+  ok: boolean
+  message: string
+  capabilities: Record<string, unknown>
+  logs?: IngestionRunLogEntry[]
+}
+export type IngestionRunLogEntry = Schema['IngestionRunLogEntry']
 export type IngestionUploadAccepted = Schema['IngestionUploadAccepted']
 export type Service = Schema['Service']
 export type ServiceCreate = Schema['ServiceCreate']

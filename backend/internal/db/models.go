@@ -167,23 +167,34 @@ type Domain struct {
 }
 
 type IngestionRun struct {
-	ID             pgtype.UUID        `json:"id"`
-	SourceType     string             `json:"source_type"`
-	RunID          string             `json:"run_id"`
-	Producer       string             `json:"producer"`
-	Status         string             `json:"status"`
-	AssetsUpserted int32              `json:"assets_upserted"`
-	EdgesUpserted  int32              `json:"edges_upserted"`
-	Summary        []byte             `json:"summary"`
-	StartedAt      pgtype.Timestamptz `json:"started_at"`
-	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
-	UploadedBy     pgtype.UUID        `json:"uploaded_by"`
-	ErrorMessage   pgtype.Text        `json:"error_message"`
-	ServiceID      pgtype.UUID        `json:"service_id"`
-	AssetsEnriched int32              `json:"assets_enriched"`
-	AssetsStale    int32              `json:"assets_stale"`
-	Warnings       []byte             `json:"warnings"`
-	TriggeredBy    pgtype.UUID        `json:"triggered_by"`
+	ID                  pgtype.UUID        `json:"id"`
+	SourceType          string             `json:"source_type"`
+	RunID               string             `json:"run_id"`
+	Producer            string             `json:"producer"`
+	Status              string             `json:"status"`
+	AssetsUpserted      int32              `json:"assets_upserted"`
+	EdgesUpserted       int32              `json:"edges_upserted"`
+	Summary             []byte             `json:"summary"`
+	StartedAt           pgtype.Timestamptz `json:"started_at"`
+	FinishedAt          pgtype.Timestamptz `json:"finished_at"`
+	UploadedBy          pgtype.UUID        `json:"uploaded_by"`
+	ErrorMessage        pgtype.Text        `json:"error_message"`
+	ServiceID           pgtype.UUID        `json:"service_id"`
+	AssetsEnriched      int32              `json:"assets_enriched"`
+	AssetsStale         int32              `json:"assets_stale"`
+	Warnings            []byte             `json:"warnings"`
+	TriggeredBy         pgtype.UUID        `json:"triggered_by"`
+	ColumnEdgesUpserted int32              `json:"column_edges_upserted"`
+}
+
+type IngestionRunLog struct {
+	ID      int64              `json:"id"`
+	RunID   string             `json:"run_id"`
+	Ts      pgtype.Timestamptz `json:"ts"`
+	Level   string             `json:"level"`
+	Logger  string             `json:"logger"`
+	Message string             `json:"message"`
+	Extra   []byte             `json:"extra"`
 }
 
 type LineageColumnEdge struct {
@@ -278,6 +289,8 @@ type Service struct {
 	CreatedBy        pgtype.UUID        `json:"created_by"`
 	CreatedAt        pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+	LastTestResult   []byte             `json:"last_test_result"`
+	SecretsEnc       []byte             `json:"secrets_enc"`
 }
 
 type Tag struct {

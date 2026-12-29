@@ -151,35 +151,29 @@ SAMPLE_OBJECTS = {
 # Auth helpers
 # ---------------------------------------------------------------------------
 
-def test_password_auth_reads_env_and_never_returns_value(monkeypatch):
-    monkeypatch.setenv("SF_TEST_PASS", "s3cret")
+def test_password_auth_uses_typed_credential():
     params = sx.build_connection_params(
-        {"account": "acct", "username": "svc", "auth_type": "password", "password_env": "SF_TEST_PASS", "role": "R"}
+        {"account": "acct", "username": "svc", "auth_type": "password", "password": "s3cret", "role": "R"}
     )
     assert params["password"] == "s3cret"
     assert params["account"] == "acct"
     assert params["user"] == "svc"
 
 
-def test_password_auth_missing_env_error_names_var_not_value(monkeypatch):
-    monkeypatch.delenv("SF_MISSING_PASS", raising=False)
+def test_password_auth_missing_credential_error():
     with pytest.raises(sx.SnowflakeConfigError) as exc:
+        sx.build_connection_params({"account": "acct", "username": "svc", "auth_type": "password"})
+    assert "password" in str(exc.value)
+
+
+def test_password_auth_blank_credential_error():
+    with pytest.raises(sx.SnowflakeConfigError):
         sx.build_connection_params(
-            {"account": "acct", "username": "svc", "auth_type": "password", "password_env": "SF_MISSING_PASS"}
+            {"account": "acct", "username": "svc", "auth_type": "password", "password": "   "}
         )
-    assert "SF_MISSING_PASS" in str(exc.value)
 
 
-def test_password_auth_empty_env_error(monkeypatch):
-    monkeypatch.setenv("SF_EMPTY_PASS", "")
-    with pytest.raises(sx.SnowflakeConfigError) as exc:
-        sx.build_connection_params(
-            {"account": "acct", "username": "svc", "auth_type": "password", "password_env": "SF_EMPTY_PASS"}
-        )
-    assert "SF_EMPTY_PASS" in str(exc.value)
-
-
-def test_key_pair_auth_inline_pem(monkeypatch):
+def test_key_pair_auth_inline_pem():
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
 
@@ -189,14 +183,13 @@ def test_key_pair_auth_inline_pem(monkeypatch):
         serialization.PrivateFormat.PKCS8,
         serialization.NoEncryption(),
     ).decode()
-    monkeypatch.setenv("SF_TEST_PEM", pem)
     params = sx.build_connection_params(
-        {"account": "acct", "username": "svc", "auth_type": "key_pair", "private_key_env": "SF_TEST_PEM"}
+        {"account": "acct", "username": "svc", "auth_type": "key_pair", "private_key": pem}
     )
     assert isinstance(params["private_key"], bytes) and len(params["private_key"]) > 100
 
 
-def test_key_pair_auth_base64_pem_with_passphrase(monkeypatch):
+def test_key_pair_auth_base64_pem_with_passphrase():
     import base64
 
     from cryptography.hazmat.primitives import serialization
@@ -208,16 +201,14 @@ def test_key_pair_auth_base64_pem_with_passphrase(monkeypatch):
         serialization.PrivateFormat.PKCS8,
         serialization.BestAvailableEncryption(b"pass123"),
     )
-    monkeypatch.setenv("SF_TEST_PEM_B64", base64.b64encode(pem).decode())
-    monkeypatch.setenv("SF_TEST_PASSPHRASE", "pass123")
     params = sx.build_connection_params({
         "account": "acct", "username": "svc", "auth_type": "key_pair",
-        "private_key_env": "SF_TEST_PEM_B64", "private_key_passphrase_env": "SF_TEST_PASSPHRASE",
+        "private_key": base64.b64encode(pem).decode(), "private_key_passphrase": "pass123",
     })
     assert isinstance(params["private_key"], bytes)
 
 
-def test_key_pair_auth_missing_key_env_error():
+def test_key_pair_auth_missing_key_error():
     with pytest.raises(sx.SnowflakeConfigError):
         sx.build_connection_params({"account": "a", "username": "u", "auth_type": "key_pair"})
 
@@ -243,12 +234,11 @@ def test_extract_metadata_lowercases_assets_and_applies_filters(monkeypatch):
     handler = _handler_for(SAMPLE_OBJECTS)
     _mock_connect(monkeypatch, handler)
     cfg = {
-        "account": "a", "username": "u", "auth_type": "password", "password_env": "P",
+        "account": "a", "username": "u", "auth_type": "password", "password": "pw",
         "databases_include": ["TEST_DB"], "schemas_exclude": ["INFORMATION_SCHEMA"],
         "tables_exclude": ["VW_*"], "include_views": True, "include_ddl": True,
         "include_constraints": True, "include_object_tags": True,
     }
-    monkeypatch.setenv("P", "pw")
     assets, warnings = sx.extract_metadata(cfg, "Amman_Snowflake")
     keys = {a["asset_key"] for a in assets}
     # VW_X excluded by wildcard; TBL_MERGE + DT_DAILY remain.
@@ -273,10 +263,9 @@ def test_extract_metadata_lowercases_assets_and_applies_filters(monkeypatch):
 def test_extract_metadata_skips_views_when_disabled(monkeypatch):
     handler = _handler_for(SAMPLE_OBJECTS)
     _mock_connect(monkeypatch, handler)
-    cfg = {"account": "a", "username": "u", "auth_type": "password", "password_env": "P",
+    cfg = {"account": "a", "username": "u", "auth_type": "password", "password": "pw",
            "databases_include": ["TEST_DB"], "include_views": False,
            "include_ddl": False, "include_constraints": False, "include_object_tags": False}
-    monkeypatch.setenv("P", "pw")
     assets, _ = sx.extract_metadata(cfg, "svc")
     assert all(a["table_type"] != "VIEW" for a in assets)
 
@@ -284,10 +273,9 @@ def test_extract_metadata_skips_views_when_disabled(monkeypatch):
 def test_extract_metadata_graceful_skip_on_tag_and_ddl_errors(monkeypatch):
     handler = _handler_for(SAMPLE_OBJECTS, tag_error=True, ddl_error=True)
     _mock_connect(monkeypatch, handler)
-    cfg = {"account": "a", "username": "u", "auth_type": "password", "password_env": "P",
+    cfg = {"account": "a", "username": "u", "auth_type": "password", "password": "pw",
            "databases_include": ["TEST_DB"], "include_ddl": True, "include_object_tags": True,
            "include_constraints": True}
-    monkeypatch.setenv("P", "pw")
     assets, warnings = sx.extract_metadata(cfg, "svc")
     assert len(assets) == 3
     assert any("GET_DDL skipped" in w for w in warnings)
@@ -353,9 +341,8 @@ def test_events_validate_against_schema():
 def test_test_connection_reports_capabilities(monkeypatch):
     handler = _handler_for(SAMPLE_OBJECTS)
     _mock_connect(monkeypatch, handler)
-    monkeypatch.setenv("P", "pw")
     res = sx.test_connection({
-        "account": "a", "username": "u", "auth_type": "password", "password_env": "P",
+        "account": "a", "username": "u", "auth_type": "password", "password": "pw",
         "databases_include": ["TEST_DB"],
     })
     assert res["ok"] is True
@@ -366,11 +353,10 @@ def test_test_connection_reports_capabilities(monkeypatch):
     assert caps["get_ddl_accessible"] is True
 
 
-def test_test_connection_missing_env_reports_var_name(monkeypatch):
-    monkeypatch.delenv("SF_MISSING", raising=False)
-    res = sx.test_connection({"account": "a", "username": "u", "auth_type": "password", "password_env": "SF_MISSING"})
+def test_test_connection_missing_credential_error():
+    res = sx.test_connection({"account": "a", "username": "u", "auth_type": "password"})
     assert res["ok"] is False
-    assert "SF_MISSING" in res["message"]
+    assert "password" in res["message"]
 
 
 # ---------------------------------------------------------------------------
@@ -401,7 +387,8 @@ def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch):
         def do_POST(self):  # noqa: N802
             length = int(self.headers.get("Content-Length") or 0)
             payload = json.loads(self.rfile.read(length))
-            received.append(payload)
+            if not self.path.endswith("/logs"):
+                received.append(payload)
             self.send_response(202)
             self.end_headers()
             self.wfile.write(b'{"accepted":true,"assets_upserted":3}')
@@ -410,7 +397,6 @@ def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch):
     import os
     schema = os.environ.get("INGESTION_SCHEMA_PATH") or str(Path(__file__).resolve().parents[2] / "api" / "ingestion-schema.json")
     monkeypatch.setenv("INGESTION_SCHEMA_PATH", schema)
-    monkeypatch.setenv("P", "pw")
     api_server = ThreadingHTTPServer(("127.0.0.1", 0), StubAPI)
     threading.Thread(target=api_server.serve_forever, daemon=True).start()
     monkeypatch.setenv("INGESTION_API_URL", f"http://127.0.0.1:{api_server.server_address[1]}")
@@ -439,7 +425,7 @@ def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch):
         status, _ = post("/internal/ingest-snowflake", {"run_id": "r"}, None)
         assert status == 401
 
-        cfg = {"account": "a", "username": "u", "auth_type": "password", "password_env": "P",
+        cfg = {"account": "a", "username": "u", "auth_type": "password", "password": "pw",
                "databases_include": ["TEST_DB"], "include_ddl": False, "include_object_tags": False}
         status, body = post("/internal/test-snowflake", {"connection_config": cfg}, "tok-sf")
         assert status == 200 and body["ok"] is True, body
@@ -457,3 +443,305 @@ def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch):
     finally:
         worker.shutdown()
         api_server.shutdown()
+
+# ---------------------------------------------------------------------------
+# Fase 4B — DDL lineage (sqlglot), OBJECT_DEPENDENCIES, query history, chunking
+# ---------------------------------------------------------------------------
+
+DT_DDL = """CREATE OR REPLACE DYNAMIC TABLE DEV_ENT_AMMAN_DATA.SCH_GOLD.DT_FUEL_EFFICIENCY_BY_TRUCK
+TARGET_LAG = '1 minute'
+WAREHOUSE = WH_OPS_XS
+AS
+SELECT
+    h.TRUCK_NAME AS truck_name,
+    h.TONS AS total_tonnes,
+    f.FUEL_LITERS AS fuel_liters
+FROM DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_DP_F_OPERATION_HAUL h
+JOIN DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_DP_F_FUEL_VOLUME f
+  ON h.TRUCK_ID = f.TRUCK_ID
+"""
+
+VIEW_DDL = """CREATE OR REPLACE VIEW DEV_ENT_AMMAN_DATA.SCH_GOLD.VW_TRUCK_360 AS
+SELECT t.TRUCK_NAME AS truck_name, t.TOTAL_TONNES AS total_tonnes
+FROM DEV_ENT_AMMAN_DATA.SCH_GOLD.DT_FUEL_EFFICIENCY_BY_TRUCK t
+"""
+
+MV_DDL = """CREATE OR REPLACE MATERIALIZED VIEW DEV_ENT_AMMAN_DATA.SCH_GOLD.MV_FLEET_STATUS_CURRENT
+AS
+SELECT s.TRUCK_NAME AS truck_name
+FROM DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_FLEET_STATUS s
+"""
+
+
+def _asset_for_ddl(name: str, schema: str, ddl: str, table_type: str, columns: list[str], database: str = "DEV_ENT_AMMAN_DATA"):
+    key = sx.build_fqn("amman_snowflake", database, schema, name)
+    return {
+        "asset_key": key,
+        "database": database,
+        "schema": schema,
+        "name": name,
+        "table_type": table_type,
+        "ddl": ddl,
+        "columns": [{"name": c} for c in columns],
+    }
+
+
+def test_extract_ddl_lineage_dynamic_table():
+    asset = _asset_for_ddl(
+        "DT_FUEL_EFFICIENCY_BY_TRUCK", "SCH_GOLD", DT_DDL, "DYNAMIC TABLE",
+        ["TRUCK_NAME", "TOTAL_TONNES", "FUEL_LITERS"],
+    )
+    warnings: list[str] = []
+    edges, col_edges = sx.extract_ddl_lineage(asset, "amman_snowflake", warnings)
+    pairs = {(e["source_asset_key"], e["target_asset_key"]) for e in edges}
+    assert pairs == {
+        ("amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_operation_haul", asset["asset_key"]),
+        ("amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_fuel_volume", asset["asset_key"]),
+    }
+    assert all(e["edge_source"] == "snowflake_ddl" for e in edges)
+    assert warnings == []
+    col_pairs = {(c["source_column"], c["target_column"]) for c in col_edges}
+    assert ("truck_name", "truck_name") in col_pairs
+    assert ("tons", "total_tonnes") in col_pairs
+    assert all(c["source_column"] == c["source_column"].lower() for c in col_edges)
+    assert all(c["target_column"] == c["target_column"].lower() for c in col_edges)
+    assert all(c["edge_source"] == "snowflake_ddl" for c in col_edges)
+
+
+def test_extract_ddl_lineage_view_and_materialized_view():
+    view_asset = _asset_for_ddl("VW_TRUCK_360", "SCH_GOLD", VIEW_DDL, "VIEW", ["TRUCK_NAME", "TOTAL_TONNES"])
+    edges, col_edges = sx.extract_ddl_lineage(view_asset, "amman_snowflake", [])
+    assert {(e["source_asset_key"], e["target_asset_key"]) for e in edges} == {
+        ("amman_snowflake.dev_ent_amman_data.sch_gold.dt_fuel_efficiency_by_truck", view_asset["asset_key"]),
+    }
+    assert ("truck_name", "truck_name") in {(c["source_column"], c["target_column"]) for c in col_edges}
+
+    mv_asset = _asset_for_ddl("MV_FLEET_STATUS_CURRENT", "SCH_GOLD", MV_DDL, "MATERIALIZED VIEW", ["TRUCK_NAME"])
+    edges2, col_edges2 = sx.extract_ddl_lineage(mv_asset, "amman_snowflake", [])
+    assert {(e["source_asset_key"], e["target_asset_key"]) for e in edges2} == {
+        ("amman_snowflake.dev_ent_amman_data.sch_silver.tbl_fleet_status", mv_asset["asset_key"]),
+    }
+    assert ("truck_name", "truck_name") in {(c["source_column"], c["target_column"]) for c in col_edges2}
+
+
+def test_extract_ddl_lineage_invalid_sql_non_fatal():
+    bad = _asset_for_ddl("VW_BROKEN", "SCH_GOLD", "CREATE VIEW X AS SELECT FROM WHERE ???", "VIEW", ["A"])
+    warnings: list[str] = []
+    edges, col_edges = sx.extract_ddl_lineage(bad, "amman_snowflake", warnings)
+    assert edges == [] and col_edges == []
+
+    no_body = _asset_for_ddl("VW_NOBODY", "SCH_GOLD", "CREATE VIEW X AS", "VIEW", ["A"])
+    edges2, col_edges2 = sx.extract_ddl_lineage(no_body, "amman_snowflake", warnings)
+    assert edges2 == [] and col_edges2 == []
+
+    table_asset = _asset_for_ddl("TBL_BASE", "SCH_SILVER", "CREATE TABLE T (A NUMBER)", "BASE TABLE", ["A"])
+    assert sx.extract_ddl_lineage(table_asset, "amman_snowflake", warnings) == ([], [])
+
+
+def test_extract_object_dependencies_secure_view():
+    rows = [
+        ("DEV_ENT_AMMAN_DATA", "SCH_GOLD", "DT_FUEL_EFFICIENCY_BY_TRUCK", "DYNAMIC TABLE",
+         "DEV_ENT_AMMAN_DATA", "SCH_MART", "VW_SEC_EXECUTIVE_SUMMARY", "VIEW"),
+        ("DEV_ENT_AMMAN_DATA", "SCH_GOLD", "DT_FUEL_EFFICIENCY_BY_TRUCK", "DYNAMIC TABLE",
+         "DEV_ENT_AMMAN_DATA", "SCH_GOLD", "VW_TRUCK_360", "VIEW"),
+    ]
+    cols = [
+        "referenced_database", "referenced_schema", "referenced_object_name", "referenced_object_domain",
+        "referencing_database", "referencing_schema", "referencing_object_name", "referencing_object_domain",
+    ]
+
+    class DepCursor:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            assert "OBJECT_DEPENDENCIES" in sql.upper()
+            self.description = [(c,) for c in cols]
+            self._rows = rows
+
+        def fetchall(self):
+            return list(self._rows)
+
+    warnings: list[str] = []
+    edges = sx.extract_object_dependencies(DepCursor(), "amman_snowflake", ["DEV_ENT_AMMAN_DATA"], warnings)
+    assert warnings == []
+    targets = {(e["source_asset_key"], e["target_asset_key"], e["edge_source"]) for e in edges}
+    assert (
+        "amman_snowflake.dev_ent_amman_data.sch_gold.dt_fuel_efficiency_by_truck",
+        "amman_snowflake.dev_ent_amman_data.sch_mart.vw_sec_executive_summary",
+        "snowflake_dependency",
+    ) in targets
+
+    class ErrCursor:
+        description = None
+
+        def execute(self, sql, params=None):
+            raise RuntimeError("Insufficient privileges")
+
+    warnings2: list[str] = []
+    assert sx.extract_object_dependencies(ErrCursor(), "amman_snowflake", ["DEV_ENT_AMMAN_DATA"], warnings2) == []
+    assert any("OBJECT_DEPENDENCIES unavailable" in w for w in warnings2)
+
+
+def test_build_snowflake_events_chunks_large_edges():
+    assets = [
+        {"asset_key": f"svc.db.sch.tbl_{i}", "database": "DB", "schema": "SCH", "name": f"TBL_{i}",
+         "table_type": "BASE TABLE", "asset_type": "table", "ddl": "", "columns": []}
+        for i in range(5)
+    ]
+    edges = [
+        {"source_asset_key": f"svc.db.sch.src_{i}", "target_asset_key": f"svc.db.sch.tbl_{i % 5}", "edge_source": "snowflake_ddl"}
+        for i in range(400)
+    ]
+    col_edges = [
+        {"source_asset_key": "svc.db.sch.src_x", "source_column": f"col_{i}", "target_asset_key": "svc.db.sch.tbl_0",
+         "target_column": f"tcol_{i}", "transform": "Direct", "edge_source": "snowflake_ddl"}
+        for i in range(400)
+    ]
+    events = sx.build_snowflake_events(
+        assets, run_id="run-e", service_id="svc-id", service_name="svc",
+        scope={"databases": ["DB"], "schemas": [], "include_views": True},
+        chunk_bytes=12000, chunk_assets=10, warnings=[], edges=edges, column_edges=col_edges,
+    )
+    assert len(events) > 1
+    assert events[-1]["metadata"]["lensadata_snowflake"]["is_final"] is True
+    for ev in events[:-1]:
+        assert ev["metadata"]["lensadata_snowflake"]["is_final"] is False
+    for ev in events:
+        facet = ev["metadata"]["lensadata_snowflake"]
+        assert isinstance(facet["edges"], list)
+        assert isinstance(facet["column_edges"], list)
+        raw = json.dumps(ev).encode("utf-8")
+        assert len(raw) < 100_000
+    seen_edges = {(e["source_asset_key"], e["target_asset_key"]) for ev in events for e in ev["metadata"]["lensadata_snowflake"]["edges"]}
+    assert len(seen_edges) == 400
+    seen_cols = {(c["source_column"], c["target_column"]) for ev in events for c in ev["metadata"]["lensadata_snowflake"]["column_edges"]}
+    assert len(seen_cols) == 400
+
+
+def test_extract_query_history_lineage_optional(monkeypatch):
+    class QhCursor:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            assert "QUERY_HISTORY" in sql.upper()
+            self.description = [(c,) for c in ["query_id", "query_text", "query_type", "start_time", "database_name", "schema_name"]]
+            self._rows = [
+                ("q1", "CREATE TABLE DEV_DB.SCH.T AS SELECT ID FROM DEV_DB.SCH.SRC", "CREATE_TABLE_AS_SELECT", None, "DEV_DB", "SCH"),
+            ]
+
+        def fetchall(self):
+            return list(self._rows)
+
+    warnings: list[str] = []
+    lineages = sx.extract_query_history_lineage(QhCursor(), {"databases_include": ["DEV_DB"]}, "amman_snowflake", warnings)
+    assert len(lineages) == 1
+    lin = lineages[0]
+    assert lin.target_asset_key == "amman_snowflake.dev_db.sch.t"
+    assert lin.table_edges == [{"source_asset_key": "amman_snowflake.dev_db.sch.src", "target_asset_key": "amman_snowflake.dev_db.sch.t"}]
+    assert warnings == []
+
+
+def test_query_history_sql_is_executed_without_percent_params():
+    """The SQL contains literal '%' (ILIKE 'SHOW %'); passing %s params would make
+    the connector raise 'not enough arguments for format string'."""
+    class StrictCursor:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            assert params is None, "query history SQL must be inline (no %s params)"
+            assert "%s" not in sql
+            assert "ILIKE 'SHOW %'" in sql
+            assert "'DEV_DB'" in sql
+            self.description = [(c,) for c in ["query_id", "query_text", "query_type", "start_time", "database_name", "schema_name"]]
+            self._rows = [("q1", "CREATE TABLE DEV_DB.SCH.T AS SELECT ID FROM DEV_DB.SCH.SRC", "CREATE_TABLE_AS_SELECT", None, "DEV_DB", "SCH")]
+
+        def fetchall(self):
+            return list(self._rows)
+
+    warnings: list[str] = []
+    lineages = sx.extract_query_history_lineage(StrictCursor(), {"databases_include": ["DEV_DB"]}, "svc", warnings)
+    assert len(lineages) == 1
+    assert warnings == []
+
+
+DYNAMIC_CTE_DDL = """create or replace dynamic table DEV_ENT_AMMAN_DATA.SCH_GOLD.DT_FUEL_EFFICIENCY_BY_TRUCK(
+\tSHIFT_DATE,
+\tTRUCK_NAME,
+\tTOTAL_TONNES
+) target_lag = '30 minutes' refresh_mode = AUTO initialize = ON_CREATE warehouse = WH_TRANSFORM_S
+ COMMENT='Dynamic Table'
+ as
+WITH haul AS (
+    SELECT SHIFT_DATE, TRUCK_NAME, SUM(TONS) AS TOTAL_TONS
+    FROM DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_DP_F_OPERATION_HAUL
+    GROUP BY SHIFT_DATE, TRUCK_NAME
+)
+SELECT
+    h.SHIFT_DATE,
+    h.TRUCK_NAME,
+    ROUND(h.TOTAL_TONS, 2) AS TOTAL_TONNES
+FROM haul h
+"""
+
+
+def test_strip_ddl_to_select_handles_column_list_and_cte_as():
+    body = sx.strip_ddl_to_select(DYNAMIC_CTE_DDL)
+    assert body.startswith("WITH haul AS (")
+    assert "SELECT" in body
+    # CTE `AS (` must not be treated as the top-level AS.
+    assert "target_lag" not in body
+
+
+def test_extract_ddl_lineage_dynamic_table_with_cte_and_column_list():
+    asset = _asset_for_ddl(
+        "DT_FUEL_EFFICIENCY_BY_TRUCK", "SCH_GOLD", DYNAMIC_CTE_DDL, "DYNAMIC TABLE",
+        ["SHIFT_DATE", "TRUCK_NAME", "TOTAL_TONNES"],
+    )
+    warnings: list[str] = []
+    edges, col_edges = sx.extract_ddl_lineage(asset, "amman_snowflake", warnings)
+    assert {(e["source_asset_key"], e["target_asset_key"]) for e in edges} == {
+        ("amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_operation_haul", asset["asset_key"]),
+    }
+    assert warnings == []
+    pairs = {(c["source_column"], c["target_column"]) for c in col_edges}
+    assert ("truck_name", "truck_name") in pairs
+    assert ("tons", "total_tonnes") in pairs
+
+
+def test_extract_object_dependencies_filters_scope_and_invalid_identifiers():
+    rows = [
+        # in-scope valid
+        ("DEV_ENT_AMMAN_DATA", "SCH_GOLD", "DT_FUEL_EFFICIENCY_BY_TRUCK", "DYNAMIC TABLE",
+         "DEV_ENT_AMMAN_DATA", "SCH_GOLD", "VW_SEC_EXECUTIVE_SUMMARY", "VIEW"),
+        # out-of-scope database
+        ("SNOWFLAKE", "ACCOUNT_USAGE", "TASK_VERSIONS", "TABLE",
+         "DEV_ENT_AMMAN_DATA", "SCH_UTILITY", "OPS_SNOW_DOMAIN_TASKS", "VIEW"),
+        # internal system-named object (invalid identifier)
+        ("DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_DP_F_OPERATION_HAUL", "TABLE",
+         "DEV_ENT_AMMAN_DATA", "SCH_SILVER", "/3734315245\\/1050\\IDX_MV_", "MATERIALIZED VIEW"),
+    ]
+    cols = [
+        "referenced_database", "referenced_schema", "referenced_object_name", "referenced_object_domain",
+        "referencing_database", "referencing_schema", "referencing_object_name", "referencing_object_domain",
+    ]
+
+    class Cur:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            self.description = [(c,) for c in cols]
+            self._rows = rows
+
+        def fetchall(self):
+            return list(self._rows)
+
+    warnings: list[str] = []
+    edges = sx.extract_object_dependencies(Cur(), "amman_snowflake", ["DEV_ENT_AMMAN_DATA"], warnings)
+    assert [(e["source_asset_key"], e["target_asset_key"]) for e in edges] == [
+        ("amman_snowflake.dev_ent_amman_data.sch_gold.dt_fuel_efficiency_by_truck",
+         "amman_snowflake.dev_ent_amman_data.sch_gold.vw_sec_executive_summary"),
+    ]

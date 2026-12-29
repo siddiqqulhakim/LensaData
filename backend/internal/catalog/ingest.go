@@ -294,6 +294,15 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 						return dom.ID, nil
 					}
 				}
+				if errors.Is(err, pgx.ErrNoRows) && key == defaultDomain {
+					// After a nuke the domains table may be empty; auto-create the fallback domain.
+					if created, cerr := q.CreateDynamicDomain(ctx, sqlcdb.CreateDynamicDomainParams{
+						Slug: defaultDomain, Name: "Default Domain", Description: "Fallback domain (auto-created)",
+					}); cerr == nil {
+						domainIDs[key] = created.ID
+						return created.ID, nil
+					}
+				}
 				return pgtype.UUID{}, fmt.Errorf("domain %q not found (active)", defaultDomain)
 			}
 			return pgtype.UUID{}, err
@@ -367,7 +376,7 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 	assetsProcessed := 0
 	enrichedApplied := 0
 	for _, a := range facet.Assets {
-		id, err := upsertAsset(ctx, q, a, explicitService, resolveDomain)
+		id, err := upsertAsset(ctx, q, a, explicitService, resolveDomain, "dbt")
 		if err != nil {
 			return IngestResult{}, fmt.Errorf("upsert asset %q: %w", a.AssetKey, err)
 		}
@@ -410,11 +419,11 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 		if !assetKeyRe.MatchString(sourceKey) || !assetKeyRe.MatchString(targetKey) {
 			return IngestResult{}, fmt.Errorf("invalid lineage asset key: %q -> %q", sourceKey, targetKey)
 		}
-		sourceID, err := ensureAssetID(ctx, q, sourceKey, resolveDomain)
+		sourceID, err := ensureAssetID(ctx, q, sourceKey, resolveDomain, "dbt")
 		if err != nil {
 			return IngestResult{}, err
 		}
-		targetID, err := ensureAssetID(ctx, q, targetKey, resolveDomain)
+		targetID, err := ensureAssetID(ctx, q, targetKey, resolveDomain, "dbt")
 		if err != nil {
 			return IngestResult{}, err
 		}
@@ -663,7 +672,10 @@ func splitKey(key string) [4]string {
 	return out
 }
 
-func upsertAsset(ctx context.Context, q *sqlcdb.Queries, a DbtAsset, explicitService string, resolveDomain func(string) (pgtype.UUID, error)) (pgtype.UUID, error) {
+func upsertAsset(ctx context.Context, q *sqlcdb.Queries, a DbtAsset, explicitService string, resolveDomain func(string) (pgtype.UUID, error), origin string) (pgtype.UUID, error) {
+	if strings.TrimSpace(origin) == "" {
+		origin = "dbt"
+	}
 	key, err := normalizeKey(a.AssetKey)
 	if err != nil {
 		return pgtype.UUID{}, err
@@ -754,7 +766,7 @@ func upsertAsset(ctx context.Context, q *sqlcdb.Queries, a DbtAsset, explicitSer
 		DomainSource:        domainSource,
 		ManualOverrides:     []string{},
 		Description:         a.Description,
-		SourceOrigin:        []string{"dbt"},
+		SourceOrigin:        []string{origin},
 		DbtUniqueID:         pgtype.Text{String: a.DbtUniqueID, Valid: a.DbtUniqueID != ""},
 		Materialization:     pgtype.Text{String: a.Materialization, Valid: a.Materialization != ""},
 		PackageName:         pgtype.Text{String: a.PackageName, Valid: a.PackageName != ""},
@@ -943,7 +955,7 @@ func upsertColumn(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UUID, c
 	return nil
 }
 
-func ensureAssetID(ctx context.Context, q *sqlcdb.Queries, key string, resolveDomain func(string) (pgtype.UUID, error)) (pgtype.UUID, error) {
+func ensureAssetID(ctx context.Context, q *sqlcdb.Queries, key string, resolveDomain func(string) (pgtype.UUID, error), origin string) (pgtype.UUID, error) {
 	id, err := q.GetCatalogAssetIDByKey(ctx, key)
 	if err == nil {
 		return id, nil
@@ -956,6 +968,9 @@ func ensureAssetID(ctx context.Context, q *sqlcdb.Queries, key string, resolveDo
 	if derr != nil {
 		return pgtype.UUID{}, derr
 	}
+	if strings.TrimSpace(origin) == "" {
+		origin = "dbt"
+	}
 	stubID, serr := q.UpsertStubAsset(ctx, sqlcdb.UpsertStubAssetParams{
 		AssetKey:     key,
 		Platform:     defaultPlatform,
@@ -964,6 +979,7 @@ func ensureAssetID(ctx context.Context, q *sqlcdb.Queries, key string, resolveDo
 		SchemaName:   seg[2],
 		Name:         seg[3],
 		DomainID:     domainID,
+		SourceOrigin: []string{origin},
 	})
 	if serr != nil {
 		return pgtype.UUID{}, fmt.Errorf("upsert stub asset %q: %w", key, serr)

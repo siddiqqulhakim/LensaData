@@ -8,7 +8,7 @@
 SELECT s.id, s.name, s.display_name, s.platform, s.description,
        s.target_service_id, ts.name AS target_service_name,
        s.connection_config, s.is_enabled,
-       s.last_tested_at, s.last_test_status, s.last_test_message,
+       s.last_tested_at, s.last_test_status, s.last_test_message, s.last_test_result,
        s.last_run_at, s.last_run_status,
        s.created_by, s.created_at, s.updated_at,
        (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count,
@@ -26,7 +26,7 @@ LIMIT sqlc.arg(lim)::int OFFSET sqlc.arg(off)::int;
 SELECT s.id, s.name, s.display_name, s.platform, s.description,
        s.target_service_id, ts.name AS target_service_name,
        s.connection_config, s.is_enabled,
-       s.last_tested_at, s.last_test_status, s.last_test_message,
+       s.last_tested_at, s.last_test_status, s.last_test_message, s.last_test_result,
        s.last_run_at, s.last_run_status,
        s.created_by, s.created_at, s.updated_at,
        (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count
@@ -50,8 +50,8 @@ LEFT JOIN services ts ON ts.id = s.target_service_id
 WHERE s.id = @id::uuid;
 
 -- name: CreateService :one
-INSERT INTO services (name, display_name, platform, description, target_service_id, connection_config, is_enabled, created_by)
-VALUES (@name, @display_name, @platform, @description, @target_service_id, @connection_config, @is_enabled, @created_by)
+INSERT INTO services (name, display_name, platform, description, target_service_id, connection_config, is_enabled, created_by, secrets_enc)
+VALUES (@name, @display_name, @platform, @description, @target_service_id, @connection_config, @is_enabled, @created_by, @secrets_enc)
 RETURNING id;
 
 -- name: UpdateService :one
@@ -62,9 +62,13 @@ SET display_name = @display_name,
     target_service_id = @target_service_id,
     connection_config = @connection_config,
     is_enabled = @is_enabled,
+    secrets_enc = @secrets_enc,
     updated_at = now()
 WHERE id = @id
 RETURNING id;
+
+-- name: GetServiceSecretsByID :one
+SELECT secrets_enc FROM services WHERE id = @id::uuid;
 
 -- name: DeleteService :execrows
 DELETE FROM services WHERE id = $1;
@@ -77,6 +81,7 @@ UPDATE services
 SET last_tested_at = now(),
     last_test_status = @status,
     last_test_message = @message,
+    last_test_result = @last_test_result,
     updated_at = now()
 WHERE id = @id;
 
@@ -101,7 +106,7 @@ SELECT r.id, r.source_type, r.run_id, r.producer, r.status, r.assets_upserted, r
        r.assets_enriched, r.assets_stale, r.warnings, r.summary, r.started_at, r.finished_at,
        r.service_id, s.name AS service_name, s.platform AS service_platform,
        r.uploaded_by, u.display_name AS uploaded_by_name,
-       r.error_message, count(*) OVER()::int AS total
+       r.error_message, r.column_edges_upserted, count(*) OVER()::int AS total
 FROM ingestion_runs r
 LEFT JOIN services s ON s.id = r.service_id
 LEFT JOIN users u ON u.id = r.uploaded_by
@@ -127,6 +132,8 @@ SET status = @status,
     assets_upserted = @assets_upserted,
     assets_enriched = @assets_enriched,
     assets_stale = @assets_stale,
+    edges_upserted = @edges_upserted,
+    column_edges_upserted = @column_edges_upserted,
     warnings = @warnings,
     summary = @summary,
     error_message = COALESCE(@error_message, error_message),

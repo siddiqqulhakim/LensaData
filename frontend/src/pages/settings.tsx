@@ -1,16 +1,17 @@
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { Activity, CheckCircle2, Play, Server, UploadCloud, Users } from 'lucide-react'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Activity, AlertTriangle, CheckCircle2, Play, Server, Trash2, UploadCloud, Users } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import { useAuth, usePermission } from '@/hooks/auth'
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle } from '@/components/ui'
+import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
+import Modal from '@/components/modal'
 import { domainBadgeClass, statusBadgeClass } from '@/lib/badges'
 import { formatDateTime } from '@/lib/utils'
 import { useToast } from '@/components/toast'
 import { ForbiddenPage } from '@/pages/errors'
 
-type SettingsTab = 'overview' | 'rbac' | 'audit' | 'diagnostics'
+type SettingsTab = 'overview' | 'rbac' | 'audit' | 'diagnostics' | 'application'
 
 const AUDIT_BADGE: Record<string, string> = {
   auth: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800',
@@ -39,7 +40,10 @@ export default function SettingsPage() {
   const canIngest = usePermission('ingestion:run')
   const { me } = useAuth()
   const toast = useToast()
+  const queryClient = useQueryClient()
   const [tab, setTab] = useState<SettingsTab>('overview')
+  const [nukeOpen, setNukeOpen] = useState(false)
+  const [nukeConfirm, setNukeConfirm] = useState('')
   const [lastJobId, setLastJobId] = useState<number | null>(null)
   const [pingError, setPingError] = useState<string | null>(null)
 
@@ -68,6 +72,21 @@ export default function SettingsPage() {
     },
   })
 
+  const nuke = useMutation({
+    mutationFn: () => api.adminNuke(nukeConfirm.trim()),
+    onSuccess: (res) => {
+      const total = Object.values(res.deleted ?? {}).reduce((a, b) => a + b, 0)
+      toast.success(`Nuke complete — ${total} rows deleted. Kept admin bootstrap.`)
+      setNukeOpen(false)
+      setNukeConfirm('')
+      void queryClient.invalidateQueries()
+    },
+    onError: (err) => {
+      const msg = err instanceof ApiError ? `${err.status} ${err.message}` : String(err)
+      toast.error(msg)
+    },
+  })
+
   if (!canAdmin) return <ForbiddenPage />
 
   const tabs: [SettingsTab, string][] = [
@@ -75,6 +94,7 @@ export default function SettingsPage() {
     ['rbac', 'Roles & Permissions'],
     ['audit', 'Audit Logs'],
     ['diagnostics', 'Diagnostics'],
+    ['application', 'Application'],
   ]
 
   return (
@@ -279,6 +299,72 @@ export default function SettingsPage() {
           </Card>
         </div>
       )}
+
+      {tab === 'application' && (
+        <div className="space-y-5">
+          <Card className="border-rose-200 dark:border-rose-900/70">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base text-rose-700 dark:text-rose-400">
+                <AlertTriangle className="h-4 w-4" /> Danger Zone
+              </CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                <span className="font-semibold">Nuke Assets</span> menghapus <span className="font-semibold">seluruh</span> data operasional dan konfigurasi:
+                catalog assets/columns, lineage, quality assertions, profiles, tags &amp; tag groups, classifications, glossary,
+                approvals, services, ingestion runs + logs, audit logs, river jobs, domains, serta seluruh user dan role lain.
+              </p>
+              <div className="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                Yang dipertahankan hanya bootstrap admin: user Anda saat ini, role <code>admin</code> beserta permission-nya,
+                dan binding admin global — supaya UI tetap bisa dipakai. Tindakan ini <span className="font-semibold">tidak bisa dibatalkan</span>.
+              </div>
+              <div>
+                <Button variant="destructive" onClick={() => { setNukeConfirm(''); setNukeOpen(true) }}>
+                  <Trash2 className="h-4 w-4" /> Nuke Assets
+                </Button>
+              </div>
+            </CardContent>
+          </Card>
+        </div>
+      )}
+
+      <Modal title="Nuke Assets — konfirmasi" open={nukeOpen} onClose={() => { if (!nuke.isPending) { setNukeOpen(false); setNukeConfirm('') } }}>
+        <div className="space-y-4 text-sm">
+          <div className="flex items-start gap-2 rounded-md border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-800 dark:bg-rose-950/30 dark:text-rose-300">
+            <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+            <span>
+              Semua asset, lineage, quality, glossary, approvals, services, ingestion runs, audit logs, domains, user/role lain
+              akan dihapus permanen. Hanya admin Anda yang tersisa sebagai bootstrap.
+            </span>
+          </div>
+          <div>
+            <label htmlFor="nuke-confirm" className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-500">
+              Ketik <span className="font-mono text-rose-600">NUKE</span> untuk konfirmasi
+            </label>
+            <Input
+              id="nuke-confirm"
+              value={nukeConfirm}
+              onChange={(e) => setNukeConfirm(e.target.value)}
+              placeholder="NUKE"
+              autoComplete="off"
+              className="font-mono"
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && nukeConfirm.trim() === 'NUKE' && !nuke.isPending) nuke.mutate()
+              }}
+            />
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="ghost" disabled={nuke.isPending} onClick={() => { setNukeOpen(false); setNukeConfirm('') }}>Cancel</Button>
+            <Button
+              variant="destructive"
+              disabled={nuke.isPending || nukeConfirm.trim() !== 'NUKE'}
+              onClick={() => nuke.mutate()}
+            >
+              <Trash2 className="h-4 w-4" /> {nuke.isPending ? 'Nuking…' : 'Nuke Assets'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
     </div>
   )
 }

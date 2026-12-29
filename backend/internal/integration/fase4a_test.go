@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"strings"
 	"testing"
 )
 
@@ -88,7 +89,7 @@ func TestFase4A_ServiceCRUDAndSecretMasking(t *testing.T) {
 		"name": "testf4a-sf", "display_name": "Test SF", "platform": "snowflake",
 		"connection_config": map[string]any{
 			"account": "acct.example", "username": "SVC_X", "auth_type": "password",
-			"password_env": "TESTF4A_SF_PASSWORD", "role": "R", "warehouse": "W",
+			"password": "pw", "role": "R", "warehouse": "W",
 			"databases_include": []string{"TESTF4A_DB"},
 		},
 	}
@@ -114,7 +115,8 @@ func TestFase4A_ServiceCRUDAndSecretMasking(t *testing.T) {
 		t.Fatalf("missing auth_type: %d, want 422", rec.Code)
 	}
 
-	// Create valid Snowflake service with a plaintext password key present: it must be stripped.
+	// Create valid Snowflake service with a typed password: it must be stored
+	// encrypted (secrets_enc) and never returned in connection_config.
 	createBody["connection_config"].(map[string]any)["password"] = "PLAINTEXT_SHOULD_NOT_PERSIST"
 	sfID, created := createServiceHelper(t, env, admin, createBody)
 	cfgStr, _ := json.Marshal(created["connection_config"])
@@ -123,11 +125,19 @@ func TestFase4A_ServiceCRUDAndSecretMasking(t *testing.T) {
 	if _, exists := cfgMap["password"]; exists {
 		t.Fatalf("plaintext password leaked into stored connection_config: %s", cfgStr)
 	}
-	if cfgMap["password_env"] != "TESTF4A_SF_PASSWORD" {
-		t.Fatalf("password_env not stored: %v", cfgMap["password_env"])
+	if _, exists := cfgMap["password_env"]; exists {
+		t.Fatalf("legacy password_env should not be stored: %s", cfgStr)
 	}
 	if _, leaked := created["pLensadata"]; leaked {
 		t.Fatalf("unexpected field")
+	}
+	// Raw DB blob must be encrypted (not contain the plaintext).
+	var secretsBlob []byte
+	if err := env.pool.QueryRow(context.Background(), `SELECT secrets_enc FROM services WHERE id=$1::uuid`, sfID).Scan(&secretsBlob); err != nil {
+		t.Fatalf("read secrets_enc: %v", err)
+	}
+	if len(secretsBlob) == 0 || strings.Contains(string(secretsBlob), "PLAINTEXT_SHOULD_NOT_PERSIST") {
+		t.Fatalf("secrets_enc missing or plaintext: %v", secretsBlob)
 	}
 
 	// Duplicate name -> 409.
@@ -135,16 +145,31 @@ func TestFase4A_ServiceCRUDAndSecretMasking(t *testing.T) {
 		t.Fatalf("duplicate service: %d, want 409", rec.Code)
 	}
 
-	// Detail includes secret_configured boolean (false, env var unset in tests).
+	// Detail reports credential flags (password configured, never the value).
 	rec := env.do(http.MethodGet, "/api/v1/services/"+sfID, nil, admin, nil)
 	var detail map[string]any
 	_ = json.Unmarshal(rec.Body.Bytes(), &detail)
-	sc, _ := detail["secret_configured"].(map[string]any)
-	if _, ok := sc["TESTF4A_SF_PASSWORD"]; !ok {
-		t.Fatalf("secret_configured missing env var name: %v", detail["secret_configured"])
+	cc, _ := detail["credentials_configured"].(map[string]any)
+	if cc["password"] != true {
+		t.Fatalf("credentials_configured.password = %v, want true (%v)", cc["password"], detail["credentials_configured"])
 	}
-	if sc["TESTF4A_SF_PASSWORD"] != false {
-		t.Fatalf("secret_configured for unset env var = %v, want false", sc["TESTF4A_SF_PASSWORD"])
+	if _, exists := detail["connection_config"].(map[string]any)["password"]; exists {
+		t.Fatalf("password must never be returned: %v", detail["connection_config"])
+	}
+
+	// Missing typed password -> 422.
+	if rec := env.do(http.MethodPost, "/api/v1/services", map[string]any{
+		"name": "testf4a-nopw", "platform": "snowflake",
+		"connection_config": map[string]any{"account": "a", "username": "u", "auth_type": "password"},
+	}, admin, nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing password: %d, want 422", rec.Code)
+	}
+	// Key-pair without private_key -> 422.
+	if rec := env.do(http.MethodPost, "/api/v1/services", map[string]any{
+		"name": "testf4a-nokey", "platform": "snowflake",
+		"connection_config": map[string]any{"account": "a", "username": "u", "auth_type": "key_pair"},
+	}, admin, nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("missing private_key: %d, want 422", rec.Code)
 	}
 
 	// Patch service.
@@ -181,6 +206,58 @@ func TestFase4A_ServiceCRUDAndSecretMasking(t *testing.T) {
 	}
 }
 
+func TestFase4A_TestServiceConfigDoesNotPersist(t *testing.T) {
+	env := setupEnv(t, "development")
+	cleanupFase4A(t, env)
+	t.Cleanup(func() { cleanupFase4A(t, env) })
+	admin := env.login("admin@lensadata.local")
+	viewer := env.login("viewer@lensadata.local")
+	ctx := context.Background()
+
+	cfg := map[string]any{
+		"account": "acct.example", "username": "SVC_X", "auth_type": "password",
+		"password": "pw", "role": "R", "warehouse": "W",
+	}
+	// viewer cannot test (needs ingestion:run/admin).
+	if rec := env.do(http.MethodPost, "/api/v1/services/test", map[string]any{"platform": "snowflake", "connection_config": cfg}, viewer, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer test config: %d, want 403", rec.Code)
+	}
+	// invalid config -> 422.
+	bad := map[string]any{"account": "a", "username": "u"}
+	if rec := env.do(http.MethodPost, "/api/v1/services/test", map[string]any{"platform": "snowflake", "connection_config": bad}, admin, nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("invalid config test: %d, want 422", rec.Code)
+	}
+	if rec := env.do(http.MethodPost, "/api/v1/services/test", map[string]any{"platform": "dbt", "connection_config": cfg}, admin, nil); rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("dbt test config: %d, want 422", rec.Code)
+	}
+
+	var before int
+	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM services WHERE name = 'testf4a-ephemeral'`).Scan(&before)
+	rec := env.do(http.MethodPost, "/api/v1/services/test", map[string]any{
+		"name": "testf4a-ephemeral", "platform": "snowflake", "connection_config": cfg,
+	}, admin, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("test config: %d %s", rec.Code, rec.Body.String())
+	}
+	var out map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &out)
+	if out["ok"] != false {
+		t.Fatalf("expected ok=false when worker unreachable, got %v", out)
+	}
+
+	// Nothing persisted: no service row, no service.tested audit.
+	var after int
+	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM services WHERE name = 'testf4a-ephemeral'`).Scan(&after)
+	if after != before {
+		t.Fatalf("services count changed after config test: before=%d after=%d", before, after)
+	}
+	var audits int
+	_ = env.pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action = 'service.tested' AND metadata->>'name' = 'testf4a-ephemeral'`).Scan(&audits)
+	if audits != 0 {
+		t.Fatalf("unexpected service.tested audit for ephemeral config test: %d", audits)
+	}
+}
+
 func TestFase4A_ZeroDataLossMergeContract(t *testing.T) {
 	env := setupEnv(t, "development")
 	cleanupFase4A(t, env)
@@ -191,7 +268,7 @@ func TestFase4A_ZeroDataLossMergeContract(t *testing.T) {
 	// Snowflake service used as FQN prefix target.
 	sfID, _ := createServiceHelper(t, env, admin, map[string]any{
 		"name": "testf4a-sf", "display_name": "Test SF", "platform": "snowflake",
-		"connection_config": map[string]any{"account": "a", "username": "u", "auth_type": "password", "password_env": "TESTF4A_SF_PASSWORD"},
+		"connection_config": map[string]any{"account": "a", "username": "u", "auth_type": "password", "password": "pw"},
 	})
 
 	assetKey := "testf4a-sf.testf4a_db.testf4a_sch.tbl_merge"
@@ -393,7 +470,7 @@ func TestFase4A_ManualOverrideAndStale(t *testing.T) {
 
 	sfID, _ := createServiceHelper(t, env, admin, map[string]any{
 		"name": "testf4a-sf", "display_name": "Test SF", "platform": "snowflake",
-		"connection_config": map[string]any{"account": "a", "username": "u", "auth_type": "password", "password_env": "TESTF4A_SF_PASSWORD"},
+		"connection_config": map[string]any{"account": "a", "username": "u", "auth_type": "password", "password": "pw"},
 	})
 	keyA := "testf4a-sf.testf4a_db.testf4a_sch.tbl_manual"
 	keyB := "testf4a-sf.testf4a_db.testf4a_sch.tbl_stale"

@@ -25,12 +25,14 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 		if s.ingest != nil {
 			r.Post("/ingestion/events", s.ingest.ServeHTTP)
 		}
+		r.Post("/ingestion/runs/{run_id}/logs", s.handlePostRunLogs)
 
 		r.Group(func(r chi.Router) {
 			r.Use(authMW.Require)
 			r.Get("/me", s.handleMe)
 			r.Post("/jobs/ping", s.requirePermission("ingestion:run", s.handlePingJob))
 			r.Get("/admin/overview", s.requirePermission("admin:manage", s.handleAdminOverview))
+			r.Post("/admin/nuke", s.requirePermission("admin:manage", s.handleAdminNuke))
 			r.Get("/admin/users", s.requirePermission("admin:manage", s.handleAdminUsers))
 			r.Post("/admin/users", s.requirePermission("admin:manage", s.handleAdminUserCreate))
 			r.Patch("/admin/users/{id}", s.requirePermission("admin:manage", s.handleAdminUserPatch))
@@ -71,11 +73,13 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 			r.Delete("/admin/users/{id}/bindings/{binding_id}", s.requirePermission("admin:manage", s.handleAdminBindingDelete))
 			r.Post("/ingestion/dbt/upload", s.handleDbtUpload)
 			r.Get("/ingestion/runs", s.handleIngestionRuns)
+			r.Get("/ingestion/runs/{run_id}/logs", s.handleListRunLogs)
 			r.Get("/services", s.handleListServices)
 			r.Post("/services", s.handleCreateService)
 			r.Get("/services/{id}", s.handleGetService)
 			r.Patch("/services/{id}", s.handlePatchService)
 			r.Delete("/services/{id}", s.handleDeleteService)
+			r.Post("/services/test", s.handleTestServiceConfig)
 			r.Post("/services/{id}/test", s.handleTestService)
 			r.Post("/services/{id}/run", s.handleRunService)
 			r.Get("/tag-groups", s.handleListTagGroups)

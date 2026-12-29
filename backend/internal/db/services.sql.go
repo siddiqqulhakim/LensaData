@@ -67,8 +67,8 @@ func (q *Queries) CountServiceDependents(ctx context.Context, targetServiceID pg
 }
 
 const createService = `-- name: CreateService :one
-INSERT INTO services (name, display_name, platform, description, target_service_id, connection_config, is_enabled, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+INSERT INTO services (name, display_name, platform, description, target_service_id, connection_config, is_enabled, created_by, secrets_enc)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
 RETURNING id
 `
 
@@ -81,6 +81,7 @@ type CreateServiceParams struct {
 	ConnectionConfig []byte      `json:"connection_config"`
 	IsEnabled        bool        `json:"is_enabled"`
 	CreatedBy        pgtype.UUID `json:"created_by"`
+	SecretsEnc       []byte      `json:"secrets_enc"`
 }
 
 func (q *Queries) CreateService(ctx context.Context, arg CreateServiceParams) (pgtype.UUID, error) {
@@ -93,6 +94,7 @@ func (q *Queries) CreateService(ctx context.Context, arg CreateServiceParams) (p
 		arg.ConnectionConfig,
 		arg.IsEnabled,
 		arg.CreatedBy,
+		arg.SecretsEnc,
 	)
 	var id pgtype.UUID
 	err := row.Scan(&id)
@@ -314,7 +316,7 @@ const getServiceByID = `-- name: GetServiceByID :one
 SELECT s.id, s.name, s.display_name, s.platform, s.description,
        s.target_service_id, ts.name AS target_service_name,
        s.connection_config, s.is_enabled,
-       s.last_tested_at, s.last_test_status, s.last_test_message,
+       s.last_tested_at, s.last_test_status, s.last_test_message, s.last_test_result,
        s.last_run_at, s.last_run_status,
        s.created_by, s.created_at, s.updated_at,
        (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count
@@ -336,6 +338,7 @@ type GetServiceByIDRow struct {
 	LastTestedAt      pgtype.Timestamptz `json:"last_tested_at"`
 	LastTestStatus    pgtype.Text        `json:"last_test_status"`
 	LastTestMessage   pgtype.Text        `json:"last_test_message"`
+	LastTestResult    []byte             `json:"last_test_result"`
 	LastRunAt         pgtype.Timestamptz `json:"last_run_at"`
 	LastRunStatus     pgtype.Text        `json:"last_run_status"`
 	CreatedBy         pgtype.UUID        `json:"created_by"`
@@ -360,6 +363,7 @@ func (q *Queries) GetServiceByID(ctx context.Context, id pgtype.UUID) (GetServic
 		&i.LastTestedAt,
 		&i.LastTestStatus,
 		&i.LastTestMessage,
+		&i.LastTestResult,
 		&i.LastRunAt,
 		&i.LastRunStatus,
 		&i.CreatedBy,
@@ -377,9 +381,28 @@ SELECT id, name, display_name, platform, description, target_service_id, connect
 FROM services WHERE name = lower($1::text)
 `
 
-func (q *Queries) GetServiceByName(ctx context.Context, name string) (Service, error) {
+type GetServiceByNameRow struct {
+	ID               pgtype.UUID        `json:"id"`
+	Name             string             `json:"name"`
+	DisplayName      string             `json:"display_name"`
+	Platform         string             `json:"platform"`
+	Description      string             `json:"description"`
+	TargetServiceID  pgtype.UUID        `json:"target_service_id"`
+	ConnectionConfig []byte             `json:"connection_config"`
+	IsEnabled        bool               `json:"is_enabled"`
+	LastTestedAt     pgtype.Timestamptz `json:"last_tested_at"`
+	LastTestStatus   pgtype.Text        `json:"last_test_status"`
+	LastTestMessage  pgtype.Text        `json:"last_test_message"`
+	LastRunAt        pgtype.Timestamptz `json:"last_run_at"`
+	LastRunStatus    pgtype.Text        `json:"last_run_status"`
+	CreatedBy        pgtype.UUID        `json:"created_by"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetServiceByName(ctx context.Context, name string) (GetServiceByNameRow, error) {
 	row := q.db.QueryRow(ctx, getServiceByName, name)
-	var i Service
+	var i GetServiceByNameRow
 	err := row.Scan(
 		&i.ID,
 		&i.Name,
@@ -422,6 +445,17 @@ func (q *Queries) GetServiceIDByName(ctx context.Context, name string) (GetServi
 		&i.TargetServiceID,
 	)
 	return i, err
+}
+
+const getServiceSecretsByID = `-- name: GetServiceSecretsByID :one
+SELECT secrets_enc FROM services WHERE id = $1::uuid
+`
+
+func (q *Queries) GetServiceSecretsByID(ctx context.Context, id pgtype.UUID) ([]byte, error) {
+	row := q.db.QueryRow(ctx, getServiceSecretsByID, id)
+	var secrets_enc []byte
+	err := row.Scan(&secrets_enc)
+	return secrets_enc, err
 }
 
 const getServiceTarget = `-- name: GetServiceTarget :one
@@ -631,7 +665,7 @@ SELECT r.id, r.source_type, r.run_id, r.producer, r.status, r.assets_upserted, r
        r.assets_enriched, r.assets_stale, r.warnings, r.summary, r.started_at, r.finished_at,
        r.service_id, s.name AS service_name, s.platform AS service_platform,
        r.uploaded_by, u.display_name AS uploaded_by_name,
-       r.error_message, count(*) OVER()::int AS total
+       r.error_message, r.column_edges_upserted, count(*) OVER()::int AS total
 FROM ingestion_runs r
 LEFT JOIN services s ON s.id = r.service_id
 LEFT JOIN users u ON u.id = r.uploaded_by
@@ -653,26 +687,27 @@ type ListIngestionRunsByServiceParams struct {
 }
 
 type ListIngestionRunsByServiceRow struct {
-	ID              pgtype.UUID        `json:"id"`
-	SourceType      string             `json:"source_type"`
-	RunID           string             `json:"run_id"`
-	Producer        string             `json:"producer"`
-	Status          string             `json:"status"`
-	AssetsUpserted  int32              `json:"assets_upserted"`
-	EdgesUpserted   int32              `json:"edges_upserted"`
-	AssetsEnriched  int32              `json:"assets_enriched"`
-	AssetsStale     int32              `json:"assets_stale"`
-	Warnings        []byte             `json:"warnings"`
-	Summary         []byte             `json:"summary"`
-	StartedAt       pgtype.Timestamptz `json:"started_at"`
-	FinishedAt      pgtype.Timestamptz `json:"finished_at"`
-	ServiceID       pgtype.UUID        `json:"service_id"`
-	ServiceName     pgtype.Text        `json:"service_name"`
-	ServicePlatform pgtype.Text        `json:"service_platform"`
-	UploadedBy      pgtype.UUID        `json:"uploaded_by"`
-	UploadedByName  pgtype.Text        `json:"uploaded_by_name"`
-	ErrorMessage    pgtype.Text        `json:"error_message"`
-	Total           int32              `json:"total"`
+	ID                  pgtype.UUID        `json:"id"`
+	SourceType          string             `json:"source_type"`
+	RunID               string             `json:"run_id"`
+	Producer            string             `json:"producer"`
+	Status              string             `json:"status"`
+	AssetsUpserted      int32              `json:"assets_upserted"`
+	EdgesUpserted       int32              `json:"edges_upserted"`
+	AssetsEnriched      int32              `json:"assets_enriched"`
+	AssetsStale         int32              `json:"assets_stale"`
+	Warnings            []byte             `json:"warnings"`
+	Summary             []byte             `json:"summary"`
+	StartedAt           pgtype.Timestamptz `json:"started_at"`
+	FinishedAt          pgtype.Timestamptz `json:"finished_at"`
+	ServiceID           pgtype.UUID        `json:"service_id"`
+	ServiceName         pgtype.Text        `json:"service_name"`
+	ServicePlatform     pgtype.Text        `json:"service_platform"`
+	UploadedBy          pgtype.UUID        `json:"uploaded_by"`
+	UploadedByName      pgtype.Text        `json:"uploaded_by_name"`
+	ErrorMessage        pgtype.Text        `json:"error_message"`
+	ColumnEdgesUpserted int32              `json:"column_edges_upserted"`
+	Total               int32              `json:"total"`
 }
 
 func (q *Queries) ListIngestionRunsByService(ctx context.Context, arg ListIngestionRunsByServiceParams) ([]ListIngestionRunsByServiceRow, error) {
@@ -711,6 +746,7 @@ func (q *Queries) ListIngestionRunsByService(ctx context.Context, arg ListIngest
 			&i.UploadedBy,
 			&i.UploadedByName,
 			&i.ErrorMessage,
+			&i.ColumnEdgesUpserted,
 			&i.Total,
 		); err != nil {
 			return nil, err
@@ -755,7 +791,7 @@ const listServices = `-- name: ListServices :many
 SELECT s.id, s.name, s.display_name, s.platform, s.description,
        s.target_service_id, ts.name AS target_service_name,
        s.connection_config, s.is_enabled,
-       s.last_tested_at, s.last_test_status, s.last_test_message,
+       s.last_tested_at, s.last_test_status, s.last_test_message, s.last_test_result,
        s.last_run_at, s.last_run_status,
        s.created_by, s.created_at, s.updated_at,
        (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count,
@@ -790,6 +826,7 @@ type ListServicesRow struct {
 	LastTestedAt      pgtype.Timestamptz `json:"last_tested_at"`
 	LastTestStatus    pgtype.Text        `json:"last_test_status"`
 	LastTestMessage   pgtype.Text        `json:"last_test_message"`
+	LastTestResult    []byte             `json:"last_test_result"`
 	LastRunAt         pgtype.Timestamptz `json:"last_run_at"`
 	LastRunStatus     pgtype.Text        `json:"last_run_status"`
 	CreatedBy         pgtype.UUID        `json:"created_by"`
@@ -830,6 +867,7 @@ func (q *Queries) ListServices(ctx context.Context, arg ListServicesParams) ([]L
 			&i.LastTestedAt,
 			&i.LastTestStatus,
 			&i.LastTestMessage,
+			&i.LastTestResult,
 			&i.LastRunAt,
 			&i.LastRunStatus,
 			&i.CreatedBy,
@@ -948,8 +986,9 @@ SET display_name = $1,
     target_service_id = $4,
     connection_config = $5,
     is_enabled = $6,
+    secrets_enc = $7,
     updated_at = now()
-WHERE id = $7
+WHERE id = $8
 RETURNING id
 `
 
@@ -960,6 +999,7 @@ type UpdateServiceParams struct {
 	TargetServiceID  pgtype.UUID `json:"target_service_id"`
 	ConnectionConfig []byte      `json:"connection_config"`
 	IsEnabled        bool        `json:"is_enabled"`
+	SecretsEnc       []byte      `json:"secrets_enc"`
 	ID               pgtype.UUID `json:"id"`
 }
 
@@ -971,6 +1011,7 @@ func (q *Queries) UpdateService(ctx context.Context, arg UpdateServiceParams) (p
 		arg.TargetServiceID,
 		arg.ConnectionConfig,
 		arg.IsEnabled,
+		arg.SecretsEnc,
 		arg.ID,
 	)
 	var id pgtype.UUID
@@ -1025,18 +1066,25 @@ UPDATE services
 SET last_tested_at = now(),
     last_test_status = $1,
     last_test_message = $2,
+    last_test_result = $3,
     updated_at = now()
-WHERE id = $3
+WHERE id = $4
 `
 
 type UpdateServiceTestResultParams struct {
-	Status  pgtype.Text `json:"status"`
-	Message pgtype.Text `json:"message"`
-	ID      pgtype.UUID `json:"id"`
+	Status         pgtype.Text `json:"status"`
+	Message        pgtype.Text `json:"message"`
+	LastTestResult []byte      `json:"last_test_result"`
+	ID             pgtype.UUID `json:"id"`
 }
 
 func (q *Queries) UpdateServiceTestResult(ctx context.Context, arg UpdateServiceTestResultParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateServiceTestResult, arg.Status, arg.Message, arg.ID)
+	result, err := q.db.Exec(ctx, updateServiceTestResult,
+		arg.Status,
+		arg.Message,
+		arg.LastTestResult,
+		arg.ID,
+	)
 	if err != nil {
 		return 0, err
 	}
@@ -1110,24 +1158,28 @@ SET status = $1,
     assets_upserted = $2,
     assets_enriched = $3,
     assets_stale = $4,
-    warnings = $5,
-    summary = $6,
-    error_message = COALESCE($7, error_message),
-    finished_at = COALESCE($8, finished_at)
-WHERE run_id = $9
+    edges_upserted = $5,
+    column_edges_upserted = $6,
+    warnings = $7,
+    summary = $8,
+    error_message = COALESCE($9, error_message),
+    finished_at = COALESCE($10, finished_at)
+WHERE run_id = $11
 RETURNING id, status
 `
 
 type UpdateSnowflakeRunProgressParams struct {
-	Status         string             `json:"status"`
-	AssetsUpserted int32              `json:"assets_upserted"`
-	AssetsEnriched int32              `json:"assets_enriched"`
-	AssetsStale    int32              `json:"assets_stale"`
-	Warnings       []byte             `json:"warnings"`
-	Summary        []byte             `json:"summary"`
-	ErrorMessage   pgtype.Text        `json:"error_message"`
-	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
-	RunID          string             `json:"run_id"`
+	Status              string             `json:"status"`
+	AssetsUpserted      int32              `json:"assets_upserted"`
+	AssetsEnriched      int32              `json:"assets_enriched"`
+	AssetsStale         int32              `json:"assets_stale"`
+	EdgesUpserted       int32              `json:"edges_upserted"`
+	ColumnEdgesUpserted int32              `json:"column_edges_upserted"`
+	Warnings            []byte             `json:"warnings"`
+	Summary             []byte             `json:"summary"`
+	ErrorMessage        pgtype.Text        `json:"error_message"`
+	FinishedAt          pgtype.Timestamptz `json:"finished_at"`
+	RunID               string             `json:"run_id"`
 }
 
 type UpdateSnowflakeRunProgressRow struct {
@@ -1141,6 +1193,8 @@ func (q *Queries) UpdateSnowflakeRunProgress(ctx context.Context, arg UpdateSnow
 		arg.AssetsUpserted,
 		arg.AssetsEnriched,
 		arg.AssetsStale,
+		arg.EdgesUpserted,
+		arg.ColumnEdgesUpserted,
 		arg.Warnings,
 		arg.Summary,
 		arg.ErrorMessage,

@@ -898,6 +898,83 @@
           "items": {
             "type": "string"
           }
+        },
+        "edges": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "$ref": "#/$defs/snowflake_edge"
+          }
+        },
+        "column_edges": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "$ref": "#/$defs/snowflake_column_edge"
+          }
+        }
+      }
+    },
+    "snowflake_edge": {
+      "type": "object",
+      "required": [
+        "source_asset_key",
+        "target_asset_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "target_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "edge_source": {
+          "type": "string",
+          "enum": [
+            "snowflake_ddl",
+            "snowflake_dependency"
+          ]
+        }
+      }
+    },
+    "snowflake_column_edge": {
+      "type": "object",
+      "required": [
+        "source_asset_key",
+        "source_column",
+        "target_asset_key",
+        "target_column"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "source_column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "target_column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "transform": {
+          "type": "string",
+          "enum": [
+            "Direct",
+            "Derived",
+            "SQL"
+          ]
+        },
+        "edge_source": {
+          "type": "string",
+          "enum": [
+            "snowflake_ddl"
+          ]
         }
       }
     }

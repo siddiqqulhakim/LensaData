@@ -20,6 +20,7 @@ import json
 import logging
 import os
 import threading
+import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
@@ -108,19 +109,36 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(200, {"ok": True, "run_id": run_id})
 
     def _handle_test_snowflake(self, payload: dict[str, Any]) -> None:
+        from . import runlog
+
         cfg = payload.get("connection_config") or {}
         if not isinstance(cfg, dict):
             self._send(422, {"ok": False, "message": "connection_config must be an object", "capabilities": {}})
             return
-        try:
-            res = test_connection(cfg)
-        except SnowflakeConfigError as exc:
-            self._send(200, {"ok": False, "message": str(exc), "capabilities": {}})
-            return
-        except Exception as exc:  # noqa: BLE001
-            logger.error("snowflake_test_failed", extra={"error": str(exc)})
-            self._send(200, {"ok": False, "message": f"{type(exc).__name__}: {exc}", "capabilities": {}})
-            return
+        # Test connections are not persisted as ingestion runs; collect their debug
+        # log in memory for this request only and return it to the caller.
+        test_run_id = f"test-{uuid.uuid4()}"
+        with runlog.session(test_run_id):
+            runlog.record(test_run_id, "info", "snowflake_test_started", name="metadata_worker.internal", extra={
+                "account": str(cfg.get("account") or ""), "username": str(cfg.get("username") or ""),
+                "role": str(cfg.get("role") or ""), "warehouse": str(cfg.get("warehouse") or ""),
+            })
+            try:
+                res = test_connection(cfg)
+            except SnowflakeConfigError as exc:
+                runlog.record(test_run_id, "warning", "snowflake_test_failed", name="metadata_worker.internal", extra={"error": str(exc)})
+                res = {"ok": False, "message": str(exc), "capabilities": {}}
+            except Exception as exc:  # noqa: BLE001
+                logger.error("snowflake_test_failed", extra={"error": str(exc)})
+                runlog.record(test_run_id, "error", "snowflake_test_failed", name="metadata_worker.internal", extra={"error": str(exc)})
+                res = {"ok": False, "message": f"{type(exc).__name__}: {exc}", "capabilities": {}}
+            else:
+                runlog.record(
+                    test_run_id, "info", "snowflake_test_finished", name="metadata_worker.internal",
+                    extra={"ok": bool(res.get("ok")), "message": str(res.get("message") or "")[:300]},
+                )
+            res = dict(res)
+            res["logs"] = runlog.peek(test_run_id)
         self._send(200, res)
 
     def _handle_ingest_snowflake(self, payload: dict[str, Any]) -> None:
@@ -151,6 +169,8 @@ class _Handler(BaseHTTPRequestHandler):
             "ok": code == 0,
             "run_id": run_id,
             "assets": summary.get("assets", 0),
+            "edges": summary.get("edges", 0),
+            "column_edges": summary.get("column_edges", 0),
             "warnings": warnings,
         }
         if code != 0:

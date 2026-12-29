@@ -16,6 +16,7 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"lensadata/backend/internal/config"
+	"lensadata/backend/internal/secrets"
 	sqlcdb "lensadata/backend/internal/db"
 )
 
@@ -107,7 +108,8 @@ func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken, UploadsDir: cfg.UploadsDir, Logger: logger,
 	})
 	river.AddWorker(workers, &SnowflakeIngestWorker{
-		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken, Logger: logger,
+		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
+		SecretsKey: secrets.DeriveKey(cfg.SessionSecret), Logger: logger,
 	})
 
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{

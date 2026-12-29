@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -19,6 +20,24 @@ type AuditWriter struct {
 }
 
 func NewAuditWriter(pool *database.Pool) *AuditWriter { return &AuditWriter{pool: pool} }
+
+// AppendRunLog appends one entry to the run's execution log (best-effort).
+func (a *AuditWriter) AppendRunLog(ctx context.Context, runID, level, logger, message string, extra map[string]any) {
+	if runID == "" {
+		return
+	}
+	if extra == nil {
+		extra = map[string]any{}
+	}
+	extraJSON, err := json.Marshal(extra)
+	if err != nil {
+		extraJSON = []byte("{}")
+	}
+	_ = a.pool.Queries.InsertIngestionRunLog(ctx, sqlcdb.InsertIngestionRunLogParams{
+		RunID: runID, Ts: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
+		Level: level, Logger: logger, Message: message, Extra: extraJSON,
+	})
+}
 
 // InsertIngestionAudit records a plain (Fase 0) ingestion event to audit_logs.
 func (a *AuditWriter) InsertIngestionAudit(ctx context.Context, resourceID string, payload json.RawMessage) (string, error) {
@@ -64,6 +83,8 @@ func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, paylo
 			return "", 0, 0, 0, 0, err
 		}
 		assets += res.AssetsUpserted
+		edges += res.EdgesUpserted
+		colEdges += res.ColumnEdgesUpserted
 		stale += res.AssetsStale
 	}
 	if dbt != nil {

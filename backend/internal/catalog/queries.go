@@ -116,7 +116,7 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 			Columns:     cols,
 			Tags:        []string{},
 		}
-		assetID, aerr := upsertAsset(ctx, q, a, "", func(string) (pgtype.UUID, error) { return domainID, nil })
+		assetID, aerr := upsertAsset(ctx, q, a, "", func(string) (pgtype.UUID, error) { return domainID, nil }, platform)
 		if aerr != nil {
 			return IngestResult{}, fmt.Errorf("upsert query target %q: %w", targetKey, aerr)
 		}
@@ -148,6 +148,7 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 					}
 					srcID, err = q.UpsertStubAsset(ctx, sqlcdb.UpsertStubAssetParams{
 						AssetKey: skey, Platform: defaultPlatform, ServiceName: sseg[0], DatabaseName: sseg[1], SchemaName: sseg[2], Name: sseg[3], DomainID: dID,
+						SourceOrigin: []string{platform},
 					})
 					if err != nil {
 						return IngestResult{}, err
@@ -245,6 +246,17 @@ func resolveDomainID(ctx context.Context, q *sqlcdb.Queries, slug string) (pgtyp
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) && key != defaultDomain {
 			dom, err = q.GetActiveDomainBySlug(ctx, defaultDomain)
+		}
+		if err != nil && errors.Is(err, pgx.ErrNoRows) && key == defaultDomain {
+			// After a nuke the domains table may be empty; auto-create the fallback
+			// domain so ingestion still works cleanly.
+			created, cerr := q.CreateDynamicDomain(ctx, sqlcdb.CreateDynamicDomainParams{
+				Slug: defaultDomain, Name: "Default Domain", Description: "Fallback domain (auto-created)",
+			})
+			if cerr == nil {
+				return created.ID, nil
+			}
+			err = cerr
 		}
 		if err != nil {
 			return pgtype.UUID{}, fmt.Errorf("domain %q not found: %w", key, err)

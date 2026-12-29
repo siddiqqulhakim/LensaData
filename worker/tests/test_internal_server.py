@@ -31,7 +31,8 @@ class _StubAPI(BaseHTTPRequestHandler):
     def do_POST(self):  # noqa: N802
         length = int(self.headers.get("Content-Length") or 0)
         payload = json.loads(self.rfile.read(length))
-        _StubAPI.received.append(payload)
+        if not self.path.endswith("/logs"):
+            _StubAPI.received.append(payload)
         self.send_response(202)
         self.end_headers()
         self.wfile.write(b'{"accepted":true,"assets_upserted":4,"edges_upserted":4,"audit_log_id":"x"}')

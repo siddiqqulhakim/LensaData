@@ -34,6 +34,12 @@ from .dbt_parser import (
 logger = logging.getLogger("metadata_worker")
 
 
+def _json_formatter():
+    from .runlog import JsonLogFormatter
+
+    return JsonLogFormatter()
+
+
 def load_schema(path: str | None = None) -> dict:
     schema_path = Path(path or os.environ.get("INGESTION_SCHEMA_PATH", "/app/ingestion-schema.json"))
     with schema_path.open(encoding="utf-8") as fh:
@@ -62,61 +68,86 @@ def run_ingest_dbt(
     service_id: str | None = None,
 ) -> int:
     """Parse dbt artifacts and send chunked events to the API. Returns exit code."""
-    models, run_id, column_edges = parse_dbt_target(target_dir, platform=platform, service_name=service_name)
-    if run_id_override:
-        run_id = run_id_override
-    quality_assertions = extract_quality_assertions_for_target(target_dir, models)
-    event_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-    events = build_events(
-        models,
-        run_id=run_id,
-        event_time=event_time,
-        platform=platform,
-        chunk_bytes=chunk_bytes,
-        chunk_assets=chunk_assets,
-        column_edges=column_edges,
-        quality_assertions=quality_assertions,
-        service_id=service_id,
-    )
-    logger.info(
-        "dbt_ingest_prepared",
-        extra={
-            "target_dir": str(target_dir),
-            "run_id": run_id,
-            "assets": len(models),
-            "chunks": len(events),
-        },
-    )
-    if validator is not None:
-        for i, ev in enumerate(events):
-            validator.validate(ev)
-    if dry_run:
-        print(json.dumps({"run_id": run_id, "assets": len(models), "chunks": len(events)}))
-        return 0
+    from . import runlog
 
-    client = IngestionClient(api_url, token, timeout=60.0)
-    failures = 0
-    for i, ev in enumerate(events):
-        resp = client.send_raw_event(ev)
-        if resp.status_code >= 300:
-            failures += 1
-            logger.error(
-                "dbt_chunk_failed",
-                extra={"batch_index": i, "status": resp.status_code, "body": resp.text[:300]},
-            )
-            print(f"[chunk {i + 1}/{len(events)}] FAILED {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
-        else:
-            body: Any
-            try:
-                body = resp.json()
-            except ValueError:
-                body = {}
-            print(
-                f"[chunk {i + 1}/{len(events)}] accepted assets={body.get('assets_upserted', 0)} "
-                f"edges={body.get('edges_upserted', 0)} audit={body.get('audit_log_id', '')}"
-            )
-    logger.info("dbt_ingest_finished", extra={"chunks": len(events), "failures": failures})
-    return 1 if failures else 0
+    # The run id is known up front for uploads and derivable from the manifest for
+    # CLI/auto runs; open the log session before parsing so parse debug is captured.
+    session_run_id = run_id_override or "dbt-unknown"
+    if not run_id_override:
+        try:
+            with (Path(target_dir) / "manifest.json").open(encoding="utf-8") as fh:
+                invocation_id = str((json.load(fh).get("metadata") or {}).get("invocation_id") or "").strip()
+            if invocation_id:
+                session_run_id = f"dbt-{invocation_id}"
+        except Exception:  # noqa: BLE001 - parse_dbt_target raises the proper error
+            pass
+    with runlog.session(session_run_id, api_url=api_url, token=token):
+        models, run_id, column_edges = parse_dbt_target(target_dir, platform=platform, service_name=service_name)
+        if run_id_override:
+            run_id = run_id_override
+        runlog.set_run_id(run_id)
+        logger.info("dbt_run_started", extra={"run_id": run_id, "target_dir": str(target_dir)})
+        quality_assertions = extract_quality_assertions_for_target(target_dir, models)
+        event_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        events = build_events(
+            models,
+            run_id=run_id,
+            event_time=event_time,
+            platform=platform,
+            chunk_bytes=chunk_bytes,
+            chunk_assets=chunk_assets,
+            column_edges=column_edges,
+            quality_assertions=quality_assertions,
+            service_id=service_id,
+        )
+        logger.info(
+            "dbt_ingest_prepared",
+            extra={
+                "target_dir": str(target_dir),
+                "run_id": run_id,
+                "assets": len(models),
+                "chunks": len(events),
+            },
+        )
+        if validator is not None:
+            for i, ev in enumerate(events):
+                validator.validate(ev)
+        if dry_run:
+            print(json.dumps({"run_id": run_id, "assets": len(models), "chunks": len(events)}))
+            return 0
+
+        client = IngestionClient(api_url, token, timeout=60.0)
+        failures = 0
+        for i, ev in enumerate(events):
+            resp = client.send_raw_event(ev)
+            if resp.status_code >= 300:
+                failures += 1
+                logger.error(
+                    "dbt_chunk_failed",
+                    extra={"batch_index": i, "status": resp.status_code, "body": resp.text[:300]},
+                )
+                print(f"[chunk {i + 1}/{len(events)}] FAILED {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
+            else:
+                body: Any
+                try:
+                    body = resp.json()
+                except ValueError:
+                    body = {}
+                logger.debug(
+                    "dbt_chunk_accepted",
+                    extra={
+                        "batch_index": i,
+                        "assets_upserted": body.get("assets_upserted", 0),
+                        "edges_upserted": body.get("edges_upserted", 0),
+                        "column_edges_upserted": body.get("column_edges_upserted", 0),
+                    },
+                )
+                print(
+                    f"[chunk {i + 1}/{len(events)}] accepted assets={body.get('assets_upserted', 0)} "
+                    f"edges={body.get('edges_upserted', 0)} audit={body.get('audit_log_id', '')}"
+                )
+        logger.info("dbt_ingest_finished", extra={"chunks": len(events), "failures": failures})
+        return 1 if failures else 0
 
 
 def maybe_auto_ingest(validator: Draft202012Validator) -> None:
@@ -147,6 +178,9 @@ def daemon() -> int:
     token = os.environ.get("INGESTION_SERVICE_TOKEN", "")
     heartbeat = int(os.environ.get("INGESTION_HEARTBEAT_SECONDS", "30"))
     client = IngestionClient(api_url, token)
+    from . import runlog
+
+    runlog.set_current_logger_levels(os.environ.get("LOG_LEVEL", "info"))
     logger.info("worker_starting", extra={"api_url": api_url, "heartbeat_s": heartbeat})
 
     # Internal HTTP endpoint for on-demand ingestion (dbt artifact uploads).
@@ -205,10 +239,12 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    logging.basicConfig(
-        level=logging.INFO,
-        format='{"level":"%(levelname)s","logger":"%(name)s","time":"%(asctime)s","message":"%(message)s"}',
-    )
+    handler = logging.StreamHandler()
+    handler.setFormatter(_json_formatter())
+    logging.basicConfig(level=logging.INFO, handlers=[handler])
+    from . import runlog
+
+    runlog.set_current_logger_levels(os.environ.get("LOG_LEVEL", "info"))
     parser = build_parser()
     args = parser.parse_args(argv)
     if args.command == "ingest-queries":

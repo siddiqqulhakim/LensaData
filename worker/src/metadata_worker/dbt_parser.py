@@ -14,9 +14,14 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from . import runlog
 from .sql_lineage import extract_column_edges
 
 logger = logging.getLogger("metadata_worker.dbt")
+
+
+def _log_dbt(message: str, level: str = "debug", **extra) -> None:
+    runlog.log_event(message, level, name="metadata_worker.dbt", **extra)
 
 RESOURCE_TYPES = {"model", "seed", "snapshot", "source"}
 MAX_CODE_BYTES = 8192
@@ -505,6 +510,8 @@ def parse_dbt_target(
         raise FileNotFoundError(f"manifest.json not found in {target}")
     catalog = _load_json(target / "catalog.json")
     run_results = _load_json(target / "run_results.json")
+    _log_dbt("dbt_artifacts_loaded", target_dir=str(target), manifest=manifest is not None,
+             catalog=catalog is not None, run_results=run_results is not None)
     if catalog is None:
         logger.warning("catalog.json not found in %s; physical column types unavailable", target)
     if run_results is None:
@@ -654,6 +661,12 @@ def parse_dbt_target(
 
     models = topological_order(list(models_by_uid.values()))
     column_edges = _derive_column_edges(target, models, manifest_nodes, manifest_sources, resolved_platform)
+    _log_dbt(
+        "dbt_parse_done",
+        run_id=run_id, platform=resolved_platform, service=resolved_service,
+        models=len(models), column_edges=len(column_edges),
+        manifest_nodes=len(manifest_nodes), manifest_sources=len(manifest_sources),
+    )
     return models, run_id, column_edges
 
 

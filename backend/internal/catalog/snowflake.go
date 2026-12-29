@@ -18,15 +18,34 @@ import (
 // SnowflakeFacet is the structured Snowflake metadata payload carried in
 // metadata.lensadata_snowflake.
 type SnowflakeFacet struct {
-	BatchIndex int              `json:"batch_index"`
-	BatchTotal int              `json:"batch_total"`
-	IsFinal    bool             `json:"is_final"`
-	Finalize   bool             `json:"finalize"`
-	ServiceID  string           `json:"service_id"`
-	Service    string           `json:"service_name"`
-	Scope      SnowflakeScope   `json:"scope"`
-	Assets     []SnowflakeAsset `json:"assets"`
-	Warnings   []string         `json:"warnings"`
+	BatchIndex  int                   `json:"batch_index"`
+	BatchTotal  int                   `json:"batch_total"`
+	IsFinal     bool                  `json:"is_final"`
+	Finalize    bool                  `json:"finalize"`
+	ServiceID   string                `json:"service_id"`
+	Service     string                `json:"service_name"`
+	Scope       SnowflakeScope        `json:"scope"`
+	Assets      []SnowflakeAsset      `json:"assets"`
+	Edges       []SnowflakeEdge       `json:"edges"`
+	ColumnEdges []SnowflakeColumnEdge `json:"column_edges"`
+	Warnings    []string              `json:"warnings"`
+}
+
+// SnowflakeEdge is one table-level lineage edge from Snowflake DDL or OBJECT_DEPENDENCIES.
+type SnowflakeEdge struct {
+	SourceAssetKey string `json:"source_asset_key"`
+	TargetAssetKey string `json:"target_asset_key"`
+	EdgeSource     string `json:"edge_source"`
+}
+
+// SnowflakeColumnEdge is one column-level lineage edge from Snowflake DDL (sqlglot).
+type SnowflakeColumnEdge struct {
+	SourceAssetKey string `json:"source_asset_key"`
+	SourceColumn   string `json:"source_column"`
+	TargetAssetKey string `json:"target_asset_key"`
+	TargetColumn   string `json:"target_column"`
+	Transform      string `json:"transform"`
+	EdgeSource     string `json:"edge_source"`
 }
 
 // SnowflakeScope limits stale detection to the ingested databases/schemas.
@@ -89,12 +108,14 @@ type SnowflakeTagValue struct {
 
 // SnowflakeIngestResult counts what a Snowflake batch changed and reports stale marks.
 type SnowflakeIngestResult struct {
-	AssetsUpserted   int
-	AssetsEnriched   int
-	AssetsStale      int
-	ColumnsUpserted  int
-	TagsUpserted     int
-	Warnings         []string
+	AssetsUpserted      int
+	AssetsEnriched      int
+	AssetsStale         int
+	ColumnsUpserted     int
+	TagsUpserted        int
+	EdgesUpserted       int
+	ColumnEdgesUpserted int
+	Warnings            []string
 }
 
 const (
@@ -128,7 +149,7 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 	}
 
 	// --- ingestion run row (batches share one run_id; counters accumulate) ---
-	prevAssets, prevEnriched, prevStale := 0, 0, 0
+	prevAssets, prevEnriched, prevStale, prevEdges, prevColEdges := 0, 0, 0, 0, 0
 	prevWarnings := []string{}
 	run, err := q.GetIngestionRunForUpdate(ctx, runID)
 	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
@@ -149,6 +170,8 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 		prevAssets = int(run.AssetsUpserted)
 		prevEnriched = int(run.AssetsEnriched)
 		prevStale = int(run.AssetsStale)
+		prevEdges = int(run.EdgesUpserted)
+		prevColEdges = int(run.ColumnEdgesUpserted)
 		if len(run.Warnings) > 0 {
 			_ = json.Unmarshal(run.Warnings, &prevWarnings)
 		}
@@ -167,6 +190,43 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 	}
 	res.Warnings = append(res.Warnings, facet.Warnings...)
 	_ = prevWarnings
+
+	// --- lineage edges (snowflake_ddl / snowflake_dependency; never touches dbt edges) ---
+	var propagateTargets []pgtype.UUID
+	seenTarget := map[string]struct{}{}
+	addTarget := func(id pgtype.UUID) {
+		k := uuidStr(id)
+		if _, ok := seenTarget[k]; !ok {
+			seenTarget[k] = struct{}{}
+			propagateTargets = append(propagateTargets, id)
+		}
+	}
+	if len(facet.Edges) > 0 || len(facet.ColumnEdges) > 0 {
+		if e, ce, perr := processSnowflakeEdges(ctx, q, serviceID, serviceName, defaultDomainID, runID, facet, addTarget); perr != nil {
+			return SnowflakeIngestResult{}, perr
+		} else {
+			res.EdgesUpserted += e
+			res.ColumnEdgesUpserted += ce
+		}
+		// Reconcile PII/sensitivity propagation for downstream targets touched by new edges.
+		var colTargets []ColumnRef
+		for _, ce := range facet.ColumnEdges {
+			tgtKey := strings.ToLower(strings.TrimSpace(ce.TargetAssetKey))
+			tgtID, terr := q.GetCatalogAssetIDByKeyLower(ctx, tgtKey)
+			if terr != nil {
+				continue
+			}
+			colName := strings.ToLower(strings.TrimSpace(ce.TargetColumn))
+			if colName != "" {
+				colTargets = append(colTargets, ColumnRef{AssetID: tgtID, Column: colName})
+			}
+		}
+		if len(propagateTargets) > 0 || len(colTargets) > 0 {
+			if _, rerr := ReconcileForEdges(ctx, tx, propagateTargets, colTargets); rerr != nil {
+				return SnowflakeIngestResult{}, fmt.Errorf("reconcile snowflake lineage: %w", rerr)
+			}
+		}
+	}
 
 	// --- stale detection / finalize ---
 	if facet.Finalize || facet.IsFinal {
@@ -187,11 +247,13 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 	// --- run summary / status ---
 	summaryJSON, _ := json.Marshal(map[string]any{
 		"flash": map[string]any{
-			"assets_upserted": res.AssetsUpserted,
-			"assets_enriched": res.AssetsEnriched,
-			"assets_stale":    res.AssetsStale,
-			"columns":         res.ColumnsUpserted,
-			"object_tags":     res.TagsUpserted,
+			"assets_upserted":       res.AssetsUpserted,
+			"assets_enriched":       res.AssetsEnriched,
+			"assets_stale":          res.AssetsStale,
+			"columns":               res.ColumnsUpserted,
+			"object_tags":           res.TagsUpserted,
+			"edges_upserted":        res.EdgesUpserted,
+			"column_edges_upserted": res.ColumnEdgesUpserted,
 		},
 		"warnings": res.Warnings,
 	})
@@ -213,21 +275,158 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 	if res.AssetsStale > 0 {
 		totalStale = res.AssetsStale
 	}
+	totalEdges := prevEdges + res.EdgesUpserted
+	totalColEdges := prevColEdges + res.ColumnEdgesUpserted
 	if _, uerr := q.UpdateSnowflakeRunProgress(ctx, sqlcdb.UpdateSnowflakeRunProgressParams{
-		Status:         updStatus,
-		AssetsUpserted: int32(totalAssets),
-		AssetsEnriched: int32(totalEnriched),
-		AssetsStale:    int32(totalStale),
-		Warnings:       mustJSON(allWarnings),
-		Summary:        summaryJSON,
-		ErrorMessage:   errorMessage,
-		FinishedAt:     finishedAt,
-		RunID:          runID,
+		Status:              updStatus,
+		AssetsUpserted:      int32(totalAssets),
+		AssetsEnriched:      int32(totalEnriched),
+		AssetsStale:         int32(totalStale),
+		EdgesUpserted:       int32(totalEdges),
+		ColumnEdgesUpserted: int32(totalColEdges),
+		Warnings:            mustJSON(allWarnings),
+		Summary:             summaryJSON,
+		ErrorMessage:        errorMessage,
+		FinishedAt:          finishedAt,
+		RunID:               runID,
 	}); uerr != nil {
 		return SnowflakeIngestResult{}, fmt.Errorf("update ingestion run: %w", uerr)
 	}
 	_ = run
 	return res, nil
+}
+
+// ensureSnowflakeEdgeAsset resolves a 4-segment lowercase FQN to an asset id, creating a
+// stub asset when the referenced object is outside the ingested scope.
+func ensureSnowflakeEdgeAsset(ctx context.Context, q *sqlcdb.Queries, key string, serviceID pgtype.UUID, serviceName string, defaultDomainID pgtype.UUID, runID string) (pgtype.UUID, error) {
+	id, err := q.GetCatalogAssetIDByKeyLower(ctx, key)
+	if err == nil {
+		return id, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return pgtype.UUID{}, err
+	}
+	seg := splitKey(key)
+	metaJSON, _ := json.Marshal(map[string]any{"stub": true})
+	var svcID pgtype.UUID
+	if seg[0] == strings.ToLower(serviceName) {
+		svcID = serviceID
+	}
+	return q.UpsertSnowflakeStubAsset(ctx, sqlcdb.UpsertSnowflakeStubAssetParams{
+		AssetKey:     key,
+		Platform:     snowflakePlatform,
+		ServiceName:  seg[0],
+		ServiceID:    svcID,
+		DatabaseName: seg[1],
+		SchemaName:   seg[2],
+		Name:         seg[3],
+		DomainID:     defaultDomainID,
+		Meta:         metaJSON,
+		RunID:        pgtype.Text{String: runID, Valid: true},
+	})
+}
+
+// processSnowflakeEdges inserts Snowflake table and column lineage edges without
+// touching edges from other sources (dbt/query_history), and reports each downstream
+// target for PII propagation.
+func processSnowflakeEdges(
+	ctx context.Context,
+	q *sqlcdb.Queries,
+	serviceID pgtype.UUID,
+	serviceName string,
+	defaultDomainID pgtype.UUID,
+	runID string,
+	facet SnowflakeFacet,
+	addTarget func(pgtype.UUID),
+) (edgesInserted, colEdgesInserted int, err error) {
+	for _, e := range facet.Edges {
+		sourceKey := strings.ToLower(strings.TrimSpace(e.SourceAssetKey))
+		targetKey := strings.ToLower(strings.TrimSpace(e.TargetAssetKey))
+		if !assetKeyRe.MatchString(sourceKey) || !assetKeyRe.MatchString(targetKey) {
+			return 0, 0, fmt.Errorf("invalid snowflake lineage asset key: %q -> %q", sourceKey, targetKey)
+		}
+		if sourceKey == targetKey {
+			continue
+		}
+		edgeSource := strings.TrimSpace(e.EdgeSource)
+		if edgeSource != "snowflake_dependency" {
+			edgeSource = "snowflake_ddl"
+		}
+		sourceID, serr := ensureSnowflakeEdgeAsset(ctx, q, sourceKey, serviceID, serviceName, defaultDomainID, runID)
+		if serr != nil {
+			return 0, 0, fmt.Errorf("resolve lineage source %q: %w", sourceKey, serr)
+		}
+		targetID, terr := ensureSnowflakeEdgeAsset(ctx, q, targetKey, serviceID, serviceName, defaultDomainID, runID)
+		if terr != nil {
+			return 0, 0, fmt.Errorf("resolve lineage target %q: %w", targetKey, terr)
+		}
+		if _, ierr := q.InsertLineageEdge(ctx, sqlcdb.InsertLineageEdgeParams{
+			SourceAssetID: sourceID,
+			TargetAssetID: targetID,
+			EdgeSource:    edgeSource,
+		}); ierr != nil {
+			return 0, 0, fmt.Errorf("insert snowflake lineage edge: %w", ierr)
+		}
+		edgesInserted++
+		addTarget(targetID)
+	}
+
+	for _, ce := range facet.ColumnEdges {
+		sourceKey := strings.ToLower(strings.TrimSpace(ce.SourceAssetKey))
+		targetKey := strings.ToLower(strings.TrimSpace(ce.TargetAssetKey))
+		if !assetKeyRe.MatchString(sourceKey) || !assetKeyRe.MatchString(targetKey) {
+			return 0, 0, fmt.Errorf("invalid snowflake column lineage asset key: %q -> %q", sourceKey, targetKey)
+		}
+		if sourceKey == targetKey {
+			continue
+		}
+		sourceID, serr := q.GetCatalogAssetIDByKeyLower(ctx, sourceKey)
+		if serr != nil {
+			if errors.Is(serr, pgx.ErrNoRows) {
+				continue // column edges only between registered assets
+			}
+			return 0, 0, serr
+		}
+		targetID, terr := q.GetCatalogAssetIDByKeyLower(ctx, targetKey)
+		if terr != nil {
+			if errors.Is(terr, pgx.ErrNoRows) {
+				continue
+			}
+			return 0, 0, terr
+		}
+		if stub, sterr := q.IsStubAsset(ctx, sourceID); sterr == nil && stub {
+			continue
+		}
+		if stub, sterr := q.IsStubAsset(ctx, targetID); sterr == nil && stub {
+			continue
+		}
+		transform := strings.TrimSpace(ce.Transform)
+		if transform != "Direct" && transform != "Derived" && transform != "SQL" {
+			transform = "SQL"
+		}
+		sourceCol := strings.ToLower(strings.TrimSpace(ce.SourceColumn))
+		targetCol := strings.ToLower(strings.TrimSpace(ce.TargetColumn))
+		if sourceCol == "" || targetCol == "" {
+			continue
+		}
+		edgeSource := strings.TrimSpace(ce.EdgeSource)
+		if edgeSource != "snowflake_ddl" && edgeSource != "snowflake_dependency" {
+			edgeSource = "snowflake_ddl"
+		}
+		if _, ierr := q.InsertLineageColumnEdge(ctx, sqlcdb.InsertLineageColumnEdgeParams{
+			FromAssetID: sourceID,
+			FromColumn:  sourceCol,
+			ToAssetID:   targetID,
+			ToColumn:    targetCol,
+			EdgeSource:  edgeSource,
+			Transform:   transform,
+		}); ierr != nil {
+			return 0, 0, fmt.Errorf("insert snowflake column lineage edge: %w", ierr)
+		}
+		colEdgesInserted++
+		addTarget(targetID)
+	}
+	return edgesInserted, colEdgesInserted, nil
 }
 
 func resolveSnowflakeService(ctx context.Context, q *sqlcdb.Queries, serviceID, serviceName string) (pgtype.UUID, string, bool, error) {

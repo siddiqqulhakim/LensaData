@@ -22,6 +22,7 @@ var schemaFS embed.FS
 type IngestionStore interface {
 	InsertIngestionAudit(ctx context.Context, resourceID string, payload json.RawMessage) (string, error)
 	ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, runID, producer, eventType string) (auditID string, assets, edges, colEdges, stale int, err error)
+	AppendRunLog(ctx context.Context, runID, level, logger, message string, extra map[string]any)
 }
 
 // IngestionHandler validates ingestion events and records them.
@@ -36,6 +37,7 @@ type IngestionHandler struct {
 type Logger interface {
 	Error(msg string, args ...any)
 	Info(msg string, args ...any)
+	Debug(msg string, args ...any)
 }
 
 const maxIngestionBodyBytes = 1 << 20 // 1 MiB
@@ -105,9 +107,42 @@ func (h *IngestionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	auditID, assets, edges, colEdges, stale, err := h.store.ProcessEvent(r.Context(), resourceID, body, dbt, queries, snowflake, runID, producer, eventType)
 	if err != nil {
+		h.store.AppendRunLog(r.Context(), runID, "error", "api.ingestion", "api_event_failed", map[string]any{
+			"event_type": eventType, "error": err.Error(),
+		})
 		h.logger.Error("ingestion_process_failed", "request_id", RequestIDFromContext(r.Context()), "error", err)
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to record ingestion event")
 		return
+	}
+	h.logger.Debug("ingestion_event_processed",
+		"request_id", RequestIDFromContext(r.Context()),
+		"run_id", runID,
+		"event_type", eventType,
+		"assets_upserted", assets,
+		"edges_upserted", edges,
+		"column_edges_upserted", colEdges,
+		"assets_stale", stale,
+	)
+	if runID != "" {
+		extra := map[string]any{
+			"event_type": eventType, "assets_upserted": assets, "edges_upserted": edges,
+			"column_edges_upserted": colEdges, "assets_stale": stale,
+		}
+		if dbt != nil {
+			extra["facet"] = "dbt"
+			extra["batch_index"] = dbt.BatchIndex
+			extra["batch_total"] = dbt.BatchTotal
+			extra["assets"] = len(dbt.Assets)
+		} else if snowflake != nil {
+			extra["facet"] = "snowflake"
+			extra["batch_index"] = snowflake.BatchIndex
+			extra["batch_total"] = snowflake.BatchTotal
+			extra["assets"] = len(snowflake.Assets)
+		} else if queries != nil {
+			extra["facet"] = "queries"
+			extra["queries"] = len(queries.Queries)
+		}
+		h.store.AppendRunLog(r.Context(), runID, "info", "api.ingestion", "api_event_processed", extra)
 	}
 	WriteJSON(w, http.StatusAccepted, map[string]any{
 		"accepted":              true,

@@ -840,26 +840,27 @@ func (q *Queries) GetDomainBySlug(ctx context.Context, slug string) (GetDomainBy
 
 const getIngestionRunForUpdate = `-- name: GetIngestionRunForUpdate :one
 SELECT id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at,
-       service_id, assets_enriched, assets_stale, warnings, error_message
+       service_id, assets_enriched, assets_stale, warnings, error_message, column_edges_upserted
 FROM ingestion_runs WHERE run_id = $1 FOR UPDATE
 `
 
 type GetIngestionRunForUpdateRow struct {
-	ID             pgtype.UUID        `json:"id"`
-	SourceType     string             `json:"source_type"`
-	RunID          string             `json:"run_id"`
-	Producer       string             `json:"producer"`
-	Status         string             `json:"status"`
-	AssetsUpserted int32              `json:"assets_upserted"`
-	EdgesUpserted  int32              `json:"edges_upserted"`
-	Summary        []byte             `json:"summary"`
-	StartedAt      pgtype.Timestamptz `json:"started_at"`
-	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
-	ServiceID      pgtype.UUID        `json:"service_id"`
-	AssetsEnriched int32              `json:"assets_enriched"`
-	AssetsStale    int32              `json:"assets_stale"`
-	Warnings       []byte             `json:"warnings"`
-	ErrorMessage   pgtype.Text        `json:"error_message"`
+	ID                  pgtype.UUID        `json:"id"`
+	SourceType          string             `json:"source_type"`
+	RunID               string             `json:"run_id"`
+	Producer            string             `json:"producer"`
+	Status              string             `json:"status"`
+	AssetsUpserted      int32              `json:"assets_upserted"`
+	EdgesUpserted       int32              `json:"edges_upserted"`
+	Summary             []byte             `json:"summary"`
+	StartedAt           pgtype.Timestamptz `json:"started_at"`
+	FinishedAt          pgtype.Timestamptz `json:"finished_at"`
+	ServiceID           pgtype.UUID        `json:"service_id"`
+	AssetsEnriched      int32              `json:"assets_enriched"`
+	AssetsStale         int32              `json:"assets_stale"`
+	Warnings            []byte             `json:"warnings"`
+	ErrorMessage        pgtype.Text        `json:"error_message"`
+	ColumnEdgesUpserted int32              `json:"column_edges_upserted"`
 }
 
 func (q *Queries) GetIngestionRunForUpdate(ctx context.Context, runID string) (GetIngestionRunForUpdateRow, error) {
@@ -881,6 +882,7 @@ func (q *Queries) GetIngestionRunForUpdate(ctx context.Context, runID string) (G
 		&i.AssetsStale,
 		&i.Warnings,
 		&i.ErrorMessage,
+		&i.ColumnEdgesUpserted,
 	)
 	return i, err
 }
@@ -1702,7 +1704,7 @@ func (q *Queries) ListCatalogColumnsForAssets(ctx context.Context, assetIds []pg
 }
 
 const listLineageColumnEdgesInGraph = `-- name: ListLineageColumnEdgesInGraph :many
-SELECT e.from_asset_id, e.from_column, e.to_asset_id, e.to_column, e.transform
+SELECT e.from_asset_id, e.from_column, e.to_asset_id, e.to_column, e.transform, e.edge_source
 FROM lineage_column_edges e
 WHERE e.from_asset_id = ANY($1::uuid[])
   AND e.to_asset_id = ANY($1::uuid[])
@@ -1715,6 +1717,7 @@ type ListLineageColumnEdgesInGraphRow struct {
 	ToAssetID   pgtype.UUID `json:"to_asset_id"`
 	ToColumn    string      `json:"to_column"`
 	Transform   string      `json:"transform"`
+	EdgeSource  string      `json:"edge_source"`
 }
 
 // All column edges between the given asset ids (for the lineage explorer).
@@ -1733,6 +1736,7 @@ func (q *Queries) ListLineageColumnEdgesInGraph(ctx context.Context, assetIds []
 			&i.ToAssetID,
 			&i.ToColumn,
 			&i.Transform,
+			&i.EdgeSource,
 		); err != nil {
 			return nil, err
 		}
@@ -2816,7 +2820,7 @@ INSERT INTO catalog_assets (
     description, source_origin, meta
 ) VALUES (
     $1, $2, $3, $4, $5, $6, 'source', $7,
-    '', ARRAY['dbt']::text[], '{"stub": true}'::jsonb
+    '', $8::text[], '{"stub": true}'::jsonb
 )
 ON CONFLICT (asset_key) DO UPDATE SET
     source_origin = (
@@ -2836,6 +2840,7 @@ type UpsertStubAssetParams struct {
 	SchemaName   string      `json:"schema_name"`
 	Name         string      `json:"name"`
 	DomainID     pgtype.UUID `json:"domain_id"`
+	SourceOrigin []string    `json:"source_origin"`
 }
 
 // Placeholder for an upstream asset referenced by an edge before it is ingested.
@@ -2848,6 +2853,7 @@ func (q *Queries) UpsertStubAsset(ctx context.Context, arg UpsertStubAssetParams
 		arg.SchemaName,
 		arg.Name,
 		arg.DomainID,
+		arg.SourceOrigin,
 	)
 	var id pgtype.UUID
 	err := row.Scan(&id)

@@ -306,6 +306,7 @@ func (s *Server) handleIngestionRuns(w http.ResponseWriter, r *http.Request) {
 			"uploaded_by": uuidPtrFromPg(row.UploadedBy), "uploaded_by_name": nullableText(row.UploadedByName),
 			"assets_upserted": row.AssetsUpserted, "assets_enriched": row.AssetsEnriched,
 			"assets_stale": row.AssetsStale, "edges_upserted": row.EdgesUpserted,
+			"column_edges_upserted": row.ColumnEdgesUpserted,
 			"warnings": rawOrEmptyArray(row.Warnings),
 			"summary": rawOrEmptyObject(row.Summary), "started_at": row.StartedAt.Time.UTC().Format(time.RFC3339),
 			"finished_at": nullableTime(row.FinishedAt), "error_message": nullableText(row.ErrorMessage),

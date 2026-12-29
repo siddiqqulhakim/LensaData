@@ -13,7 +13,7 @@ RETURNING id, source_type, run_id, producer, status, assets_upserted, edges_upse
 
 -- name: GetIngestionRunForUpdate :one
 SELECT id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at,
-       service_id, assets_enriched, assets_stale, warnings, error_message
+       service_id, assets_enriched, assets_stale, warnings, error_message, column_edges_upserted
 FROM ingestion_runs WHERE run_id = $1 FOR UPDATE;
 
 -- name: UpdateIngestionRun :one
@@ -95,7 +95,7 @@ INSERT INTO catalog_assets (
     description, source_origin, meta
 ) VALUES (
     @asset_key, @platform, @service_name, @database_name, @schema_name, @name, 'source', @domain_id,
-    '', ARRAY['dbt']::text[], '{"stub": true}'::jsonb
+    '', @source_origin::text[], '{"stub": true}'::jsonb
 )
 ON CONFLICT (asset_key) DO UPDATE SET
     source_origin = (
@@ -385,7 +385,7 @@ ON CONFLICT (from_asset_id, from_column, to_asset_id, to_column, edge_source) DO
 
 -- name: ListLineageColumnEdgesInGraph :many
 -- All column edges between the given asset ids (for the lineage explorer).
-SELECT e.from_asset_id, e.from_column, e.to_asset_id, e.to_column, e.transform
+SELECT e.from_asset_id, e.from_column, e.to_asset_id, e.to_column, e.transform, e.edge_source
 FROM lineage_column_edges e
 WHERE e.from_asset_id = ANY(sqlc.arg(asset_ids)::uuid[])
   AND e.to_asset_id = ANY(sqlc.arg(asset_ids)::uuid[])

@@ -2,6 +2,7 @@ package config
 
 import (
 	"fmt"
+	"log/slog"
 	"os"
 	"strconv"
 	"strings"
@@ -65,6 +66,21 @@ func Load() (*Config, error) {
 	}
 
 	return cfg, nil
+}
+
+// LogLevelValue maps LOG_LEVEL (debug|info|warn|warning|error) to slog levels.
+// Unknown values fall back to info.
+func (c *Config) LogLevelValue() slog.Level {
+	switch strings.ToLower(strings.TrimSpace(c.LogLevel)) {
+	case "debug":
+		return slog.LevelDebug
+	case "warn", "warning":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 // IsDev reports whether dev-only features (dev login) are enabled.

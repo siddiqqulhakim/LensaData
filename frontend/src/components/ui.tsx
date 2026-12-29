@@ -57,7 +57,7 @@ export function CardTitle({ className, children }: { className?: string; childre
 }
 
 export function CardContent({ className, children }: { className?: string; children: ReactNode }) {
-  return <div className={cn('p-6 pt-0', className)}>{children}</div>
+  return <div className={cn('p-6 pt-6', className)}>{children}</div>
 }
 
 export function Badge({

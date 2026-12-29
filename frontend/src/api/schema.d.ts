@@ -367,6 +367,63 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/admin/nuke": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Wipe all catalog, governance, ingestion, and configuration data (admin bootstrap kept)
+         * @description Requires permission `admin:manage` and a literal `confirm: "NUKE"` body value. Deletes catalog assets/columns/lineage/quality/profiles, tags/tag groups, classifications, glossary, approvals, services, ingestion runs + logs, audit logs, river jobs, domains, and all other users/roles. Keeps only the acting admin user, the `admin` role with its permissions, and the acting admin's global admin binding so the UI stays usable. Irreversible.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        confirm: "NUKE";
+                    };
+                };
+            };
+            responses: {
+                /** @description Nuke completed */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            deleted: {
+                                [key: string]: number;
+                            };
+                            kept: {
+                                [key: string]: unknown;
+                            };
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/users": {
         parameters: {
             query?: never;
@@ -2389,6 +2446,85 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ingestion/runs/{run_id}/logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List debug log entries for an ingestion run (query trace, phases, job/API steps) */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                    after_id?: number;
+                };
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Run logs */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            run_id: string;
+                            logs: components["schemas"]["IngestionRunLog"][];
+                            total: number;
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        /** Append debug log entries for an ingestion run (service token, called by the ingestion worker) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        entries: components["schemas"]["IngestionRunLogEntry"][];
+                    };
+                };
+            };
+            responses: {
+                /** @description Accepted */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            accepted?: number;
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/services": {
         parameters: {
             query?: never;
@@ -2578,6 +2714,57 @@ export interface paths {
         };
         trace?: never;
     };
+    "/services/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Test a Snowflake connection with the submitted config without saving anything (requires ingestion:run or admin:manage)
+         * @description Runs the connection test against the posted `connection_config` only. Does not create/update a service, does not update `last_test_*`, and writes no audit log.
+         */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["ServiceTestConfigRequest"];
+                };
+            };
+            responses: {
+                /** @description Test result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            ok: boolean;
+                            message: string;
+                            capabilities: {
+                                [key: string]: unknown;
+                            };
+                            logs?: components["schemas"]["IngestionRunLogEntry"][];
+                        };
+                    };
+                };
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/services/{id}/test": {
         parameters: {
             query?: never;
@@ -2611,6 +2798,7 @@ export interface paths {
                             capabilities: {
                                 [key: string]: unknown;
                             };
+                            logs?: components["schemas"]["IngestionRunLogEntry"][];
                         };
                     };
                 };
@@ -3372,6 +3560,8 @@ export interface components {
                 from: string;
                 /** Format: uuid */
                 to: string;
+                /** @description Winning edge source after dedupe (dbt > snowflake_ddl > snowflake_dependency > query_history) */
+                edge_source?: string;
             }[];
             column_edges: {
                 /** Format: uuid */
@@ -3381,6 +3571,7 @@ export interface components {
                 to: string;
                 to_column: string;
                 transform: string;
+                edge_source?: string;
             }[];
             truncated: boolean;
         };
@@ -3917,6 +4108,27 @@ export interface components {
             job_id: number;
             status: string;
         };
+        IngestionRunLog: {
+            /** Format: int64 */
+            id: number;
+            /** Format: date-time */
+            ts: string;
+            /** @enum {string} */
+            level: "debug" | "info" | "warning" | "error";
+            logger: string;
+            message: string;
+            extra?: {
+                [key: string]: unknown;
+            };
+        };
+        IngestionRunLogEntry: {
+            level: string;
+            logger?: string;
+            message: string;
+            extra?: {
+                [key: string]: unknown;
+            };
+        };
         IngestionRun: {
             /** Format: uuid */
             id: string;
@@ -3936,6 +4148,7 @@ export interface components {
             assets_enriched?: number;
             assets_stale?: number;
             edges_upserted: number;
+            column_edges_upserted?: number;
             warnings?: string[];
             summary?: {
                 [key: string]: unknown;
@@ -3965,11 +4178,14 @@ export interface components {
             last_tested_at?: string | null;
             last_test_status?: string | null;
             last_test_message?: string | null;
+            last_test_result?: {
+                [key: string]: unknown;
+            } | null;
             /** Format: date-time */
             last_run_at?: string | null;
             last_run_status?: string | null;
             asset_count: number;
-            secret_configured?: {
+            credentials_configured?: {
                 [key: string]: boolean;
             };
             /** Format: date-time */
@@ -3988,7 +4204,29 @@ export interface components {
             connection_config?: {
                 [key: string]: unknown;
             };
+            credentials?: components["schemas"]["ServiceCredentials"];
             is_enabled?: boolean;
+        };
+        /** @description Plaintext credentials typed in the UI. Stored AES-256-GCM encrypted in services.secrets_enc and never returned. */
+        ServiceCredentials: {
+            password?: string;
+            /** @description PEM or base64-encoded PEM */
+            private_key?: string;
+            private_key_passphrase?: string;
+        };
+        ServiceTestConfigRequest: {
+            name?: string;
+            /** @enum {string} */
+            platform?: "snowflake";
+            connection_config: {
+                [key: string]: unknown;
+            };
+            credentials?: components["schemas"]["ServiceCredentials"];
+            /**
+             * Format: uuid
+             * @description Optional: use stored encrypted credentials when credentials are omitted
+             */
+            service_id?: string;
         };
         ServicePatch: {
             display_name?: string;
@@ -4000,6 +4238,7 @@ export interface components {
             connection_config?: {
                 [key: string]: unknown;
             };
+            credentials?: components["schemas"]["ServiceCredentials"];
             is_enabled?: boolean;
         };
         ServiceRunAccepted: {
