@@ -40,9 +40,6 @@ SELECT id, name, display_name, platform, description, target_service_id, connect
        last_run_status, created_by, created_at, updated_at
 FROM services WHERE name = lower(@name::text);
 
--- name: GetServiceIDByName :one
-SELECT id, name, platform, target_service_id FROM services WHERE name = lower(@name::text);
-
 -- name: GetServiceTarget :one
 SELECT s.id, s.name, s.platform, s.target_service_id, ts.name AS target_service_name, ts.platform AS target_platform
 FROM services s
@@ -82,13 +79,6 @@ SET last_tested_at = now(),
     last_test_status = @status,
     last_test_message = @message,
     last_test_result = @last_test_result,
-    updated_at = now()
-WHERE id = @id;
-
--- name: UpdateServiceLastRun :execrows
-UPDATE services
-SET last_run_at = now(),
-    last_run_status = @status,
     updated_at = now()
 WHERE id = @id;
 
@@ -240,12 +230,6 @@ WHERE service_id = @service_id::uuid
 -- Snowflake column upsert (case-insensitive name)
 -- ============================================================
 
--- name: GetCatalogColumnByLowerName :one
-SELECT id, name, description, meta, data_type, ordinal_position, tags,
-       is_nullable, default_value, is_primary_key, is_foreign_key, foreign_key_ref
-FROM catalog_columns
-WHERE asset_id = @asset_id AND lower(name) = lower(@name::text);
-
 -- name: UpdateSnowflakeColumn :one
 UPDATE catalog_columns
 SET data_type = COALESCE(NULLIF(@data_type::text, ''), data_type),
@@ -292,25 +276,6 @@ ON CONFLICT (asset_id, name) DO UPDATE SET
     updated_at = now()
 RETURNING id, name;
 
--- name: UpdateDbtColumn :one
-UPDATE catalog_columns
-SET ordinal_position = COALESCE(COALESCE(@ordinal_position::int, ordinal_position), ordinal_position),
-    data_type = COALESCE(NULLIF(@data_type, ''), data_type)
-WHERE id = @id
-RETURNING id;
-
--- name: GetCatalogColumnIDByLowerName :one
-SELECT id, name FROM catalog_columns WHERE asset_id = @asset_id AND lower(name) = lower(@name::text);
-
--- name: ClearSnowflakeColumnFlagsForAsset :execrows
--- Reset structural flags before applying a fresh Snowflake snapshot for the asset.
-UPDATE catalog_columns
-SET is_primary_key = false, is_foreign_key = false, foreign_key_ref = NULL
-WHERE asset_id = $1;
-
--- name: ListCatalogColumnNamesForAsset :many
-SELECT lower(name) AS name FROM catalog_columns WHERE asset_id = $1;
-
 -- ============================================================
 -- Snowflake object tags
 -- ============================================================
@@ -321,9 +286,6 @@ SELECT g.id, @slug, 'snowflake.' || @slug, @name, @description, 'sky', 'snowflak
 FROM tag_groups g WHERE g.slug = 'snowflake'
 ON CONFLICT (fqn) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description
 RETURNING id, group_id, slug, fqn, name, description, color_key, source;
-
--- name: GetTagByFqnAny :one
-SELECT id, fqn, name, slug FROM tags WHERE lower(fqn) = lower(@fqn::text);
 
 -- name: DeleteSnowflakeTagAssignmentsForAsset :execrows
 DELETE FROM tag_assignments ta
@@ -338,15 +300,6 @@ WHERE ta.tag_id = t.id
 -- Account / catalog asset lookups for services
 -- ============================================================
 
--- name: GetCatalogAssetServiceInfo :one
-SELECT a.id, a.asset_key, a.service_id, a.service_name, a.platform,
-       a.domain_id, a.domain_source, a.owner_user_id,
-       a.description, a.deleted_in_source_at, a.last_seen_run_id,
-       a.manual_overrides
-FROM catalog_assets a WHERE a.id = $1;
-
--- name: GetCatalogAssetIDByKeyLower :one
-SELECT id FROM catalog_assets WHERE lower(asset_key) = lower($1);
 -- name: UpdateIngestionRunServiceAndTime :execrows
 UPDATE ingestion_runs
 SET service_id = COALESCE(@service_id, service_id)
@@ -389,13 +342,6 @@ SET progress = @progress::jsonb,
     status = COALESCE(sqlc.narg(status)::text, status)
 WHERE run_id = @run_id;
 
--- name: ResetIngestionRunForResume :execrows
-UPDATE ingestion_runs
-SET status = 'running',
-    error_message = NULL,
-    finished_at = NULL
-WHERE run_id = @run_id;
-
 -- name: RequeueRunForResume :execrows
 UPDATE ingestion_runs
 SET status = 'running',
@@ -430,15 +376,6 @@ SELECT r.run_id, r.status, r.service_id,
 FROM ingestion_runs r
 JOIN services s ON s.id = r.service_id
 WHERE r.run_id = $1;
-
--- name: MarkOrphanSnowflakeRunsFailed :execrows
-UPDATE ingestion_runs
-SET status = 'failed',
-    error_message = @error_message,
-    finished_at = now()
-WHERE source_type = 'snowflake'
-  AND status = 'running'
-  AND started_at < now() - interval '6 hours';
 
 -- name: GetServiceLineageWatermarks :one
 SELECT query_history_watermark, access_history_watermark

@@ -1,8 +1,8 @@
 package httpapi
 
 import (
+	"bytes"
 	"context"
-	"crypto/subtle"
 	"embed"
 	"encoding/json"
 	"errors"
@@ -20,7 +20,6 @@ var schemaFS embed.FS
 
 // IngestionStore persists validated ingestion events.
 type IngestionStore interface {
-	InsertIngestionAudit(ctx context.Context, resourceID string, payload json.RawMessage) (string, error)
 	ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, runID, producer, eventType string) (auditID string, assets, edges, colEdges, stale int, err error)
 	AppendRunLog(ctx context.Context, runID, level, logger, message string, extra map[string]any)
 }
@@ -69,8 +68,7 @@ func (h *IngestionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "Use POST")
 		return
 	}
-	provided := bearerToken(r)
-	if provided == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(h.token)) != 1 {
+	if !verifyServiceToken(r, h.token) {
 		WriteError(w, r, http.StatusUnauthorized, "unauthorized", "Invalid service token")
 		return
 	}
@@ -85,7 +83,7 @@ func (h *IngestionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dec := json.NewDecoder(strings.NewReader(string(body)))
+	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.UseNumber()
 	var payload any
 	if err := dec.Decode(&payload); err != nil {
@@ -171,14 +169,6 @@ func extractDbtFacet(body []byte) (resourceID, runID, producer, eventType string
 		return "", "", "", "", nil, nil, nil, errors.New("invalid JSON body")
 	}
 	return ev.RunID, ev.RunID, ev.Producer, ev.EventType, ev.Metadata.LensadataDbt, ev.Metadata.LensadataQueries, ev.Metadata.LensadataSnowflake, nil
-}
-
-func bearerToken(r *http.Request) string {
-	h := r.Header.Get("Authorization")
-	if len(h) < 7 || !strings.EqualFold(h[:7], "Bearer ") {
-		return ""
-	}
-	return strings.TrimSpace(h[7:])
 }
 
 func schemaErrors(err error) []ErrorDetail {

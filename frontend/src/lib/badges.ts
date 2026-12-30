@@ -82,6 +82,7 @@ export function statusBadgeClass(status?: string | null): string {
     case 'approved':
     case 'completed':
     case 'active':
+    case 'enabled':
       return EMERALD
     case 'error':
     case 'fail':
@@ -95,22 +96,6 @@ export function statusBadgeClass(status?: string | null): string {
     case 'pending_owner':
     case 'running':
       return AMBER
-    default:
-      return GRAY
-  }
-}
-
-/** Badge class for a sensitivity score 1..4 (mata-platform palette). */
-export function sensitivityBadgeClass(score: number | string | null | undefined): string {
-  switch (Number(score)) {
-    case 1:
-      return EMERALD
-    case 2:
-      return AMBER
-    case 3:
-      return 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800'
-    case 4:
-      return ROSE
     default:
       return GRAY
   }
@@ -130,9 +115,7 @@ export function domainBadgeClass(slug?: string | null): string {
   }
 }
 
-/** Classification badge (blue) and PII / sensitive tag (red). */
-export const classificationBadgeClass =
-  'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
+/** PII / sensitive tag (red). */
 export const piiBadgeClass = ROSE
 
 /** Key / glossary-term chips use the lime accent from mata-platform. */
@@ -167,24 +150,6 @@ export function tierBadgeClass(tier?: string | null): string {
       return 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800'
     case 'tier_3':
       return 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
-    default:
-      return GRAY
-  }
-}
-
-/** Classification code → colour (severity order: public..pii). */
-export function classificationBadgeClassByCode(code?: string | null): string {
-  switch ((code ?? '').toLowerCase()) {
-    case 'public':
-      return EMERALD
-    case 'internal':
-      return 'bg-blue-50 text-blue-700 border-blue-200 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
-    case 'confidential':
-      return AMBER
-    case 'restricted':
-      return 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800'
-    case 'pii':
-      return ROSE
     default:
       return GRAY
   }

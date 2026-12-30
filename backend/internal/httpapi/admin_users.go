@@ -136,9 +136,15 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to list users")
 		return
 	}
-	total, _ := s.pool.Queries.CountUsersAdmin(ctx, sqlcdb.CountUsersAdminParams{
-		Q: params.Q, RoleName: params.RoleName, Status: params.Status,
-	})
+	var totalOut int
+	if len(rows) > 0 {
+		totalOut = int(rows[0].Total)
+	} else {
+		total, _ := s.pool.Queries.CountUsersAdmin(ctx, sqlcdb.CountUsersAdminParams{
+			Q: params.Q, RoleName: params.RoleName, Status: params.Status,
+		})
+		totalOut = int(total)
+	}
 	allBindings, err := s.pool.Queries.ListAllRoleBindings(ctx)
 	if err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to list bindings")
@@ -164,14 +170,12 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 		byUser[uid] = append(byUser[uid], dto)
 	}
 	out := make([]adminUserDTO, 0, len(rows))
-	var totalOut int
 	for _, u := range rows {
 		uid := uuid.UUID(u.ID.Bytes)
 		b := byUser[uid]
 		if b == nil {
 			b = []roleBindingDTO{}
 		}
-		totalOut = int(u.Total)
 		out = append(out, adminUserDTO{
 			ID:          uid.String(),
 			Email:       u.Email,
@@ -179,9 +183,6 @@ func (s *Server) handleAdminUsers(w http.ResponseWriter, r *http.Request) {
 			IsActive:    u.IsActive,
 			Bindings:    b,
 		})
-	}
-	if len(rows) == 0 {
-		totalOut = int(total)
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"users": out, "total": totalOut, "limit": lim, "offset": off})
 }
@@ -342,7 +343,6 @@ func (s *Server) handleAdminUserPatch(w http.ResponseWriter, r *http.Request) {
 
 	var newBindings []resolvedBinding
 	bindingsProvided := req.Bindings != nil
-	var hadGlobalAdmin bool
 	if bindingsProvided {
 		var verr error
 		newBindings, verr = validateBindings(ctx, q, *req.Bindings)
@@ -350,32 +350,29 @@ func (s *Server) handleAdminUserPatch(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", verr.Error())
 			return
 		}
-	} else {
-		// preserve existing bindings for the admin-lockout check
-		rows, lerr := q.ListRoleBindingsForUser(ctx, pgUUID(userID))
-		if lerr != nil {
-			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load bindings")
-			return
-		}
-		for _, b := range rows {
-			if b.RoleName == "admin" && !b.DomainID.Valid {
-				hadGlobalAdmin = true
-			}
-		}
 	}
 
 	// Anti-lockout: if the user currently is an active global admin, ensure at
 	// least one other active global admin remains after the update.
-	if cur.IsActive && hadOrHasAdmin(ctx, q, userID, req.Bindings, cur.IsActive) {
-		others, oerr := q.CountActiveGlobalAdminsExcluding(ctx, pgUUID(userID))
-		if oerr != nil {
-			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to check admin lockout guard")
+	if cur.IsActive {
+		currentlyGlobalAdmin, lerr := userHasGlobalAdmin(ctx, q, userID)
+		if lerr != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load bindings")
 			return
 		}
-		stillAdmin := active && (bindingsProvided && hasGlobalAdminBinding(newBindings) || !bindingsProvided && hadGlobalAdmin)
-		if !stillAdmin && others == 0 {
-			WriteError(w, r, http.StatusConflict, "conflict", "Cannot deactivate or remove admin role from the last global admin (anti-lockout guard)")
-			return
+		if currentlyGlobalAdmin {
+			stillAdmin := active && (!bindingsProvided || hasGlobalAdminBinding(newBindings))
+			if !stillAdmin {
+				others, oerr := q.CountActiveGlobalAdminsExcluding(ctx, pgUUID(userID))
+				if oerr != nil {
+					WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to check admin lockout guard")
+					return
+				}
+				if others == 0 {
+					WriteError(w, r, http.StatusConflict, "conflict", "Cannot deactivate or remove admin role from the last global admin (anti-lockout guard)")
+					return
+				}
+			}
 		}
 	}
 
@@ -399,18 +396,18 @@ func (s *Server) handleAdminUserPatch(w http.ResponseWriter, r *http.Request) {
 	s.writeUserAdminResponse(w, r, userID, http.StatusOK)
 }
 
-// hadOrHasAdmin reports whether user currently holds a global admin binding.
-func hadOrHasAdmin(ctx context.Context, q *sqlcdb.Queries, userID uuid.UUID, _ *[]userBindingInput, _ bool) bool {
+// userHasGlobalAdmin reports whether user currently holds a global admin binding.
+func userHasGlobalAdmin(ctx context.Context, q *sqlcdb.Queries, userID uuid.UUID) (bool, error) {
 	rows, err := q.ListRoleBindingsForUser(ctx, pgUUID(userID))
 	if err != nil {
-		return false
+		return false, err
 	}
 	for _, b := range rows {
 		if b.RoleName == "admin" && !b.DomainID.Valid {
-			return true
+			return true, nil
 		}
 	}
-	return false
+	return false, nil
 }
 
 func (s *Server) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
@@ -442,15 +439,17 @@ func (s *Server) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Anti-lockout: block deleting the last active global admin.
-	if cur.IsActive && hadOrHasAdmin(ctx, q, userID, nil, true) {
-		others, oerr := q.CountActiveGlobalAdminsExcluding(ctx, pgUUID(userID))
-		if oerr != nil {
-			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to check admin lockout guard")
-			return
-		}
-		if others == 0 {
-			WriteError(w, r, http.StatusConflict, "conflict", "Cannot delete the last global admin (anti-lockout guard)")
-			return
+	if cur.IsActive {
+		if isAdmin, lerr := userHasGlobalAdmin(ctx, q, userID); lerr == nil && isAdmin {
+			others, oerr := q.CountActiveGlobalAdminsExcluding(ctx, pgUUID(userID))
+			if oerr != nil {
+				WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to check admin lockout guard")
+				return
+			}
+			if others == 0 {
+				WriteError(w, r, http.StatusConflict, "conflict", "Cannot delete the last global admin (anti-lockout guard)")
+				return
+			}
 		}
 	}
 	if _, err := q.SoftDeleteUser(ctx, pgUUID(userID)); err != nil {

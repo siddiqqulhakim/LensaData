@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -16,8 +15,6 @@ import (
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"lensadata/backend/internal/auth"
-	"lensadata/backend/internal/authz"
 	sqlcdb "lensadata/backend/internal/db"
 	"lensadata/backend/internal/jobs"
 )
@@ -26,8 +23,6 @@ const (
 	maxUploadTotalBytes = 100 << 20 // 100 MiB
 	maxUploadFileBytes  = 64 << 20  // per-file cap
 )
-
-var serviceNameRe = regexp.MustCompile(`^[a-z0-9_$-]+$`)
 
 var allowedPlatforms = map[string]bool{
 	"": true, "snowflake": true, "postgres": true, "bigquery": true, "duckdb": true, "spark": true,
@@ -40,7 +35,7 @@ type dbtUploadResponse struct {
 }
 
 func validateJSONObject(name string, data []byte, requireNodes bool) error {
-	var doc map[string]any
+	var doc map[string]json.RawMessage
 	if err := json.Unmarshal(data, &doc); err != nil {
 		return fmt.Errorf("%s is not a valid JSON object", name)
 	}
@@ -60,13 +55,8 @@ func validateJSONObject(name string, data []byte, requireNodes bool) error {
 // handleDbtUpload accepts multipart dbt artifacts, stores them under
 // /data/uploads/<run_id>/ and enqueues a dbt_upload_ingest River job.
 func (s *Server) handleDbtUpload(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
+	user, ok := s.requireIngestionRun(w, r)
 	if !ok {
-		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
-		return
-	}
-	if !authz.Can(user.Subject, "ingestion:run", nil) && !authz.Can(user.Subject, "admin:manage", nil) {
-		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: ingestion:run")
 		return
 	}
 	if s.cfg.UploadsDir == "" {
@@ -253,13 +243,7 @@ func (s *Server) handleDbtUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIngestionRuns(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
-	if !ok {
-		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
-		return
-	}
-	if !authz.Can(user.Subject, "ingestion:run", nil) && !authz.Can(user.Subject, "admin:manage", nil) {
-		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: ingestion:run")
+	if _, ok := s.requireIngestionRun(w, r); !ok {
 		return
 	}
 	q := r.URL.Query()
@@ -314,11 +298,4 @@ func (s *Server) handleIngestionRuns(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{"runs": out, "total": total, "limit": lim, "offset": off})
-}
-
-func rawOrEmptyArray(b []byte) json.RawMessage {
-	if len(b) == 0 {
-		return json.RawMessage("[]")
-	}
-	return json.RawMessage(b)
 }

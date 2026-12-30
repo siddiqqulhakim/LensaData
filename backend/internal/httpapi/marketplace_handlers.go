@@ -1,12 +1,11 @@
 package httpapi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"math"
 	"net/http"
-	"sort"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -19,229 +18,6 @@ import (
 	"lensadata/backend/internal/auth"
 	sqlcdb "lensadata/backend/internal/db"
 )
-
-// MarketplaceProductCard is the safe storefront summary card DTO.
-type MarketplaceProductCard struct {
-	ID                string   `json:"id"`
-	Slug              string   `json:"slug"`
-	GlobalName        string   `json:"global_name"`
-	ListingName       string   `json:"listing_name"`
-	Title             string   `json:"title"`
-	Subtitle          string   `json:"subtitle"`
-	State             string   `json:"state"`
-	Distribution      string   `json:"distribution"`
-	Visibility        string   `json:"visibility"`
-	SourceSystem      string   `json:"source_system"`
-	DomainSlug        *string  `json:"domain_slug"`
-	DomainName        *string  `json:"domain_name"`
-	OwnerName         *string  `json:"owner_name"`
-	Categories        []string `json:"categories"`
-	AssetCount        int      `json:"asset_count"`
-	DqOverallScorePct *float64 `json:"dq_overall_score_pct"`
-	DqStatus          string   `json:"dq_status"`
-	PublishedOn       *string  `json:"published_on"`
-	UpdatedAt         string   `json:"updated_at"`
-	IsStale           bool     `json:"is_stale"`
-}
-
-// MarketplaceProductDefinition is component #4 of MarketplaceProductDetail.
-type MarketplaceProductDefinition struct {
-	Title           string          `json:"title"`
-	Subtitle        string          `json:"subtitle"`
-	Description     string          `json:"description"`
-	OwnerName       *string         `json:"owner_name"`
-	ApproverContact *string         `json:"approver_contact"`
-	SupportContact  *string         `json:"support_contact"`
-	Categories      []string        `json:"categories"`
-	BusinessNeeds   []string        `json:"business_needs"`
-	DataAttributes  json.RawMessage `json:"data_attributes"`
-	PublishedOn     *string         `json:"published_on"`
-}
-
-// MarketplaceProductAsset is a safe member asset summary (never exposes ddl/code/grants).
-type MarketplaceProductAsset struct {
-	ID          string   `json:"id"`
-	FQN         string   `json:"fqn"`
-	Name        string   `json:"name"`
-	AssetType   string   `json:"asset_type"`
-	Platform    string   `json:"platform"`
-	DomainSlug  *string  `json:"domain_slug"`
-	DomainName  *string  `json:"domain_name"`
-	Role        string   `json:"role"`
-	RowCount    *int64   `json:"row_count"`
-	Description string   `json:"description"`
-	DqScorePct  *float64 `json:"dq_score_pct"`
-	DqStatus    string   `json:"dq_status"`
-}
-
-type marketplaceGlossaryTermRef struct {
-	ID   string `json:"id"`
-	Slug string `json:"slug"`
-	Name string `json:"name"`
-}
-
-type marketplaceDictionaryColumn struct {
-	Name          string                       `json:"name"`
-	DataType      *string                      `json:"data_type"`
-	Description   string                       `json:"description"`
-	IsPrimaryKey  bool                         `json:"is_primary_key"`
-	IsMasked      bool                         `json:"is_masked"`
-	GlossaryTerms []marketplaceGlossaryTermRef `json:"glossary_terms"`
-}
-
-// MarketplaceDictionaryAsset is component #5 (Data Dictionary grouped by member asset).
-type MarketplaceDictionaryAsset struct {
-	AssetID   string                        `json:"asset_id"`
-	AssetFQN  string                        `json:"asset_fqn"`
-	AssetName string                        `json:"asset_name"`
-	Columns   []marketplaceDictionaryColumn `json:"columns"`
-}
-
-// MarketplaceSampleQuery is component #3 (Snowflake listing usage_examples + public sample queries).
-type MarketplaceSampleQuery struct {
-	ID             string  `json:"id"`
-	AssetID        *string `json:"asset_id"`
-	AssetFQN       string  `json:"asset_fqn"`
-	Title          string  `json:"title"`
-	Description    string  `json:"description"`
-	SQLText        string  `json:"sql_text"`
-	Source         string  `json:"source"`
-	ExecutionCount int     `json:"execution_count"`
-}
-
-type marketplaceDqDimension struct {
-	Dimension   string   `json:"dimension"`
-	ScorePct    *float64 `json:"score_pct"`
-	Status      string   `json:"status"`
-	TestsTotal  int      `json:"tests_total"`
-	TestsPassed int      `json:"tests_passed"`
-	TestsFailed int      `json:"tests_failed"`
-	TestsWarned int      `json:"tests_warned"`
-	TestsError  int      `json:"tests_error"`
-}
-
-type marketplaceDqAssetScore struct {
-	AssetID      string   `json:"asset_id"`
-	AssetFQN     string   `json:"asset_fqn"`
-	AssetName    string   `json:"asset_name"`
-	ScorePct     *float64 `json:"score_pct"`
-	Status       string   `json:"status"`
-	TestsTotal   int      `json:"tests_total"`
-	TestsPassed  int      `json:"tests_passed"`
-	TestsFailed  int      `json:"tests_failed"`
-	SourceSystem string   `json:"source_system"`
-	ComputedAt   string   `json:"computed_at"`
-}
-
-// MarketplaceDqMetrics is component #1 (aggregated from dq_current_score).
-type MarketplaceDqMetrics struct {
-	OverallScorePct *float64                  `json:"overall_score_pct"`
-	Status          string                    `json:"status"`
-	ByDimension     []marketplaceDqDimension  `json:"by_dimension"`
-	ByAsset         []marketplaceDqAssetScore `json:"by_asset"`
-	ComputedAt      *string                   `json:"computed_at"`
-}
-
-type marketplaceLineageRelation struct {
-	FromAssetID string   `json:"from_asset_id"`
-	FromName    string   `json:"from_name"`
-	ToAssetID   string   `json:"to_asset_id"`
-	ToName      string   `json:"to_name"`
-	EdgeSource  string   `json:"edge_source,omitempty"`
-	EdgeSources []string `json:"edge_sources,omitempty"`
-}
-
-// MarketplaceLineageSummary is component #2.
-type MarketplaceLineageSummary struct {
-	NodeCount int                          `json:"node_count"`
-	EdgeCount int                          `json:"edge_count"`
-	Relations []marketplaceLineageRelation `json:"relations"`
-}
-
-// MarketplaceProductDetail is a strict consumer-safe DTO containing all 6 components.
-// It NEVER includes ddl, raw_code, compiled_code, grants, or internal ingestion warnings.
-type MarketplaceProductDetail struct {
-	ID              string                       `json:"id"`
-	Slug            string                       `json:"slug"`
-	GlobalName      string                       `json:"global_name"`
-	ListingName     string                       `json:"listing_name"`
-	SourceSystem    string                       `json:"source_system"`
-	State           string                       `json:"state"`
-	Distribution    string                       `json:"distribution"`
-	Visibility      string                       `json:"visibility"`
-	DomainSlug      *string                      `json:"domain_slug"`
-	DomainName      *string                      `json:"domain_name"`
-	PublishedOn     *string                      `json:"published_on"`
-	SourceUpdatedAt *string                      `json:"source_updated_at"`
-	UpdatedAt       string                       `json:"updated_at"`
-	IsStale         bool                         `json:"is_stale"`
-	Definition      MarketplaceProductDefinition `json:"definition"`
-	DqMetrics       MarketplaceDqMetrics         `json:"dq_metrics"`
-	LineageSummary  MarketplaceLineageSummary    `json:"lineage_summary"`
-	SampleQueries   []MarketplaceSampleQuery     `json:"sample_queries"`
-	Dictionary      []MarketplaceDictionaryAsset `json:"dictionary"`
-	Assets          []MarketplaceProductAsset    `json:"assets"`
-}
-
-type marketplaceScope struct {
-	hasCatalogRead bool
-	allowAll       bool
-	domainIDs      []pgtype.UUID
-}
-
-func (s *Server) marketplaceScopeFor(user *auth.DBUser) marketplaceScope {
-	scope, allowed := s.catalogScopeFor(user)
-	if !allowed {
-		return marketplaceScope{hasCatalogRead: false, allowAll: false, domainIDs: []pgtype.UUID{}}
-	}
-	ids := scope.domainIDs
-	if ids == nil {
-		ids = []pgtype.UUID{}
-	}
-	return marketplaceScope{
-		hasCatalogRead: true,
-		allowAll:       scope.includeAll,
-		domainIDs:      ids,
-	}
-}
-
-func (ms marketplaceScope) canAccessProduct(p sqlcdb.GetMarketplaceProductBySlugRow) bool {
-	isPublished := strings.EqualFold(p.State, "PUBLISHED")
-	isStale := p.DeletedInSourceAt.Valid
-	if isStale || !isPublished {
-		if !ms.hasCatalogRead {
-			return false
-		}
-		if ms.allowAll {
-			return true
-		}
-		if !p.DomainID.Valid {
-			return false
-		}
-		for _, id := range ms.domainIDs {
-			if id.Bytes == p.DomainID.Bytes {
-				return true
-			}
-		}
-		return false
-	}
-	if p.Visibility == "public" || p.Visibility == "internal" {
-		return true
-	}
-	// visibility == "restricted"
-	if ms.allowAll {
-		return true
-	}
-	if !p.DomainID.Valid {
-		return false
-	}
-	for _, id := range ms.domainIDs {
-		if id.Bytes == p.DomainID.Bytes {
-			return true
-		}
-	}
-	return false
-}
 
 func (s *Server) handleListMarketplaceProducts(w http.ResponseWriter, r *http.Request) {
 	user, ok := auth.UserFromContext(r.Context())
@@ -448,11 +224,9 @@ func (s *Server) handleGetMarketplaceProduct(w http.ResponseWriter, r *http.Requ
 	}
 	assets := make([]MarketplaceProductAsset, 0, len(assetRows))
 	memberIDs := make([]pgtype.UUID, 0, len(assetRows))
-	nameByID := make(map[string]string, len(assetRows))
 	for _, a := range assetRows {
 		idStr := uuid.UUID(a.AssetID.Bytes).String()
 		memberIDs = append(memberIDs, a.AssetID)
-		nameByID[idStr] = a.Name
 		var rc *int64
 		if a.RowCount.Valid {
 			v := a.RowCount.Int64
@@ -599,7 +373,7 @@ func (s *Server) handleGetMarketplaceProduct(w http.ResponseWriter, r *http.Requ
 	for k := range dimMap {
 		dimNames = append(dimNames, k)
 	}
-	sort.Strings(dimNames)
+	slices.Sort(dimNames)
 	byDim := make([]marketplaceDqDimension, 0, len(dimNames))
 	for _, k := range dimNames {
 		a := dimMap[k]
@@ -643,14 +417,9 @@ func (s *Server) handleGetMarketplaceProduct(w http.ResponseWriter, r *http.Requ
 	queryRows, _ := s.pool.Queries.ListMarketplaceProductQueries(ctx, prod.ID)
 	sampleQueries := make([]MarketplaceSampleQuery, 0, len(queryRows))
 	for _, qr := range queryRows {
-		var aid *string
-		if qr.AssetID.Valid {
-			s := uuid.UUID(qr.AssetID.Bytes).String()
-			aid = &s
-		}
 		sampleQueries = append(sampleQueries, MarketplaceSampleQuery{
 			ID:             uuid.UUID(qr.ID.Bytes).String(),
-			AssetID:        aid,
+			AssetID:        uuidPtrFromPg(qr.AssetID),
 			AssetFQN:       qr.AssetFqn,
 			Title:          qr.Title,
 			Description:    qr.Description,
@@ -721,252 +490,6 @@ func (s *Server) handleGetMarketplaceProduct(w http.ResponseWriter, r *http.Requ
 	}
 
 	WriteJSON(w, http.StatusOK, detail)
-}
-
-func (s *Server) buildMarketplaceLineageGraph(ctx context.Context, memberIDs []pgtype.UUID) lineageGraphDTO {
-	if len(memberIDs) == 0 {
-		return lineageGraphDTO{Nodes: []graphNodeDTO{}, Edges: []graphEdgeDTO{}, ColumnEdges: []graphColumnEdgeDTO{}, Truncated: false}
-	}
-	// Collect member assets + 1-hop upstream/downstream neighbor IDs safely.
-	idSet := map[string]pgtype.UUID{}
-	for _, id := range memberIDs {
-		idSet[uuid.UUID(id.Bytes).String()] = id
-	}
-
-	// Fetch 1-hop upstream/downstream edges touching any member asset.
-	rows, err := s.pool.Query(ctx, `
-		SELECT source_asset_id, target_asset_id, edge_source
-		FROM lineage_edges
-		WHERE source_asset_id = ANY($1::uuid[]) OR target_asset_id = ANY($1::uuid[])
-		LIMIT 1000`, memberIDs)
-	type rawEdge struct {
-		src, tgt pgtype.UUID
-		source   string
-	}
-	rawEdges := make([]rawEdge, 0)
-	if err == nil {
-		defer rows.Close()
-		for rows.Next() {
-			var re rawEdge
-			if serr := rows.Scan(&re.src, &re.tgt, &re.source); serr == nil {
-				rawEdges = append(rawEdges, re)
-				if len(idSet) < maxGraphNodes {
-					idSet[uuid.UUID(re.src.Bytes).String()] = re.src
-				}
-				if len(idSet) < maxGraphNodes {
-					idSet[uuid.UUID(re.tgt.Bytes).String()] = re.tgt
-				}
-			}
-		}
-	}
-
-	allIDs := make([]pgtype.UUID, 0, len(idSet))
-	for _, id := range idSet {
-		allIDs = append(allIDs, id)
-	}
-	memberLookup := map[string]bool{}
-	for _, id := range memberIDs {
-		memberLookup[uuid.UUID(id.Bytes).String()] = true
-	}
-
-	// Load safe node metadata (NEVER ddl/code/grants).
-	nodeRows, err := s.pool.Query(ctx, `
-		SELECT ca.id, ca.asset_key, ca.name, ca.asset_type, ca.platform,
-		       ca.service_name, ca.database_name, ca.schema_name,
-		       ca.domain_id, d.slug, d.name, ca.certification_status, ca.tier, ca.source_origin
-		FROM catalog_assets ca
-		LEFT JOIN domains d ON d.id = ca.domain_id
-		WHERE ca.id = ANY($1::uuid[])
-		ORDER BY ca.name ASC`, allIDs)
-	nodes := make([]graphNodeDTO, 0, len(allIDs))
-	nodeIdx := map[string]int{}
-	if err == nil {
-		defer nodeRows.Close()
-		for nodeRows.Next() {
-			var (
-				id                                                                     pgtype.UUID
-				assetKey, name, assetType, platform, svcName, dbName, schName, cert    string
-				domainID                                                               pgtype.UUID
-				domainSlug, domainName, tier                                           pgtype.Text
-				srcOrigin                                                              []string
-			)
-			if serr := nodeRows.Scan(&id, &assetKey, &name, &assetType, &platform, &svcName, &dbName, &schName, &domainID, &domainSlug, &domainName, &cert, &tier, &srcOrigin); serr != nil {
-				continue
-			}
-			idStr := uuid.UUID(id.Bytes).String()
-			lvl := 1
-			if memberLookup[idStr] {
-				lvl = 0
-			}
-			dto := graphNodeDTO{
-				ID:                  idStr,
-				AssetKey:            assetKey,
-				Name:                name,
-				AssetType:           assetType,
-				Platform:            platform,
-				SourceOrigin:        nonNilStrings(srcOrigin),
-				ServiceName:         svcName,
-				DatabaseName:        dbName,
-				SchemaName:          schName,
-				Level:               lvl,
-				Columns:             []graphColumnDTO{},
-				CertificationStatus: cert,
-				Tier:                nullableText(tier),
-			}
-			if domainID.Valid {
-				s := uuid.UUID(domainID.Bytes).String()
-				dto.DomainID = &s
-			}
-			dto.DomainSlug = nullableText(domainSlug)
-			dto.DomainName = nullableText(domainName)
-			nodeIdx[idStr] = len(nodes)
-			nodes = append(nodes, dto)
-		}
-	}
-
-	// Attach columns (names + data types only).
-	colRows, err := s.pool.Queries.ListCatalogColumnsForAssets(ctx, allIDs)
-	if err == nil {
-		for _, c := range colRows {
-			idStr := uuid.UUID(c.AssetID.Bytes).String()
-			if idx, ok := nodeIdx[idStr]; ok {
-				nodes[idx].Columns = append(nodes[idx].Columns, graphColumnDTO{
-					Name:     c.Name,
-					DataType: nullableText(c.DataType),
-				})
-			}
-		}
-	}
-
-	// Deduplicate edges with priority-ordered edge_sources[].
-	priority := map[string]int{
-		"dbt":                      5,
-		"snowflake_ddl":            4,
-		"snowflake_semantic_view":  4,
-		"snowflake_dependency":     3,
-		"query_history":            2,
-		"snowflake_access_history": 2,
-		"snowflake_get_lineage":    1,
-	}
-	sortSources := func(set map[string]struct{}) []string {
-		out := make([]string, 0, len(set))
-		for src := range set {
-			if src != "" {
-				out = append(out, src)
-			}
-		}
-		sort.Slice(out, func(i, j int) bool {
-			pi, pj := priority[out[i]], priority[out[j]]
-			if pi != pj {
-				return pi > pj
-			}
-			return out[i] < out[j]
-		})
-		return out
-	}
-
-	type edgeAcc struct {
-		from, to string
-		winner   string
-		sources  map[string]struct{}
-	}
-	edgeMap := map[string]*edgeAcc{}
-	edgeOrder := make([]string, 0)
-	allSourcesSet := map[string]struct{}{}
-	for _, re := range rawEdges {
-		f := uuid.UUID(re.src.Bytes).String()
-		t := uuid.UUID(re.tgt.Bytes).String()
-		if _, ok := nodeIdx[f]; !ok {
-			continue
-		}
-		if _, ok := nodeIdx[t]; !ok {
-			continue
-		}
-		if re.source != "" {
-			allSourcesSet[re.source] = struct{}{}
-		}
-		k := f + "->" + t
-		acc, exists := edgeMap[k]
-		if !exists {
-			acc = &edgeAcc{from: f, to: t, winner: re.source, sources: map[string]struct{}{}}
-			edgeMap[k] = acc
-			edgeOrder = append(edgeOrder, k)
-		}
-		if re.source != "" {
-			acc.sources[re.source] = struct{}{}
-		}
-		if priority[re.source] > priority[acc.winner] {
-			acc.winner = re.source
-		}
-	}
-	edges := make([]graphEdgeDTO, 0, len(edgeOrder))
-	for _, k := range edgeOrder {
-		acc := edgeMap[k]
-		edges = append(edges, graphEdgeDTO{
-			From:        acc.from,
-			To:          acc.to,
-			EdgeSource:  acc.winner,
-			EdgeSources: sortSources(acc.sources),
-		})
-	}
-
-	// Column edges among visible nodes.
-	colEdges := make([]graphColumnEdgeDTO, 0)
-	if ceRows, cerr := s.pool.Queries.ListLineageColumnEdgesInGraph(ctx, allIDs); cerr == nil {
-		type ceAcc struct {
-			from, fromCol, to, toCol, transform, winner string
-			sources                                     map[string]struct{}
-		}
-		ceMap := map[string]*ceAcc{}
-		ceOrder := make([]string, 0)
-		for _, ce := range ceRows {
-			f := uuid.UUID(ce.FromAssetID.Bytes).String()
-			t := uuid.UUID(ce.ToAssetID.Bytes).String()
-			if ce.EdgeSource != "" {
-				allSourcesSet[ce.EdgeSource] = struct{}{}
-			}
-			k := f + "::" + strings.ToLower(ce.FromColumn) + "->" + t + "::" + strings.ToLower(ce.ToColumn)
-			acc, exists := ceMap[k]
-			if !exists {
-				acc = &ceAcc{
-					from: f, fromCol: ce.FromColumn, to: t, toCol: ce.ToColumn,
-					transform: ce.Transform, winner: ce.EdgeSource, sources: map[string]struct{}{},
-				}
-				ceMap[k] = acc
-				ceOrder = append(ceOrder, k)
-			}
-			if ce.EdgeSource != "" {
-				acc.sources[ce.EdgeSource] = struct{}{}
-			}
-			if priority[ce.EdgeSource] > priority[acc.winner] {
-				acc.winner = ce.EdgeSource
-				acc.transform = ce.Transform
-			}
-		}
-		for _, k := range ceOrder {
-			acc := ceMap[k]
-			colEdges = append(colEdges, graphColumnEdgeDTO{
-				From:        acc.from,
-				FromCol:     acc.fromCol,
-				To:          acc.to,
-				ToCol:       acc.toCol,
-				Transform:   acc.transform,
-				EdgeSource:  acc.winner,
-				EdgeSources: sortSources(acc.sources),
-			})
-		}
-	}
-
-	return lineageGraphDTO{
-		Nodes:       nodes,
-		Edges:       edges,
-		ColumnEdges: colEdges,
-		Truncated:   len(idSet) >= maxGraphNodes,
-		LineageMeta: &lineageMetaDTO{
-			SourcesAvailable:        sortSources(allSourcesSet),
-			AccountUsageLatencyNote: "Snowflake ACCOUNT_USAGE lineage sources (OBJECT_DEPENDENCIES, QUERY_HISTORY, ACCESS_HISTORY) typically have 45 minutes to 3 hours of metadata latency.",
-		},
-	}
 }
 
 func (s *Server) handleGetMarketplaceProductLineage(w http.ResponseWriter, r *http.Request) {

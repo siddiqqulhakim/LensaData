@@ -4,9 +4,9 @@ Uses ``sqlglot.lineage`` / ``sqlglot.parse_one`` with a dialect derived from
 the platform (snowflake / postgres / bigquery / duckdb; None = generic).
 
 Public API:
-  - ``extract_column_edges(sql, self_asset, resolve_base, dialect=None, schema=None)``
-  - ``extract_table_edges(sql, self_asset, resolve_base, dialect=None)``
-  - ``extract_lineage(sql, self_asset, resolve_base, dialect=None, schema=None)``
+  - ``extract_column_edges(sql, self_asset, resolve_base, dialect=None, schema=None, parsed=None)``
+  - ``extract_table_edges(sql, self_asset, resolve_base, dialect=None, parsed=None)``
+  - ``expand_target_columns(sql, dialect=None, schema=None, target_table=None, parsed=None)``
 
 Schema-aware parsing: when ``schema`` (a sqlglot schema dict
 ``{database: {schema: {table: {column: type}}}}``) is supplied, unqualified
@@ -51,15 +51,16 @@ def _resolve_dialect(dialect: str | None) -> str | None:
 
 
 def _table_asset(table: exp.Table, resolve_base: Callable[[str], dict[str, Any] | None]) -> dict[str, Any] | None:
-    """Resolve a sqlglot Table expression to a catalog asset via resolve_base."""
+    """Resolve a sqlglot Table expression to a catalog asset via resolve_base (most-qualified first)."""
     name = (table.name or "").strip().lower()
     db = (table.db or "").strip().lower()
     catalog = (table.catalog or "").strip().lower()
-    candidates = [name]
-    if db:
-        candidates.append(f"{db}.{name}")
+    candidates: list[str] = []
     if catalog and db:
         candidates.append(f"{catalog}.{db}.{name}")
+    if db:
+        candidates.append(f"{db}.{name}")
+    candidates.append(name)
     for candidate in candidates:
         asset = resolve_base(candidate)
         if asset:
@@ -112,7 +113,7 @@ def _select_of(parsed: exp.Expression) -> exp.Select | None:
         if isinstance(inner, exp.Select):
             return inner
         return _find_select(parsed)
-    if isinstance(parsed, (exp.Select,)):
+    if isinstance(parsed, exp.Select):
         return parsed
     return _find_select(parsed)
 
@@ -129,6 +130,7 @@ def expand_target_columns(
     dialect: str | None = None,
     schema: dict[str, Any] | None = None,
     target_table: exp.Table | None = None,
+    parsed: exp.Expression | None = None,
 ) -> list[str]:
     """Output column names of a written target, expanding ``SELECT *``.
 
@@ -136,7 +138,9 @@ def expand_target_columns(
     projections, and falls back to schema-aware qualification when a wildcard is
     present. Returns [] when the columns cannot be determined.
     """
-    parsed = _parse(sql or "", _resolve_dialect(dialect))
+    resolved_dialect = _resolve_dialect(dialect)
+    if parsed is None:
+        parsed = _parse(sql or "", resolved_dialect)
     if parsed is None:
         return []
     target = target_table or _target_table_expr(parsed)
@@ -167,13 +171,12 @@ def expand_target_columns(
                 cols.append(c)
         return _dedupe(cols)
     select = _select_of(parsed)
+    out: list[str] = []
     if select is not None:
         if explicit:
             return _dedupe(explicit)
-        projections = list(select.expressions)
-        out: list[str] = []
         has_star = False
-        for projection in projections:
+        for projection in select.expressions:
             if isinstance(projection, exp.Star):
                 has_star = True
                 continue
@@ -182,7 +185,7 @@ def expand_target_columns(
             return _dedupe([c for c in out if c])
     if schema:
         mini_schema = _subset_schema(parsed, schema)
-        qualified = _qualify_select(select, mini_schema, _resolve_dialect(dialect))
+        qualified = _qualify_select(select, mini_schema, resolved_dialect)
         if qualified is not None:
             return _dedupe([p.alias_or_name for p in qualified.expressions if p.alias_or_name])
     if explicit:
@@ -270,9 +273,11 @@ def extract_table_edges(
     self_asset: dict[str, Any],
     resolve_base: Callable[[str], dict[str, Any] | None],
     dialect: str | None = None,
+    parsed: exp.Expression | None = None,
 ) -> list[dict[str, Any]]:
     """Return table-level edges: [{fromAsset, toAsset}]."""
-    parsed = _parse(sql or "", _resolve_dialect(dialect))
+    if parsed is None:
+        parsed = _parse(sql or "", _resolve_dialect(dialect))
     if parsed is None:
         return []
     cte_names = {cte.alias_or_name.lower() for cte in parsed.find_all(exp.CTE)}
@@ -314,23 +319,21 @@ def _merge_column_edges(
     """Column edges for MERGE: SET target = source and INSERT (cols) VALUES (src cols)."""
     edges: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
-    dialect = _resolve_dialect(dialect)
+    tables = list(parsed.find_all(exp.Table))
+    single_table = len(tables) == 1
 
     def add(expr: exp.Expression, target_col: str) -> None:
         if not target_col:
             return
-        # Resolve the expression's source columns via sqlglot lineage on a
-        # synthetic SELECT that preserves the MERGE's USING scope.
         try:
-            src_cols = [c for c in expr.find_all(exp.Column)]
+            src_cols = list(expr.find_all(exp.Column))
         except Exception:  # noqa: BLE001
             src_cols = []
         for c in src_cols:
-            tname = c.table or ""
+            tname = (c.table or "").lower()
             asset = None
-            # Find a table in the merge matching the column qualifier.
-            for t in parsed.find_all(exp.Table):
-                if t.alias_or_name.lower() == tname.lower() or (not tname and len(list(parsed.find_all(exp.Table))) == 1):
+            for t in tables:
+                if t.alias_or_name.lower() == tname or (not tname and single_table):
                     asset = _table_asset(t, resolve_base)
                     if asset:
                         break
@@ -378,6 +381,7 @@ def extract_column_edges(
     resolve_base: Callable[[str], dict[str, Any] | None],
     dialect: str | None = None,
     schema: dict[str, Any] | None = None,
+    parsed: exp.Expression | None = None,
 ) -> list[dict[str, Any]]:
     """Return column edges: [{fromAsset, fromColumn, toColumn, transform}].
 
@@ -386,13 +390,16 @@ def extract_column_edges(
     target columns, avoiding O(columns * catalog_size) re-parsing and memory
     blow-ups on wide tables.
     """
-    if not sql or len(sql) > MAX_SQL_CHARS_FOR_COLUMN_LINEAGE:
+    if sql and len(sql) > MAX_SQL_CHARS_FOR_COLUMN_LINEAGE:
+        return []
+    if parsed is None and not sql:
         return []
     resolved_dialect = _resolve_dialect(dialect)
     edges: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
 
-    parsed = _parse(sql, resolved_dialect)
+    if parsed is None:
+        parsed = _parse(sql, resolved_dialect)
     if parsed is None:
         return []
 
@@ -401,7 +408,7 @@ def extract_column_edges(
     # Expand SELECT * / unknown target columns using the sliced schema map.
     target_cols = [str(c.get("name") or "").strip() for c in (self_asset.get("columns") or []) if str(c.get("name") or "").strip()]
     if not target_cols:
-        target_cols = expand_target_columns(sql, dialect=resolved_dialect, schema=mini_schema)
+        target_cols = expand_target_columns(sql, dialect=resolved_dialect, schema=mini_schema, parsed=parsed)
     if len(target_cols) > MAX_TARGET_COLS_FOR_LINEAGE:
         target_cols = target_cols[:MAX_TARGET_COLS_FOR_LINEAGE]
 
@@ -412,7 +419,6 @@ def extract_column_edges(
                 continue
             seen.add(key)
             edges.append(e)
-        # MERGE table lineage is covered separately; column edges only from SET/VALUES.
         return edges
 
     # Qualify and build the Scope ONCE per query instead of once per column.
@@ -474,29 +480,3 @@ def extract_column_edges(
             seen.add(key)
             edges.append(e)
     return edges
-
-
-def _qualify_statement(sql: str, schema: dict[str, Any], dialect: str | None) -> str | None:
-    """Return the inner SELECT of a statement qualified against ``schema``."""
-    try:
-        parsed = sqlglot.parse_one(sql, read=dialect)
-    except Exception:  # noqa: BLE001
-        return None
-    select = _select_of(parsed)
-    q = _qualify_select(select, schema, dialect)
-    if q is None:
-        return None
-    return q.sql(dialect=dialect)
-
-
-def extract_lineage(
-    sql: str,
-    self_asset: dict[str, Any],
-    resolve_base: Callable[[str], dict[str, Any] | None],
-    dialect: str | None = None,
-    schema: dict[str, Any] | None = None,
-) -> dict[str, list[dict[str, Any]]]:
-    return {
-        "table_edges": extract_table_edges(sql, self_asset, resolve_base, dialect),
-        "column_edges": extract_column_edges(sql, self_asset, resolve_base, dialect, schema=schema),
-    }

@@ -1,1 +1,1 @@
-"""LensaData ingestion worker skeleton (Fase 0)."""
+"""LensaData metadata ingestion worker."""

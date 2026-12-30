@@ -74,15 +74,14 @@ func (l *Loader) buildUser(ctx context.Context, row sqlcdb.User) (*DBUser, error
 	}
 
 	rolePerms := map[string][]string{}
-	for _, b := range bindings {
-		if _, ok := rolePerms[b.Role]; ok {
-			continue
-		}
-		perms, err := l.pool.Queries.GetPermissionsForRole(ctx, b.Role)
+	if len(bindings) > 0 {
+		permRows, err := l.pool.Queries.ListRolePermissionsForUser(ctx, row.ID)
 		if err != nil {
-			return nil, fmt.Errorf("permissions for role %s: %w", b.Role, err)
+			return nil, fmt.Errorf("list role permissions: %w", err)
 		}
-		rolePerms[b.Role] = perms
+		for _, pr := range permRows {
+			rolePerms[pr.RoleName] = append(rolePerms[pr.RoleName], pr.Code)
+		}
 	}
 
 	return &DBUser{
@@ -102,11 +101,10 @@ func (l *Loader) buildUser(ctx context.Context, row sqlcdb.User) (*DBUser, error
 var ErrNotFound = errors.New("user not found")
 
 // Middleware extracts the signed session cookie and loads the user.
-// Unauthenticated requests get 401 (except when route is public).
+// Unauthenticated requests get 401.
 type Middleware struct {
-	Signer  *Signer
-	Loader  *Loader
-	IsPublic func(r *http.Request) bool
+	Signer *Signer
+	Loader *Loader
 }
 
 type ctxKey string
@@ -116,10 +114,6 @@ const userCtxKey ctxKey = "auth.user"
 // Require is the auth middleware for protected routes.
 func (m *Middleware) Require(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if m.IsPublic != nil && m.IsPublic(r) {
-			next.ServeHTTP(w, r)
-			return
-		}
 		user, err := m.UserFromRequest(r)
 		if err != nil {
 			writeAuthError(w, http.StatusUnauthorized, "unauthenticated", "A valid session is required")

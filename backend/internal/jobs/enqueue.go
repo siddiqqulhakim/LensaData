@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/google/uuid"
@@ -105,11 +106,12 @@ func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &PingWorker{Logger: logger})
 	river.AddWorker(workers, &DbtUploadIngestWorker{
-		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken, UploadsDir: cfg.UploadsDir, Logger: logger,
+		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
+		UploadsDir: cfg.UploadsDir, HTTPClient: &http.Client{Timeout: 5 * time.Minute}, Logger: logger,
 	})
 	river.AddWorker(workers, &SnowflakeIngestWorker{
 		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
-		SecretsKey: secrets.DeriveKey(cfg.SessionSecret), UploadsDir: cfg.UploadsDir, Logger: logger,
+		SecretsKey: secrets.DeriveKey(cfg.SessionSecret), HTTPClient: &http.Client{}, Logger: logger,
 	})
 
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{

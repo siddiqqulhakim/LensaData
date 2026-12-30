@@ -60,8 +60,8 @@ type SnowflakeIngestWorker struct {
 	WorkerURL  string
 	Token      string
 	SecretsKey []byte
+	HTTPClient *http.Client
 	Logger     *slog.Logger
-	UploadsDir string
 }
 
 // Timeout overrides River's 1-minute default. The job only polls; the actual
@@ -103,26 +103,7 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 	}
 	args := job.Args
 	updateRun := func(status, errMsg string) {
-		if w.DBTX == nil {
-			return
-		}
-		q := sqlcdb.New(w.DBTX)
-		var em pgtype.Text
-		if errMsg != "" {
-			if len(errMsg) > 500 {
-				errMsg = errMsg[:500]
-			}
-			em = pgtype.Text{String: errMsg, Valid: true}
-		}
-		var fin pgtype.Timestamptz
-		if status == "completed" || status == "failed" {
-			fin = pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
-		}
-		if _, uerr := q.UpdateIngestionRunState(context.Background(), sqlcdb.UpdateIngestionRunStateParams{
-			Status: status, ErrorMessage: em, FinishedAt: fin, RunID: args.RunID,
-		}); uerr != nil {
-			logger.Error("snowflake_run_state_update_failed", "run_id", args.RunID, "error", uerr)
-		}
+		updateRunState(w.DBTX, logger, "snowflake_run_state_update_failed", args.RunID, status, errMsg)
 	}
 	updateProgress := func(progress map[string]any, status string) {
 		if w.DBTX == nil || progress == nil {
@@ -132,6 +113,8 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 		if err != nil {
 			return
 		}
+		dbCtx, dbCancel := context.WithTimeout(context.Background(), dbUpdateTimeout)
+		defer dbCancel()
 		q := sqlcdb.New(w.DBTX)
 		params := sqlcdb.UpdateIngestionRunProgressParams{
 			Progress: raw,
@@ -140,7 +123,7 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 		if status != "" {
 			params.Status = pgtype.Text{String: status, Valid: true}
 		}
-		if _, uerr := q.UpdateIngestionRunProgress(context.Background(), params); uerr != nil {
+		if _, uerr := q.UpdateIngestionRunProgress(dbCtx, params); uerr != nil {
 			logger.Debug("snowflake_progress_update_failed", "run_id", args.RunID, "error", uerr)
 		}
 	}
@@ -152,15 +135,17 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 		if perr != nil {
 			return
 		}
+		dbCtx, dbCancel := context.WithTimeout(context.Background(), dbUpdateTimeout)
+		defer dbCancel()
 		q := sqlcdb.New(w.DBTX)
-		if _, uerr := q.UpdateServiceLastRunStatus(context.Background(), sqlcdb.UpdateServiceLastRunStatusParams{
+		if _, uerr := q.UpdateServiceLastRunStatus(dbCtx, sqlcdb.UpdateServiceLastRunStatusParams{
 			Status: pgtype.Text{String: status, Valid: true}, ID: pgtype.UUID{Bytes: sid, Valid: true},
 		}); uerr != nil {
 			logger.Warn("service_last_run_update_failed", "service_id", args.ServiceID, "error", uerr)
 		}
 	}
 	fail := func(msg string, cause error) error {
-		w.logRun(args.RunID, "error", "job_worker", "snowflake_job_failed", map[string]any{"error": msg})
+		logRun(w.DBTX, args.RunID, "error", "job_worker", "snowflake_job_failed", map[string]any{"error": msg})
 		updateRun("failed", msg)
 		updateService("failed")
 		if cause != nil {
@@ -173,7 +158,7 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 		updateRun("running", "")
 	}
 	updateService("running")
-	w.logRun(args.RunID, "info", "job_worker", "snowflake_job_started", map[string]any{
+	logRun(w.DBTX, args.RunID, "info", "job_worker", "snowflake_job_started", map[string]any{
 		"service_id": args.ServiceID, "service_name": args.ServiceName, "job_id": job.ID,
 	})
 
@@ -203,28 +188,29 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 	})
 	startURL := strings.TrimRight(w.WorkerURL, "/") + "/internal/ingest-snowflake"
 	logger.Debug("calling_ingestion_worker", "run_id", args.RunID, "url", startURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, startURL, bytes.NewReader(body))
+
+	t0 := time.Now()
+	client := httpClientOrDefault(w.HTTPClient, 0)
+	acceptCtx, cancel := context.WithTimeout(ctx, snowflakeAcceptTimeout)
+	req, err := http.NewRequestWithContext(acceptCtx, http.MethodPost, startURL, bytes.NewReader(body))
 	if err != nil {
+		cancel()
 		return fail("build ingestion-worker request", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+w.Token)
 
-	t0 := time.Now()
-	client := &http.Client{}
-	acceptCtx, cancel := context.WithTimeout(ctx, snowflakeAcceptTimeout)
-	resp, err := client.Do(req.WithContext(acceptCtx))
-	cancel()
+	resp, err := client.Do(req)
 	if err != nil {
+		cancel()
 		return fail("start snowflake ingest on ingestion-worker", err)
 	}
 	startBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	_ = resp.Body.Close()
+	cancel()
 	if resp.StatusCode >= 300 {
 		return fail(fmt.Sprintf("ingestion-worker returned %d: %s", resp.StatusCode, strings.TrimSpace(string(startBody))), nil)
 	}
-	var accepted snowflakeWorkerResp
-	_ = json.Unmarshal(startBody, &accepted)
 	logger.Debug("ingestion_worker_accepted", "run_id", args.RunID, "status", resp.StatusCode)
 
 	// Poll /internal/ingest-status/{run_id} until the async task finishes.
@@ -284,7 +270,7 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 					}
 				}
 				logger.Info("snowflake_progress", "run_id", args.RunID, "phase", phase)
-				w.logRun(args.RunID, "info", "job_worker", "snowflake_progress", counters)
+				logRun(w.DBTX, args.RunID, "info", "job_worker", "snowflake_progress", counters)
 			}
 		}
 		if snap.Active {
@@ -309,7 +295,7 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 					parsed.ColumnEdges = int(v)
 				}
 			}
-			w.logRun(args.RunID, "info", "job_worker", "snowflake_job_finished", map[string]any{
+			logRun(w.DBTX, args.RunID, "info", "job_worker", "snowflake_job_finished", map[string]any{
 				"status": status, "assets": parsed.Assets, "edges": parsed.Edges,
 				"column_edges": parsed.ColumnEdges, "warnings": len(parsed.Warnings),
 				"duration_ms": time.Since(t0).Milliseconds(),
@@ -332,20 +318,4 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 			return fail(msg, nil)
 		}
 	}
-}
-
-// logRun appends one backend-originated entry to the run's log stream (best-effort).
-func (w *SnowflakeIngestWorker) logRun(runID, level, loggerName, message string, extra map[string]any) {
-	if w.DBTX == nil || runID == "" {
-		return
-	}
-	extraJSON, _ := json.Marshal(extra)
-	if extraJSON == nil {
-		extraJSON = []byte("{}")
-	}
-	q := sqlcdb.New(w.DBTX)
-	_ = q.InsertIngestionRunLog(context.Background(), sqlcdb.InsertIngestionRunLogParams{
-		RunID: runID, Ts: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
-		Level: level, Logger: loggerName, Message: message, Extra: extraJSON,
-	})
 }

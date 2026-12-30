@@ -8,7 +8,7 @@ import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '
 import Modal from '@/components/modal'
 import { domainBadgeClass, statusBadgeClass } from '@/lib/badges'
 import { formatDateTime } from '@/lib/utils'
-import { useToast } from '@/components/toast'
+import { useToast } from '@/hooks/use-toast'
 import { ForbiddenPage } from '@/pages/errors'
 
 type SettingsTab = 'overview' | 'rbac' | 'audit' | 'diagnostics' | 'application'

@@ -17,7 +17,6 @@ import json
 import logging
 import os
 import threading
-import time
 from typing import Any, Iterator
 
 logger = logging.getLogger("metadata_worker.runlog")
@@ -25,6 +24,10 @@ logger = logging.getLogger("metadata_worker.runlog")
 _current_run_id: contextvars.ContextVar[str] = contextvars.ContextVar("run_id", default="")
 
 _LEVELS = {"debug": 10, "info": 20, "warning": 30, "warn": 30, "error": 40}
+_RESERVED_LOG_ATTRS: frozenset[str] = frozenset(
+    logging.LogRecord("", 0, "", 0, "", (), None).__dict__
+) | {"message", "asctime", "taskName"}
+
 _buffers: dict[str, list[dict]] = {}
 _shipped: dict[str, int] = {}
 _lock = threading.Lock()
@@ -49,8 +52,7 @@ def debug_sql_enabled() -> bool:
 
 def _safe_log_extra(extra: dict) -> dict:
     """Drop keys that collide with LogRecord attributes (e.g. ``message``)."""
-    reserved = set(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {"message", "asctime"}
-    return {k: v for k, v in extra.items() if k not in reserved}
+    return {k: v for k, v in extra.items() if k not in _RESERVED_LOG_ATTRS}
 
 
 def record(run_id: str, level: str, message: str, *, name: str = "metadata_worker", extra: dict | None = None) -> None:
@@ -102,9 +104,7 @@ def set_current_logger_levels(level: str) -> None:
 class JsonLogFormatter(logging.Formatter):
     """Slog-style JSON line: level, logger, time, message + extra fields."""
 
-    _RESERVED = frozenset(logging.LogRecord("", 0, "", 0, "", (), None).__dict__) | {
-        "message", "asctime", "taskName",
-    }
+    _RESERVED = _RESERVED_LOG_ATTRS
 
     def format(self, record: logging.LogRecord) -> str:
         out: dict[str, Any] = {
@@ -116,20 +116,10 @@ class JsonLogFormatter(logging.Formatter):
         for k, v in record.__dict__.items():
             if k in self._RESERVED or k.startswith("_"):
                 continue
-            try:
-                json.dumps(v)
-                out[k] = v
-            except (TypeError, ValueError):
-                out[k] = str(v)
+            out[k] = v
         if record.exc_info:
             out["exception"] = self.formatException(record.exc_info)
-        return json.dumps(out, ensure_ascii=False)
-
-
-def drain(run_id: str) -> list[dict]:
-    with _lock:
-        _shipped.pop(run_id, None)
-        return _buffers.pop(run_id, [])
+        return json.dumps(out, ensure_ascii=False, default=str)
 
 
 def peek(run_id: str) -> list[dict]:
@@ -155,7 +145,14 @@ def _mark_shipped(run_id: str, count: int) -> None:
         _shipped[run_id] = _shipped.get(run_id, 0) + count
 
 
-def ship_pending(run_id: str, api_url: str, token: str, timeout: float = 10.0) -> int:
+def ship_pending(
+    run_id: str,
+    api_url: str,
+    token: str,
+    timeout: float = 10.0,
+    *,
+    client: Any = None,
+) -> int:
     """POST unshipped buffered entries to the API. Returns number shipped; never raises."""
     if not run_id or not api_url or not token:
         return 0
@@ -163,22 +160,28 @@ def ship_pending(run_id: str, api_url: str, token: str, timeout: float = 10.0) -
     if not entries:
         return 0
     sent = 0
+    url = api_url.rstrip("/") + f"/api/v1/ingestion/runs/{run_id}/logs"
+    headers = {"Authorization": f"Bearer {token}"}
     try:
-        import httpx
-
-        url = api_url.rstrip("/") + f"/api/v1/ingestion/runs/{run_id}/logs"
-        with httpx.Client(timeout=timeout) as client:
+        if client is not None:
             for i in range(0, len(entries), 200):
                 batch = entries[i : i + 200]
-                resp = client.post(
-                    url,
-                    json={"entries": batch},
-                    headers={"Authorization": f"Bearer {token}"},
-                )
+                resp = client.post(url, json={"entries": batch}, headers=headers)
                 if resp.status_code >= 300:
                     logger.debug("run_log_ship_failed status=%s", resp.status_code)
                     break
                 sent += len(batch)
+        else:
+            import httpx
+
+            with httpx.Client(timeout=timeout) as local_client:
+                for i in range(0, len(entries), 200):
+                    batch = entries[i : i + 200]
+                    resp = local_client.post(url, json={"entries": batch}, headers=headers)
+                    if resp.status_code >= 300:
+                        logger.debug("run_log_ship_failed status=%s", resp.status_code)
+                        break
+                    sent += len(batch)
     except Exception as exc:  # noqa: BLE001 - log shipping must never break ingestion
         logger.debug("run_log_ship_error %s", exc)
         return 0
@@ -192,23 +195,38 @@ def session(run_id: str, api_url: str = "", token: str = "", interval: float = 1
     """Activate a run id for logging, ship buffered entries live, flush at exit."""
     token_var = set_run_id(run_id)
     stop = threading.Event()
+    ship_lock = threading.Lock()
     thread: threading.Thread | None = None
     shipping = bool(run_id and api_url and token)
 
-    def _loop() -> None:
-        while not stop.wait(interval):
-            ship_pending(run_id, api_url, token)
-
-    if shipping:
-        thread = threading.Thread(target=_loop, name=f"runlog-ship-{run_id[:8]}", daemon=True)
-        thread.start()
-    try:
-        yield run_id
-    finally:
-        stop.set()
-        if thread is not None:
-            thread.join(timeout=2.0)
+    with contextlib.ExitStack() as stack:
+        ship_client = None
         if shipping:
-            ship_pending(run_id, api_url, token)
-        reset_run_id(token_var)
-        clear(run_id)
+            try:
+                import httpx
+
+                ship_client = stack.enter_context(httpx.Client(timeout=10.0))
+            except Exception as exc:  # noqa: BLE001
+                logger.debug("run_log_client_init_error %s", exc)
+
+        def _flush() -> None:
+            with ship_lock:
+                ship_pending(run_id, api_url, token, client=ship_client)
+
+        def _loop() -> None:
+            while not stop.wait(interval):
+                _flush()
+
+        if shipping:
+            thread = threading.Thread(target=_loop, name=f"runlog-ship-{run_id[:8]}", daemon=True)
+            thread.start()
+        try:
+            yield run_id
+        finally:
+            stop.set()
+            if thread is not None:
+                thread.join(timeout=2.0)
+            if shipping:
+                _flush()
+            reset_run_id(token_var)
+            clear(run_id)

@@ -117,14 +117,6 @@ func (s *Server) requireTagWrite(w http.ResponseWriter, r *http.Request) (*auth.
 	return user, true
 }
 
-func canEditAssetRole(user *auth.DBUser, domainID uuid.UUID) bool {
-	return isGlobalAdmin(user) ||
-		hasRoleInDomain(user, "data_owner", domainID) ||
-		hasRoleInDomain(user, "data_steward", domainID) ||
-		hasRoleInDomain(user, "data_engineer", domainID) ||
-		hasRoleInDomain(user, "custodian", domainID)
-}
-
 var allowedTagColors = map[string]bool{
 	"green": true, "blue": true, "amber": true, "orange": true, "red": true,
 	"purple": true, "sky": true, "slate": true, "teal": true, "violet": true, "rose": true,
@@ -729,7 +721,7 @@ func (s *Server) handleAssetTagAssign(w http.ResponseWriter, r *http.Request) {
 	// Mirror legacy classification for sensitivity / pii tags; otherwise insert directly.
 	if code, isLegacy := catalog.TagFqnToClassificationCode(tag.Fqn); isLegacy {
 		if cls, cerr := q.GetClassificationByCode(ctx, code); cerr == nil {
-			if aerr := s.applyClassificationAdd(ctx, q, pgUUID(assetID), col, cls, user.ID, true); aerr != nil {
+			if aerr := s.applyClassificationAdd(ctx, q, pgUUID(assetID), col, cls, user.ID); aerr != nil {
 				WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to assign tag")
 				return
 			}

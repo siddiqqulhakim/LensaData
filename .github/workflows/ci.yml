@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [master, main, develop]
   pull_request:
 
 jobs:
@@ -26,6 +26,8 @@ jobs:
         with:
           go-version: '1.24'
           cache-dependency-path: backend/go.sum
+      - name: Verify embedded ingestion schema is in sync
+        run: cmp -s api/ingestion-schema.json backend/internal/httpapi/schema/ingestion-schema.json
       - name: Migrate
         working-directory: backend
         env:

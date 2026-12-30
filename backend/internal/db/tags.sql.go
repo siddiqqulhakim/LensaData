@@ -195,30 +195,6 @@ func (q *Queries) DeleteTagAssignmentByTarget(ctx context.Context, arg DeleteTag
 	return result.RowsAffected(), nil
 }
 
-const deleteTagAssignmentsInGroup = `-- name: DeleteTagAssignmentsInGroup :execrows
-DELETE FROM tag_assignments ta
-USING tags t
-WHERE ta.tag_id = t.id
-  AND ta.asset_id = $1
-  AND COALESCE(ta.column_name, '') = COALESCE($2::text, '')
-  AND t.group_id = $3::uuid
-  AND ta.source <> 'dbt'
-`
-
-type DeleteTagAssignmentsInGroupParams struct {
-	AssetID    pgtype.UUID `json:"asset_id"`
-	ColumnName string      `json:"column_name"`
-	GroupID    pgtype.UUID `json:"group_id"`
-}
-
-func (q *Queries) DeleteTagAssignmentsInGroup(ctx context.Context, arg DeleteTagAssignmentsInGroupParams) (int64, error) {
-	result, err := q.db.Exec(ctx, deleteTagAssignmentsInGroup, arg.AssetID, arg.ColumnName, arg.GroupID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteTagGroup = `-- name: DeleteTagGroup :execrows
 DELETE FROM tag_groups WHERE id = $1
 `
@@ -255,51 +231,6 @@ type GetTagByFqnRow struct {
 func (q *Queries) GetTagByFqn(ctx context.Context, fqn string) (GetTagByFqnRow, error) {
 	row := q.db.QueryRow(ctx, getTagByFqn, fqn)
 	var i GetTagByFqnRow
-	err := row.Scan(
-		&i.ID,
-		&i.GroupID,
-		&i.GroupSlug,
-		&i.GroupName,
-		&i.MutuallyExclusive,
-		&i.Slug,
-		&i.Fqn,
-		&i.Name,
-		&i.Description,
-		&i.ColorKey,
-		&i.Source,
-	)
-	return i, err
-}
-
-const getTagByGroupAndSlug = `-- name: GetTagByGroupAndSlug :one
-SELECT t.id, t.group_id, g.slug AS group_slug, g.name AS group_name, g.mutually_exclusive,
-       t.slug, t.fqn, t.name, t.description, t.color_key, t.source
-FROM tags t JOIN tag_groups g ON g.id = t.group_id
-WHERE t.group_id = $1::uuid AND t.slug = $2::text
-`
-
-type GetTagByGroupAndSlugParams struct {
-	GroupID pgtype.UUID `json:"group_id"`
-	Slug    string      `json:"slug"`
-}
-
-type GetTagByGroupAndSlugRow struct {
-	ID                pgtype.UUID `json:"id"`
-	GroupID           pgtype.UUID `json:"group_id"`
-	GroupSlug         string      `json:"group_slug"`
-	GroupName         string      `json:"group_name"`
-	MutuallyExclusive bool        `json:"mutually_exclusive"`
-	Slug              string      `json:"slug"`
-	Fqn               string      `json:"fqn"`
-	Name              string      `json:"name"`
-	Description       string      `json:"description"`
-	ColorKey          string      `json:"color_key"`
-	Source            string      `json:"source"`
-}
-
-func (q *Queries) GetTagByGroupAndSlug(ctx context.Context, arg GetTagByGroupAndSlugParams) (GetTagByGroupAndSlugRow, error) {
-	row := q.db.QueryRow(ctx, getTagByGroupAndSlug, arg.GroupID, arg.Slug)
-	var i GetTagByGroupAndSlugRow
 	err := row.Scan(
 		&i.ID,
 		&i.GroupID,

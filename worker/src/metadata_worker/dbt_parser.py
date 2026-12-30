@@ -7,6 +7,7 @@ and explicit ``column.meta.source_column`` references.
 
 from __future__ import annotations
 
+import heapq
 import json
 import logging
 import re
@@ -18,6 +19,8 @@ from . import runlog
 from .sql_lineage import extract_column_edges
 
 logger = logging.getLogger("metadata_worker.dbt")
+
+_SOURCE_COL_REF_RE = re.compile(r"^([\w$]+)\.([\w$]+)$")
 
 
 def _log_dbt(message: str, level: str = "debug", **extra) -> None:
@@ -219,7 +222,6 @@ def _derive_column_edges(
     platform: str | None = None,
 ) -> list[dict[str, Any]]:
     """Column lineage from compiled SQL plus explicit column.meta.source_column."""
-    by_uid = {m.dbt_unique_id: m for m in models}
     columns_by_uid = {m.dbt_unique_id: [{"name": c["name"]} for c in m.columns] for m in models}
     assets_by_uid: dict[str, dict[str, Any]] = {}
     for m in models:
@@ -232,11 +234,12 @@ def _derive_column_edges(
 
     by_name: dict[str, dict[str, Any]] = {}
     for m in models:
-        by_name.setdefault(m.name.lower(), assets_by_uid[m.dbt_unique_id])
-        by_name.setdefault(m.asset_key.split(".")[-1].lower(), assets_by_uid[m.dbt_unique_id])
-        by_name.setdefault(m.asset_key.lower(), assets_by_uid[m.dbt_unique_id])
-        by_name.setdefault(f"{m.schema.lower()}.{m.name.lower()}", assets_by_uid[m.dbt_unique_id])
-        by_name.setdefault(f"{m.database.lower()}.{m.schema.lower()}.{m.name.lower()}".split(".", 1)[-1], assets_by_uid[m.dbt_unique_id])
+        asset_entry = assets_by_uid[m.dbt_unique_id]
+        by_name.setdefault(m.name.lower(), asset_entry)
+        by_name.setdefault(m.asset_key.split(".")[-1].lower(), asset_entry)
+        by_name.setdefault(m.asset_key.lower(), asset_entry)
+        by_name.setdefault(f"{m.schema.lower()}.{m.name.lower()}", asset_entry)
+        by_name.setdefault(f"{m.database.lower()}.{m.schema.lower()}.{m.name.lower()}", asset_entry)
 
     def resolve_base(table_name: str) -> dict[str, Any] | None:
         return by_name.get(str(table_name or "").strip().lower())
@@ -270,7 +273,7 @@ def _derive_column_edges(
                 continue
             refs = [r.strip() for r in str(ref).split("/") if r.strip()]
             for r in refs:
-                match = re.match(r"^([\w$]+)\.([\w$]+)$", r)
+                match = _SOURCE_COL_REF_RE.match(r)
                 if not match:
                     continue
                 src_asset = resolve_base(match.group(1))
@@ -471,30 +474,49 @@ def _extract_quality_assertions(
 
 
 def topological_order(models: list[DbtModel]) -> list[DbtModel]:
-    """Order assets upstream-first so upstream batches are ingested before downstream ones."""
+    """Order assets upstream-first using O((V+E) log V) Kahn's algorithm with deterministic tie-breaking."""
     by_key = {m.asset_key: m for m in models}
-    incoming: dict[str, set[str]] = {m.asset_key: set() for m in models}
+    in_degree: dict[str, int] = {key: 0 for key in by_key}
+    dependents: dict[str, list[str]] = {key: [] for key in by_key}
     for m in models:
+        seen_deps: set[str] = set()
         for dep in m.depends_on:
-            if dep in by_key and dep != m.asset_key:
-                incoming[m.asset_key].add(dep)
+            if dep in by_key and dep != m.asset_key and dep not in seen_deps:
+                seen_deps.add(dep)
+                in_degree[m.asset_key] += 1
+                dependents[dep].append(m.asset_key)
+
+    ready = [key for key, deg in in_degree.items() if deg == 0]
+    heapq.heapify(ready)
     ordered: list[DbtModel] = []
     emitted: set[str] = set()
-    remaining = sorted(by_key)
-    while remaining:
-        progressed = False
-        for key in list(remaining):
-            if incoming[key] <= emitted:
-                ordered.append(by_key[key])
-                emitted.add(key)
-                remaining.remove(key)
-                progressed = True
-        if not progressed:
-            # Cycle or unresolved dependency: keep stable order.
-            for key in remaining:
-                ordered.append(by_key[key])
-            break
+    while ready:
+        key = heapq.heappop(ready)
+        ordered.append(by_key[key])
+        emitted.add(key)
+        for nxt in dependents[key]:
+            in_degree[nxt] -= 1
+            if in_degree[nxt] == 0:
+                heapq.heappush(ready, nxt)
+
+    if len(ordered) < len(by_key):
+        # Cycle or unresolved dependency: keep deterministic sorted order for remaining nodes.
+        for key in sorted(k for k in by_key if k not in emitted):
+            ordered.append(by_key[key])
     return ordered
+
+
+def load_dbt_artifacts(
+    target_dir: str | Path,
+) -> tuple[dict[str, Any], dict[str, Any] | None, dict[str, Any] | None]:
+    """Load manifest.json, optional catalog.json, and optional run_results.json once."""
+    target = Path(target_dir)
+    manifest = _load_json(target / "manifest.json")
+    if manifest is None:
+        raise FileNotFoundError(f"manifest.json not found in {target}")
+    catalog = _load_json(target / "catalog.json")
+    run_results = _load_json(target / "run_results.json")
+    return manifest, catalog, run_results
 
 
 def parse_dbt_target(
@@ -502,14 +524,19 @@ def parse_dbt_target(
     platform: str | None = None,
     known_domain_slugs: set[str] | None = None,
     service_name: str | None = None,
+    *,
+    manifest: dict[str, Any] | None = None,
+    catalog: dict[str, Any] | None = None,
+    run_results: dict[str, Any] | None = None,
 ) -> tuple[list[DbtModel], str, list[dict[str, Any]]]:
     """Parse dbt target dir and return (models, run_id, column_edges)."""
     target = Path(target_dir)
-    manifest = _load_json(target / "manifest.json")
     if manifest is None:
-        raise FileNotFoundError(f"manifest.json not found in {target}")
-    catalog = _load_json(target / "catalog.json")
-    run_results = _load_json(target / "run_results.json")
+        manifest, loaded_catalog, loaded_run_results = load_dbt_artifacts(target)
+        if catalog is None:
+            catalog = loaded_catalog
+        if run_results is None:
+            run_results = loaded_run_results
     _log_dbt("dbt_artifacts_loaded", target_dir=str(target), manifest=manifest is not None,
              catalog=catalog is not None, run_results=run_results is not None)
     if catalog is None:
@@ -564,7 +591,7 @@ def parse_dbt_target(
         config = node.get("config") or {}
         if not raw_meta and config.get("meta"):
             raw_meta = dict(config.get("meta") or {})
-        tags = [str(t) for t in (node.get("tags") or config.get("tags") or node.get("config", {}).get("tags") or [])]
+        tags = [str(t) for t in (node.get("tags") or config.get("tags") or [])]
         cat = (catalog_sources if is_source else catalog_nodes).get(uid) if catalog else None
         materialization = str(config.get("materialized") or "") if not is_source else "source"
         columns = _build_columns(node, cat)
@@ -591,11 +618,8 @@ def parse_dbt_target(
             ):
                 if cfg_key in config and config.get(cfg_key) not in (None, "", [], {}):
                     config_out[cfg_key] = config[cfg_key]
-            dbt_section["config"] = config_out
-        else:
-            dbt_section["config"] = config_out
-        for fld in ("unique_id", "fqn", "relation_name", "checksum", "refs", "sources", "patch_path",
-                    "original_file_path", "version", "latest_version", "primary_key", "group"):
+        dbt_section["config"] = config_out
+        for fld in ("unique_id", "version", "latest_version", "primary_key", "group"):
             if fld in node and node.get(fld) not in (None, "", [], {}):
                 dbt_section[fld] = node.get(fld)
         dbt_section["uid"] = uid
@@ -670,11 +694,45 @@ def parse_dbt_target(
     return models, run_id, column_edges
 
 
-def extract_quality_assertions_for_target(target_dir: str | Path, models: list[DbtModel]) -> list[dict[str, Any]]:
+def extract_quality_assertions_for_target(
+    target_dir: str | Path,
+    models: list[DbtModel],
+    *,
+    manifest: dict[str, Any] | None = None,
+    run_results: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
     target = Path(target_dir)
-    manifest = _load_json(target / "manifest.json") or {}
-    run_results = _load_json(target / "run_results.json")
+    if manifest is None:
+        manifest = _load_json(target / "manifest.json") or {}
+        if run_results is None:
+            run_results = _load_json(target / "run_results.json")
     return _extract_quality_assertions(manifest, run_results, models)
+
+
+def _chunk_models_serialized(
+    models: list[DbtModel],
+    chunk_bytes: int = DEFAULT_CHUNK_BYTES,
+    chunk_assets: int = DEFAULT_CHUNK_ASSETS,
+) -> list[tuple[list[DbtModel], list[dict[str, Any]], int]]:
+    """Split models into chunks while caching each model's dict and JSON byte length."""
+    chunks: list[tuple[list[DbtModel], list[dict[str, Any]], int]] = []
+    cur_models: list[DbtModel] = []
+    cur_dicts: list[dict[str, Any]] = []
+    cur_bytes = 2  # []
+    for model in models:
+        mdict = model_to_dict(model)
+        m_bytes = len(json.dumps(mdict, ensure_ascii=False).encode("utf-8")) + 2
+        if cur_models and (cur_bytes + m_bytes > chunk_bytes or len(cur_models) >= chunk_assets):
+            chunks.append((cur_models, cur_dicts, cur_bytes))
+            cur_models = []
+            cur_dicts = []
+            cur_bytes = 2
+        cur_models.append(model)
+        cur_dicts.append(mdict)
+        cur_bytes += m_bytes
+    if cur_models:
+        chunks.append((cur_models, cur_dicts, cur_bytes))
+    return chunks
 
 
 def chunk_models(
@@ -683,20 +741,7 @@ def chunk_models(
     chunk_assets: int = DEFAULT_CHUNK_ASSETS,
 ) -> list[list[DbtModel]]:
     """Split models into chunks bounded by serialized byte size and count."""
-    chunks: list[list[DbtModel]] = []
-    current: list[DbtModel] = []
-    current_bytes = 2  # []
-    for model in models:
-        m_bytes = len(json.dumps(model_to_dict(model), ensure_ascii=False).encode("utf-8")) + 2
-        if current and (current_bytes + m_bytes > chunk_bytes or len(current) >= chunk_assets):
-            chunks.append(current)
-            current = []
-            current_bytes = 2
-        current.append(model)
-        current_bytes += m_bytes
-    if current:
-        chunks.append(current)
-    return chunks
+    return [chunk for chunk, _, _ in _chunk_models_serialized(models, chunk_bytes=chunk_bytes, chunk_assets=chunk_assets)]
 
 
 def model_to_dict(model: DbtModel) -> dict[str, Any]:
@@ -776,13 +821,14 @@ def build_events(
     chunk) are emitted as additional metadata-only batches sharing the same
     run_id, so every HTTP event stays below the API's 1 MiB body limit.
     """
-    chunks = chunk_models(models, chunk_bytes=chunk_bytes, chunk_assets=chunk_assets)
+    serialized_chunks = _chunk_models_serialized(models, chunk_bytes=chunk_bytes, chunk_assets=chunk_assets)
     edges_by_target: dict[str, list[dict[str, Any]]] = {}
     for ce in column_edges or []:
         edges_by_target.setdefault(str(ce.get("target_asset_key", "")), []).append(ce)
 
     raw_facets: list[dict[str, Any]] = []
-    for chunk in chunks:
+    base_sizes: list[int] = []
+    for chunk, asset_dicts, assets_bytes in serialized_chunks:
         edges = [
             {"source_asset_key": src, "target_asset_key": m.asset_key}
             for m in chunk
@@ -807,12 +853,14 @@ def build_events(
                     chunk_col_edges.append(ce)
 
         facet: dict[str, Any] = {
-            "assets": [model_to_dict(m) for m in chunk],
+            "assets": asset_dicts,
             "edges": unique_edges,
         }
         if chunk_col_edges:
             facet["column_edges"] = chunk_col_edges
+        edges_bytes = len(json.dumps(unique_edges, ensure_ascii=False).encode("utf-8")) if unique_edges else 2
         raw_facets.append(facet)
+        base_sizes.append(assets_bytes + edges_bytes + 32)
 
     # Keep enough headroom for the event envelope and the other facet fields.
     facet_budget = max(1000, int(chunk_bytes) - 1000)
@@ -820,11 +868,12 @@ def build_events(
     # Column edges are tied to their target asset's chunk so lineage does not get
     # lost across batches; if an asset chunk is already near the budget, move the
     # overflow column edges into standalone batches.
+    overflow_facets: list[dict[str, Any]] = []
     for idx, facet in enumerate(raw_facets):
         col_edges = facet.get("column_edges") or []
         if not col_edges:
             continue
-        base_size = len(json.dumps({k: v for k, v in facet.items() if k != "column_edges"}, ensure_ascii=False).encode("utf-8"))
+        base_size = base_sizes[idx]
         kept: list[dict[str, Any]] = []
         overflow: list[dict[str, Any]] = []
         used = base_size
@@ -840,7 +889,12 @@ def build_events(
         else:
             facet.pop("column_edges", None)
         if overflow:
-            raw_facets.extend({"assets": [], "edges": [], "column_edges": group} for group in _chunk_list_by_bytes(overflow, facet_budget))
+            overflow_facets.extend(
+                {"assets": [], "edges": [], "column_edges": group}
+                for group in _chunk_list_by_bytes(overflow, facet_budget)
+            )
+    if overflow_facets:
+        raw_facets.extend(overflow_facets)
 
     if quality_assertions:
         for group in _chunk_list_by_bytes(list(quality_assertions), facet_budget):

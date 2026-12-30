@@ -8,7 +8,7 @@ import { useHasPermissionAnywhere, usePermission } from '@/hooks/auth'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import { SelectMenu, TagChip } from '@/components/ui/pickers'
 import { TAG_COLOR_KEYS, tagColorBadgeClass, tagColorDotClass } from '@/lib/badges'
-import { useToast } from '@/components/toast'
+import { useToast } from '@/hooks/use-toast'
 import Modal from '@/components/modal'
 import { ForbiddenPage } from '@/pages/errors'
 
@@ -31,7 +31,7 @@ export default function TagsPage() {
   const [tagForm, setTagForm] = useState({ name: '', slug: '', description: '', color_key: 'slate' })
   const [tagError, setTagError] = useState<string | null>(null)
 
-  const groups = useQuery({ queryKey: ['tag-groups'], queryFn: api.tagGroups, enabled: canRead, retry: false })
+  const groups = useQuery({ queryKey: ['tag-groups'], queryFn: api.tagGroups, enabled: canRead, staleTime: 5 * 60_000, retry: false })
 
   const allGroups: TagGroup[] = useMemo(() => groups.data?.groups ?? [], [groups.data])
   const selectedGroup = allGroups.find((g) => g.id === selectedGroupId) ?? allGroups[0] ?? null

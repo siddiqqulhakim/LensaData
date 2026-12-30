@@ -15,5 +15,12 @@ worker/.pytest_cache/
 
 # IDE / OS
 .idea/
+.vscode/
 *.iml
 .DS_Store
+Thumbs.db
+
+# Local tooling / test scratch
+.playwright-mcp/
+frontend/coverage/
+cookies.txt

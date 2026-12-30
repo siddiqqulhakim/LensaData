@@ -7,7 +7,7 @@ import { usePermission } from '@/hooks/auth'
 import { Badge, Button, Card, CardContent, Input } from '@/components/ui'
 import { SelectMenu } from '@/components/ui/pickers'
 import { domainBadgeClass, statusBadgeClass } from '@/lib/badges'
-import { useToast } from '@/components/toast'
+import { useToast } from '@/hooks/use-toast'
 import Modal from '@/components/modal'
 import { ForbiddenPage } from '@/pages/errors'
 

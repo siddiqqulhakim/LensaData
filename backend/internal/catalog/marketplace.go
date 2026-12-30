@@ -178,7 +178,7 @@ func UpsertSnowflakeMarketplaceListings(
 		}
 
 		slug := deterministicListingSlug(globalName, listingName)
-		row, err := q.UpsertDataProduct(ctx, sqlcdb.UpsertDataProductParams{
+		params := sqlcdb.UpsertDataProductParams{
 			ServiceID:       serviceID,
 			SourceSystem:    src,
 			GlobalName:      globalName,
@@ -202,41 +202,25 @@ func UpsertSnowflakeMarketplaceListings(
 			PublishedOn:     nullablePgTime(item.PublishedOn),
 			SourceUpdatedAt: nullablePgTime(item.SourceUpdatedAt),
 			LastSeenRunID:   runID,
-		})
+		}
+		sp, spErr := tx.Begin(ctx)
+		if spErr != nil {
+			return upserted, warnings, fmt.Errorf("begin savepoint for %q: %w", globalName, spErr)
+		}
+		row, err := sqlcdb.New(sp).UpsertDataProduct(ctx, params)
 		if err != nil {
+			_ = sp.Rollback(ctx)
 			// Slug collision with a different global_name: disambiguate with deterministic hash suffix.
 			if strings.Contains(err.Error(), "data_products_slug_key") {
 				sum := sha256.Sum256([]byte(strings.ToLower(globalName)))
-				slug = slug + "-" + hex.EncodeToString(sum[:3])
-				row, err = q.UpsertDataProduct(ctx, sqlcdb.UpsertDataProductParams{
-					ServiceID:       serviceID,
-					SourceSystem:    src,
-					GlobalName:      globalName,
-					ListingName:     listingName,
-					Slug:            slug,
-					Title:           title,
-					Subtitle:        strings.TrimSpace(item.Subtitle),
-					Description:     strings.TrimSpace(item.Description),
-					State:           state,
-					Distribution:    dist,
-					OwnerName:       nullablePgText(item.OwnerName),
-					ApproverContact: nullablePgText(item.ApproverContact),
-					SupportContact:  nullablePgText(item.SupportContact),
-					ShareName:       nullablePgText(item.ShareName),
-					Categories:      nonNilStringSlice(item.Categories),
-					BusinessNeeds:   nonNilStringSlice(item.BusinessNeeds),
-					DataAttributes:  mustJSONObject(item.DataAttributes),
-					TargetAccounts:  mustJSONArray(item.TargetAccounts),
-					Manifest:        mustJSONObject(item.Manifest),
-					Visibility:      vis,
-					PublishedOn:     nullablePgTime(item.PublishedOn),
-					SourceUpdatedAt: nullablePgTime(item.SourceUpdatedAt),
-					LastSeenRunID:   runID,
-				})
+				params.Slug = slug + "-" + hex.EncodeToString(sum[:3])
+				row, err = q.UpsertDataProduct(ctx, params)
 			}
 			if err != nil {
 				return upserted, warnings, fmt.Errorf("upsert data product %q: %w", globalName, err)
 			}
+		} else if cerr := sp.Commit(ctx); cerr != nil {
+			return upserted, warnings, fmt.Errorf("commit savepoint for %q: %w", globalName, cerr)
 		}
 
 		// Resolve member_asset_keys -> catalog_assets.
@@ -250,7 +234,7 @@ func UpsertSnowflakeMarketplaceListings(
 				continue
 			}
 			seenAssets[key] = struct{}{}
-			assetID, aerr := q.GetCatalogAssetIDByKeyLower(ctx, key)
+			assetID, aerr := q.GetCatalogAssetIDByKey(ctx, key)
 			resolvedFQN := key
 			if aerr != nil && errors.Is(aerr, pgx.ErrNoRows) {
 				// Fallback: match by (database, schema, name) in case the listing references an asset under another service prefix.

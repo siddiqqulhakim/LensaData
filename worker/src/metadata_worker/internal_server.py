@@ -40,6 +40,27 @@ logger = logging.getLogger("metadata_worker.internal")
 # "progress": dict, "summary": dict, "error": str, "started_at": float, "finished_at": float}
 _snowflake_tasks: dict[str, dict[str, Any]] = {}
 _snowflake_lock = threading.Lock()
+_MAX_FINISHED_TASKS = 200
+_TASK_TTL_SECONDS = 86_400.0
+
+
+def _evict_finished_tasks_locked(now: float | None = None) -> None:
+    """Evict finished tasks older than 24h and cap finished task retention."""
+    cur = time.time() if now is None else now
+    cutoff = cur - _TASK_TTL_SECONDS
+    finished: list[tuple[float, str]] = []
+    for rid, task in list(_snowflake_tasks.items()):
+        if task.get("active"):
+            continue
+        fin = float(task.get("finished_at") or task.get("started_at") or 0.0)
+        if fin and fin < cutoff:
+            _snowflake_tasks.pop(rid, None)
+        else:
+            finished.append((fin, rid))
+    if len(finished) > _MAX_FINISHED_TASKS:
+        finished.sort()
+        for _, rid in finished[: len(finished) - _MAX_FINISHED_TASKS]:
+            _snowflake_tasks.pop(rid, None)
 
 
 def _task_snapshot(run_id: str) -> dict[str, Any] | None:
@@ -53,6 +74,8 @@ def _update_task(run_id: str, **fields: Any) -> None:
         t = _snowflake_tasks.get(run_id)
         if t is not None:
             t.update(fields)
+        if fields.get("active") is False:
+            _evict_finished_tasks_locked()
 
 
 def _run_snowflake_task(run_id: str, payload: dict[str, Any], api_url: str, token: str, validator) -> None:
@@ -125,7 +148,11 @@ class _Handler(BaseHTTPRequestHandler):
         if not self._authorized():
             self._send(401, {"error": "unauthorized"})
             return
-        length = int(self.headers.get("Content-Length") or 0)
+        try:
+            length = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            self._send(400, {"error": "invalid_content_length"})
+            return
         if length <= 0 or length > 1_000_000:
             self._send(400, {"error": "invalid_body"})
             return
@@ -215,6 +242,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(422, {"ok": False, "error": "connection_config must be an object"})
             return
         with _snowflake_lock:
+            _evict_finished_tasks_locked()
             existing = _snowflake_tasks.get(run_id)
             if existing and existing.get("active"):
                 # Idempotent accept: the run is already being processed in this worker.

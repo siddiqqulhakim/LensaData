@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -108,5 +107,3 @@ func migrationsDir() string {
 	}
 	return "db/migrations"
 }
-
-var _ = errors.New

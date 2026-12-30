@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"syscall"
+	"time"
 
 	"lensadata/backend/internal/config"
 	"lensadata/backend/internal/database"
@@ -49,7 +50,9 @@ func main() {
 		logger.Error("job_worker_stopped_unexpectedly", "error", err)
 	}
 
-	if err := client.Stop(context.Background()); err != nil {
+	stopCtx, stopCancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer stopCancel()
+	if err := client.Stop(stopCtx); err != nil {
 		logger.Error("job_worker_stop_error", "error", err)
 	}
 }

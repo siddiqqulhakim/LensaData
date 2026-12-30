@@ -2,8 +2,6 @@ import type { components } from './schema'
 
 export type Schema = components['schemas']
 export type MeResponse = Schema['MeResponse']
-export type RoleBinding = Schema['RoleBinding']
-export type DomainPermission = Schema['DomainPermission']
 export type AdminOverview = Schema['AdminOverview']
 export type AdminUser = Schema['AdminUser']
 export type AdminRole = Schema['AdminRole']
@@ -15,7 +13,6 @@ export type CatalogAssetListResponse = Schema['CatalogAssetListResponse']
 export type CatalogAssetListItem = Schema['CatalogAssetListItem']
 export type CatalogAssetDetail = Schema['CatalogAssetDetail']
 export type CatalogSummary = Schema['CatalogSummary']
-export type LineageNode = Schema['LineageNode']
 export type LineageGraph = Schema['LineageGraph']
 export type GraphNode = Schema['GraphNode']
 
@@ -224,15 +221,9 @@ export const api = {
     ),
   glossaryRemoveLink: (id: string, linkId: string) =>
     request<void>(`/glossary/terms/${id}/links/${linkId}`, { method: 'DELETE' }),
-  classifications: () => request<{ classifications: Classification[] }>('/governance/classifications'),
   governanceUsers: () => request<{ users: { id: string; email: string; display_name: string; is_active?: boolean }[] }>('/governance/users'),
   governanceScorecard: (domain?: string) =>
     request<GovernanceScorecard>(`/governance/scorecard${toQuery({ domain })}`),
-  assetGovernanceRequest: (assetId: string, body: AssetGovernanceRequest) =>
-    request<ApprovalCreated>(`/catalog/assets/${assetId}/governance-requests`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
   approvals: (p: { status?: string; domain?: string; mine?: boolean; actionable_only?: boolean; limit?: number; offset?: number } = {}) =>
     request<ApprovalList>(`/approvals${toQuery({ ...p })}`),
   approval: (id: string) => request<ApprovalDetail>(`/approvals/${id}`),
@@ -249,13 +240,6 @@ export const api = {
   adminDomainPatch: (id: string, body: DomainPatch) =>
     request<AdminDomain>(`/admin/domains/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   adminDomainDelete: (id: string) => request<void>(`/admin/domains/${id}`, { method: 'DELETE' }),
-  adminBindingCreate: (userId: string, body: { role_name: string; domain_id?: string | null }) =>
-    request<{ id: string; user_id: string; role: string; domain_id: string | null }>(`/admin/users/${userId}/bindings`, {
-      method: 'POST',
-      body: JSON.stringify(body),
-    }),
-  adminBindingDelete: (userId: string, bindingId: string) =>
-    request<void>(`/admin/users/${userId}/bindings/${bindingId}`, { method: 'DELETE' }),
   ingestionRuns: (p: { limit?: number; offset?: number; source_type?: string; status?: string; service_id?: string; platform?: string } = {}) =>
     request<{ runs: IngestionRun[]; total: number; limit: number; offset: number }>(`/ingestion/runs${toQuery({ ...p })}`),
   ingestionRunLogs: (runId: string, p: { limit?: number; after_id?: number; tail?: boolean } = {}) =>
@@ -333,8 +317,6 @@ export const api = {
     ),
   assetQualitySummary: (id: string) =>
     request<QualitySummary>(`/catalog/assets/${id}/quality-summary`),
-  qualityAssertionsForFqn: (p: QualityListParams = {}) =>
-    request<QualityAssertionList>(`/quality/assertions${toQuery({ ...p })}`),
   assetProfile: (id: string) => request<AssetProfile>(`/catalog/assets/${id}/profile`),
   assetSecurity: (id: string) => request<AssetSecurityDetail>(`/catalog/assets/${id}/security`),
   assetSampleData: (id: string) => request<AssetSampleData>(`/catalog/assets/${id}/sample-data`),
@@ -370,8 +352,6 @@ export const api = {
   tagGroupPatch: (id: string, body: TagGroupPatch) =>
     request<TagGroup>(`/tag-groups/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   tagGroupDelete: (id: string) => request<void>(`/tag-groups/${id}`, { method: 'DELETE' }),
-  tags: (p: { group_id?: string; group_slug?: string; q?: string } = {}) =>
-    request<{ tags: Tag[] }>(`/tags${toQuery({ ...p })}`),
   tagCreate: (body: TagCreate) => request<Tag>('/tags', { method: 'POST', body: JSON.stringify(body) }),
   tagPatch: (id: string, body: TagPatch) =>
     request<Tag>(`/tags/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
@@ -388,15 +368,11 @@ export const api = {
 export type GlossaryTerm = Schema['GlossaryTerm']
 export type GlossaryTermList = Schema['GlossaryTermList']
 export type GlossaryTermDetail = Schema['GlossaryTermDetail']
-export type GlossaryTermLink = Schema['GlossaryTermLink']
-export type Classification = Schema['Classification']
 export type GovernanceScorecard = Schema['GovernanceScorecard']
 export type ApprovalList = Schema['ApprovalList']
-export type ApprovalRequestItem = Schema['ApprovalRequestItem']
 export type ApprovalDetail = Schema['ApprovalDetail']
 export type ApprovalStep = Schema['ApprovalStep']
 export type ApprovalCreated = Schema['ApprovalCreated']
-export type AssetGovernanceRequest = Schema['AssetGovernanceRequest']
 export type GlossaryTermCreate = Schema['GlossaryTermCreate']
 export type ImpactSummary = Schema['ImpactSummary']
 export type ImpactedAsset = Schema['ImpactSummary']['impacted_assets'][number]
@@ -404,7 +380,6 @@ export type AssetEditRequest = Schema['AssetEditRequest']
 export type QualityAssertion = Schema['QualityAssertion']
 export type QualityAssertionList = Schema['QualityAssertionList']
 export type QualitySummary = Schema['QualitySummary']
-export type DqCurrentScore = Schema['DqCurrentScore']
 export type DqScoreListResponse = Schema['DqScoreListResponse']
 export type AssetDqScoreResponse = Schema['AssetDqScoreResponse']
 export type MarketplaceProductCard = Schema['MarketplaceProductCard']
@@ -414,9 +389,6 @@ export type MarketplaceProductLineageResponse = Schema['MarketplaceProductLineag
 export type MarketplaceProductSampleDataResponse = Schema['MarketplaceProductSampleDataResponse']
 export type AssetProfile = Schema['AssetProfile']
 export type AssetSecurityDetail = Schema['AssetSecurityDetail']
-export type AssetSecuritySummary = Schema['AssetSecuritySummary']
-export type AssetPolicy = Schema['AssetPolicy']
-export type AssetGrant = Schema['AssetGrant']
 export type SemanticViewMetadata = Schema['SemanticViewMetadata']
 export type AssetSampleData = Schema['AssetSampleData']
 export type AssetSampleQuery = Schema['AssetSampleQuery']

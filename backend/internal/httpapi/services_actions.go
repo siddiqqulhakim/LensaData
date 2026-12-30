@@ -1,0 +1,378 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	sqlcdb "lensadata/backend/internal/db"
+	"lensadata/backend/internal/jobs"
+)
+
+type serviceTestResponse struct {
+	OK           bool             `json:"ok"`
+	Message      string           `json:"message"`
+	Capabilities map[string]any   `json:"capabilities"`
+	Logs         []map[string]any `json:"logs,omitempty"`
+}
+
+type serviceRunResponse struct {
+	RunID  string `json:"run_id"`
+	JobID  int64  `json:"job_id"`
+	Status string `json:"status"`
+}
+
+type serviceRunRequest struct {
+	Resume bool `json:"resume"`
+}
+
+type serviceTestConfigReq struct {
+	Name             string            `json:"name"`
+	Platform         string            `json:"platform"`
+	ConnectionConfig json.RawMessage   `json:"connection_config"`
+	Credentials      map[string]string `json:"credentials"`
+	// ServiceID is optional: when credentials are left blank on Edit, the stored
+	// encrypted credentials for this service are used for the test.
+	ServiceID string `json:"service_id"`
+}
+
+func (s *Server) callWorker(ctx context.Context, path string, payload any, timeout time.Duration) (int, []byte, error) {
+	body, _ := json.Marshal(payload)
+	url := strings.TrimRight(s.cfg.IngestionWorkerURL, "/") + path
+	callCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	req, err := http.NewRequestWithContext(callCtx, http.MethodPost, url, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Authorization", "Bearer "+s.cfg.IngestionServiceToken)
+	client := s.httpClient
+	if client == nil {
+		client = &http.Client{}
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	out, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	return resp.StatusCode, out, nil
+}
+
+func (s *Server) handleTestService(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireIngestionRun(w, r)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid service id")
+		return
+	}
+	ctx := r.Context()
+	row, qerr := s.pool.Queries.GetServiceByID(ctx, pgUUID(id))
+	if qerr != nil {
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			WriteError(w, r, http.StatusNotFound, "not_found", "Service not found")
+			return
+		}
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load service")
+		return
+	}
+	if row.Platform != "snowflake" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Connection test is only supported for snowflake services")
+		return
+	}
+	var cfg map[string]any
+	_ = json.Unmarshal(row.ConnectionConfig, &cfg)
+	cfg = s.workerConfig(cfg, s.loadSecrets(ctx, row.ID))
+	res := s.runWorkerTest(ctx, cfg, row.Name, uuidString(row.ID))
+	testStatus := "error"
+	var msgText string
+	if res.OK {
+		testStatus = "ok"
+	} else {
+		msgText = res.Message
+	}
+	if len(msgText) > 1000 {
+		msgText = msgText[:1000]
+	}
+	testResultJSON, _ := json.Marshal(res)
+	_, _ = s.pool.Queries.UpdateServiceTestResult(ctx, sqlcdb.UpdateServiceTestResultParams{
+		Status: pgtype.Text{String: testStatus, Valid: true}, Message: pgtype.Text{String: msgText, Valid: msgText != ""},
+		LastTestResult: testResultJSON, ID: row.ID,
+	})
+	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.tested", "service", uuidString(row.ID), map[string]any{
+		"status": testStatus,
+	}))
+	WriteJSON(w, http.StatusOK, res)
+}
+
+// handleTestServiceConfig tests a connection using the submitted config without
+// persisting anything (no service create/update, no last_test_* update, no audit).
+func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireIngestionRun(w, r); !ok {
+		return
+	}
+	var req serviceTestConfigReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid JSON body")
+		return
+	}
+	platform := strings.ToLower(strings.TrimSpace(req.Platform))
+	if platform == "" {
+		platform = "snowflake"
+	}
+	if platform != "snowflake" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Connection test is only supported for snowflake services")
+		return
+	}
+	cfg, cfgErr := parseConnectionConfig(req.ConnectionConfig)
+	if cfgErr != nil {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", cfgErr.Error())
+		return
+	}
+	creds := extractCredentials(req.Credentials)
+	for _, k := range credentialKeys {
+		if v, ok := cfg[k].(string); ok && strings.TrimSpace(v) != "" {
+			if _, set := creds[k]; !set {
+				creds[k] = strings.TrimSpace(v)
+			}
+		}
+	}
+	if len(creds) == 0 && strings.TrimSpace(req.ServiceID) != "" {
+		if sid, perr := uuid.Parse(strings.TrimSpace(req.ServiceID)); perr == nil {
+			creds = s.decryptServiceCredentials(s.loadSecrets(r.Context(), pgUUID(sid)))
+		}
+	}
+	cfg = sanitizeServiceConfig(cfg)
+	if msg := validateSnowflakeConfig(cfg); msg != "" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+		return
+	}
+	if msg := validateCredentialsForAuth(cfg, creds, nil); msg != "" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+		return
+	}
+	// Ephemeral test: credentials are passed in memory to the worker only.
+	for k, v := range creds {
+		cfg[k] = v
+	}
+	res := s.runWorkerTest(r.Context(), cfg, strings.TrimSpace(req.Name), "")
+	WriteJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) runWorkerTest(ctx context.Context, cfg map[string]any, name, serviceID string) serviceTestResponse {
+	t0 := time.Now()
+	status, respBody, callErr := s.callWorker(ctx, "/internal/test-snowflake", map[string]any{
+		"service_id":        serviceID,
+		"name":              name,
+		"connection_config": cfg,
+	}, 60*time.Second)
+	res := serviceTestResponse{OK: false, Message: "", Capabilities: map[string]any{}}
+	if callErr != nil {
+		res.Message = "Worker unreachable: " + callErr.Error()
+	} else if status >= 300 {
+		res.Message = fmt.Sprintf("Worker returned %d: %s", status, strings.TrimSpace(string(respBody)))
+	} else {
+		var parsed serviceTestResponse
+		if uerr := json.Unmarshal(respBody, &parsed); uerr == nil {
+			res = parsed
+			if res.Capabilities == nil {
+				res.Capabilities = map[string]any{}
+			}
+		} else {
+			res.Message = "Invalid worker response"
+		}
+	}
+	res.Capabilities["duration_ms"] = time.Since(t0).Milliseconds()
+	s.mirrorTestLogs(serviceID, name, res)
+	return res
+}
+
+// mirrorTestLogs copies test-connection debug entries into the API container log
+// at their real level (the worker only sees its own LOG_LEVEL). The same entries
+// are already returned to the caller in the /test response for the modal viewer.
+func (s *Server) mirrorTestLogs(serviceID, name string, res serviceTestResponse) {
+	if s.logger == nil {
+		return
+	}
+	for _, entry := range res.Logs {
+		lvl, _ := entry["level"].(string)
+		msg, _ := entry["message"].(string)
+		extraRaw, _ := entry["extra"].(map[string]any)
+		args := []any{"service_id", serviceID, "service", name}
+		for k, v := range extraRaw {
+			args = append(args, k, v)
+		}
+		switch strings.ToLower(lvl) {
+		case "debug":
+			s.logger.Debug("snowflake_test_log", append([]any{"event", msg}, args...)...)
+		case "warning", "warn":
+			s.logger.Warn("snowflake_test_log", append([]any{"event", msg}, args...)...)
+		case "error":
+			s.logger.Error("snowflake_test_log", append([]any{"event", msg}, args...)...)
+		default:
+			s.logger.Info("snowflake_test_log", append([]any{"event", msg}, args...)...)
+		}
+	}
+}
+
+func (s *Server) handleRunService(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireIngestionRun(w, r)
+	if !ok {
+		return
+	}
+	id, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid service id")
+		return
+	}
+	ctx := r.Context()
+	row, qerr := s.pool.Queries.GetServiceByID(ctx, pgUUID(id))
+	if qerr != nil {
+		if errors.Is(qerr, pgx.ErrNoRows) {
+			WriteError(w, r, http.StatusNotFound, "not_found", "Service not found")
+			return
+		}
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load service")
+		return
+	}
+	if row.Platform != "snowflake" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Run Now is only supported for snowflake services (use Upload Artifacts for dbt)")
+		return
+	}
+	if !row.IsEnabled {
+		WriteError(w, r, http.StatusConflict, "conflict", "Service is disabled")
+		return
+	}
+	if s.snowflakeRunEnqueue == nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
+		return
+	}
+	var reqBody serviceRunRequest
+	_ = json.NewDecoder(r.Body).Decode(&reqBody)
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to start transaction")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := sqlcdb.New(tx)
+
+	// Single-flight per service: refuse a second concurrent run while one is queued/running.
+	active, aerr := q.HasActiveServiceIngestionRun(ctx, row.ID)
+	if aerr != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to check active runs")
+		return
+	}
+	if active {
+		WriteError(w, r, http.StatusConflict, "conflict", "An ingestion run is already queued or running for this service")
+		return
+	}
+
+	// Resume: reuse a failed/partial run of this service and continue from its checkpoint.
+	runID := "sf-" + uuid.NewString()
+	status := "running"
+	fresh := false
+	if reqBody.Resume {
+		if prev, perr := q.GetResumableServiceRun(ctx, row.ID); perr == nil && strings.TrimSpace(prev.RunID) != "" {
+			runID = prev.RunID
+			status = "running"
+			fresh = true
+			if _, rerr := q.RequeueRunForResume(ctx, runID); rerr != nil {
+				WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to reset run for resume")
+				return
+			}
+		}
+	}
+	if !fresh {
+		if _, cerr := q.CreateServiceIngestionRun(ctx, sqlcdb.CreateServiceIngestionRunParams{
+			SourceType: "snowflake", RunID: runID, Producer: "lensadata-ui", Status: "running",
+			ServiceID: row.ID, TriggeredBy: pgUUID(user.ID), Summary: []byte("{}"),
+		}); cerr != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to record ingestion run")
+			return
+		}
+	}
+	var cfg map[string]any
+	_ = json.Unmarshal(row.ConnectionConfig, &cfg)
+	s.attachLineageWatermarks(ctx, row.ID, cfg)
+	args := jobs.SnowflakeIngestArgs{
+		RunID: runID, ServiceID: uuidString(row.ID), ServiceName: row.Name,
+		Config: cfg, SecretsEnc: base64.StdEncoding.EncodeToString(s.loadSecrets(ctx, row.ID)),
+		Fresh: fresh,
+	}
+	jobID, jerr := s.snowflakeRunEnqueue(ctx, tx, args)
+	if jerr != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to enqueue ingestion job")
+		return
+	}
+	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.run_requested", "service", uuidString(row.ID), map[string]any{
+		"run_id": runID, "job_id": jobID, "resume": reqBody.Resume,
+	}))
+	if cerr := tx.Commit(ctx); cerr != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
+		return
+	}
+	WriteJSON(w, http.StatusAccepted, serviceRunResponse{RunID: runID, JobID: jobID, Status: status})
+}
+
+// attachLineageWatermarks injects the service's persisted query/access history
+// watermarks into the worker connection_config so history phases run
+// incrementally (only rows newer than the last completed window).
+func (s *Server) attachLineageWatermarks(ctx context.Context, serviceID pgtype.UUID, cfg map[string]any) {
+	if cfg == nil {
+		return
+	}
+	wm, err := s.pool.Queries.GetServiceLineageWatermarks(ctx, serviceID)
+	if err != nil {
+		return
+	}
+	if wm.QueryHistoryWatermark.Valid {
+		cfg["query_history_watermark"] = wm.QueryHistoryWatermark.Time.UTC().Format(time.RFC3339)
+	}
+	if wm.AccessHistoryWatermark.Valid {
+		cfg["access_history_watermark"] = wm.AccessHistoryWatermark.Time.UTC().Format(time.RFC3339)
+	}
+}
+
+// resolveUploadService resolves service_id -> FQN prefix (target service if any).
+func (s *Server) resolveUploadService(ctx context.Context, serviceIDRaw, explicitServiceName, platform string) (pgtype.UUID, string, error) {
+	if strings.TrimSpace(serviceIDRaw) != "" {
+		sid, err := uuid.Parse(strings.TrimSpace(serviceIDRaw))
+		if err != nil {
+			return pgtype.UUID{}, "", errors.New("invalid service_id")
+		}
+		svc, serr := s.pool.Queries.GetServiceTarget(ctx, pgUUID(sid))
+		if serr != nil {
+			if errors.Is(serr, pgx.ErrNoRows) {
+				return pgtype.UUID{}, "", errors.New("service not found")
+			}
+			return pgtype.UUID{}, "", serr
+		}
+		name := svc.Name
+		if svc.TargetServiceName.Valid {
+			name = svc.TargetServiceName.String
+		}
+		return svc.ID, strings.ToLower(name), nil
+	}
+	name := strings.ToLower(strings.TrimSpace(explicitServiceName))
+	if name == "" && platform == "snowflake" {
+		name = "amman_snowflake"
+	}
+	return pgtype.UUID{}, name, nil
+}

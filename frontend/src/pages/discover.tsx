@@ -5,6 +5,7 @@ import { Check, ChevronDown, Database, Filter, LayoutGrid, List, Layers, Lock, S
 import { api, ApiError } from '@/api/client'
 import type { CatalogAssetListItem, CatalogListParams } from '@/api/client'
 import { useAuth, useHasPermissionAnywhere } from '@/hooks/auth'
+import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { Badge, Button, Input } from '@/components/ui'
 import { SelectMenu, TagChip } from '@/components/ui/pickers'
 import { certificationBadgeClass, domainBadgeClass, piiBadgeClass, policyKindBadgeClass, runStatusBadgeClass, secureBadgeClass, sourceOriginBadgeClass, tierBadgeClass, typeBadgeClass } from '@/lib/badges'
@@ -164,7 +165,7 @@ export default function DiscoverPage() {
   const { me } = useAuth()
   const canRead = useHasPermissionAnywhere('metadata:read')
   const readDomains = me?.domain_permissions.filter((d) => d.permissions.includes('metadata:read')) ?? []
-  const tagGroups = useQuery({ queryKey: ['tag-groups'], queryFn: api.tagGroups, enabled: canRead, retry: false })
+  const tagGroups = useQuery({ queryKey: ['tag-groups'], queryFn: api.tagGroups, enabled: canRead, staleTime: 5 * 60_000, retry: false })
   const [params, setParams] = useSearchParams()
   const [filtersOpen, setFiltersOpen] = useState(false)
   const [view, setView] = useState<'grid' | 'list'>(() => {
@@ -195,6 +196,7 @@ export default function DiscoverPage() {
   const pageSize = 25
 
   const [qInput, setQInput] = useState(q)
+  const debouncedQInput = useDebouncedValue(qInput, 300)
   const [serviceInput, setServiceInput] = useState(service)
   const [databaseInput, setDatabaseInput] = useState(database)
   const [schemaInput, setSchemaInput] = useState(schemaName)
@@ -208,17 +210,14 @@ export default function DiscoverPage() {
   useEffect(() => { setSchemaInput(schemaName) }, [schemaName])
   useEffect(() => { setDataProductInput(dataProduct) }, [dataProduct])
   useEffect(() => {
-    const t = setTimeout(() => {
-      if (qInput !== q) {
-        const next = new URLSearchParams(params)
-        if (qInput.trim()) next.set('q', qInput.trim())
-        else next.delete('q')
-        next.delete('offset')
-        setParams(next, { replace: true })
-      }
-    }, 300)
-    return () => clearTimeout(t)
-  }, [qInput, q, params, setParams])
+    if (debouncedQInput !== q) {
+      const next = new URLSearchParams(params)
+      if (debouncedQInput.trim()) next.set('q', debouncedQInput.trim())
+      else next.delete('q')
+      next.delete('offset')
+      setParams(next, { replace: true })
+    }
+  }, [debouncedQInput, q, params, setParams])
 
   const setFilter = (key: string, value: string) => {
     const next = new URLSearchParams(params)

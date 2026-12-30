@@ -6,10 +6,6 @@ FROM users WHERE id = $1;
 SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at
 FROM users WHERE email = $1;
 
--- name: ListActiveUsers :many
-SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at
-FROM users WHERE is_active = TRUE ORDER BY email;
-
 -- name: ListUsersWithRoles :many
 SELECT u.id, u.email, u.display_name, u.is_active,
        COALESCE(array_agg(DISTINCT r.name) FILTER (WHERE r.name IS NOT NULL), '{}')::text[] AS roles
@@ -27,23 +23,14 @@ LEFT JOIN domains d ON d.id = b.domain_id
 WHERE b.user_id = $1
 ORDER BY r.name, d.slug NULLS FIRST;
 
--- name: GetPermissionsForUser :many
--- Permission efektif global: semua permission dari binding global (domain_id IS NULL).
-SELECT DISTINCT p.code
+-- name: ListRolePermissionsForUser :many
+SELECT DISTINCT r.name AS role_name, p.code
 FROM user_role_bindings b
-JOIN role_permissions rp ON rp.role_id = b.role_id
+JOIN roles r ON r.id = b.role_id
+JOIN role_permissions rp ON rp.role_id = r.id
 JOIN permissions p ON p.id = rp.permission_id
-WHERE b.user_id = $1 AND b.domain_id IS NULL
-ORDER BY p.code;
-
--- name: GetPermissionsForUserInDomain :many
--- Union permission dari binding global dan binding domain yang cocok.
-SELECT DISTINCT p.code
-FROM user_role_bindings b
-JOIN role_permissions rp ON rp.role_id = b.role_id
-JOIN permissions p ON p.id = rp.permission_id
-WHERE b.user_id = $1 AND (b.domain_id IS NULL OR b.domain_id = $2)
-ORDER BY p.code;
+WHERE b.user_id = $1
+ORDER BY r.name, p.code;
 
 -- name: GetDomainPermissionsForUser :many
 -- Effective permissions per domain (semua domain yang ada) untuk user.
@@ -72,14 +59,6 @@ FROM user_role_bindings b
 JOIN roles r ON r.id = b.role_id
 LEFT JOIN domains d ON d.id = b.domain_id
 ORDER BY b.user_id, r.name, d.slug NULLS FIRST;
-
--- name: GetPermissionsForRole :many
-SELECT p.code
-FROM role_permissions rp
-JOIN permissions p ON p.id = rp.permission_id
-JOIN roles r ON r.id = rp.role_id
-WHERE r.name = $1
-ORDER BY p.code;
 
 -- name: ListDomains :many
 SELECT id, slug, name, description, created_at FROM domains ORDER BY slug;

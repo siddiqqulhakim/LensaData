@@ -212,7 +212,7 @@ def parse_query_record(
     target_columns = _target_columns(parsed)
     if not target_columns and schema:
         target_columns = expand_target_columns(
-            record.query_text, dialect=dialect, schema=schema,
+            record.query_text, dialect=dialect, schema=schema, parsed=parsed,
         )
     target_columns = [c.lower() for c in target_columns]
 
@@ -249,13 +249,15 @@ def parse_query_record(
         "columns": [{"name": c} for c in target_columns],
     }
 
-    table_edges = extract_table_edges(record.query_text, self_asset, resolve_base, dialect=dialect)
+    table_edges = extract_table_edges(record.query_text, self_asset, resolve_base, dialect=dialect, parsed=parsed)
     if isinstance(parsed, exp.Merge):
         col_edges = _merge_column_edges(parsed, self_asset, resolve_base, dialect)
     elif isinstance(parsed, exp.Update):
         col_edges = _update_column_edges(parsed, self_asset, resolve_base)
     else:
-        col_edges = extract_column_edges(record.query_text, self_asset, resolve_base, dialect=dialect, schema=schema)
+        col_edges = extract_column_edges(
+            record.query_text, self_asset, resolve_base, dialect=dialect, schema=schema, parsed=parsed,
+        )
 
     out_table_edges: list[dict[str, Any]] = []
     for e in table_edges:

@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { lazy, Suspense, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { BarChart3, CheckCircle2, ChevronLeft, ChevronRight, Plus, Search } from 'lucide-react'
@@ -6,11 +6,12 @@ import { api, ApiError } from '@/api/client'
 import { useAuth, useHasPermissionAnywhere } from '@/hooks/auth'
 import { Badge, Button, Card, CardContent, Input } from '@/components/ui'
 import { SelectMenu } from '@/components/ui/pickers'
-import QualityExplorer from '@/components/quality-explorer'
 import Modal from '@/components/modal'
 import { ForbiddenPage } from '@/pages/errors'
 import { qualityStatusBadgeClass, sourceOriginBadgeClass } from '@/lib/badges'
 import { formatDateTime } from '@/lib/utils'
+
+const QualityExplorer = lazy(() => import('@/components/quality-explorer'))
 
 const TYPES = ['freshness', 'row_count_min', 'not_null', 'unique', 'schema_drift', 'custom']
 const STATUSES = ['pass', 'fail', 'warn', 'error', 'skipped', 'not_run', 'unknown']
@@ -209,7 +210,9 @@ export default function QualityPage() {
       </div>
 
       {activeTab === 'assertions' ? (
-        <QualityExplorer showAssetColumn />
+        <Suspense fallback={<div className="p-6 text-sm text-slate-500">Loading quality assertions…</div>}>
+          <QualityExplorer showAssetColumn />
+        </Suspense>
       ) : (
         <div className="space-y-4">
           {/* KPI Strip */}

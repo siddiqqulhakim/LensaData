@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/subtle"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -13,8 +12,6 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"lensadata/backend/internal/auth"
-	"lensadata/backend/internal/authz"
 	sqlcdb "lensadata/backend/internal/db"
 	"lensadata/backend/internal/jobs"
 )
@@ -23,7 +20,6 @@ type runProgressPostReq struct {
 	Progress       map[string]any `json:"progress"`
 	Status         string         `json:"status,omitempty"`
 	CheckpointPath string         `json:"checkpoint_path,omitempty"`
-	Warnings       []string       `json:"warnings,omitempty"`
 	// Optional per-service incremental watermarks reported by the worker when a
 	// query/access history phase finishes (RFC3339 UTC timestamps).
 	QueryHistoryWatermark  string `json:"query_history_watermark,omitempty"`
@@ -33,9 +29,7 @@ type runProgressPostReq struct {
 // handlePostRunProgress receives stateful Snowflake ingest progress from the
 // ingestion worker (service-token auth, same contract as /ingestion/events).
 func (s *Server) handlePostRunProgress(w http.ResponseWriter, r *http.Request) {
-	provided := bearerToken(r)
-	expected := s.cfg.IngestionServiceToken
-	if provided == "" || expected == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+	if !verifyServiceToken(r, s.cfg.IngestionServiceToken) {
 		WriteError(w, r, http.StatusUnauthorized, "unauthorized", "Invalid service token")
 		return
 	}
@@ -100,18 +94,14 @@ func (s *Server) handlePostRunProgress(w http.ResponseWriter, r *http.Request) {
 	if status == "completed" || status == "failed" || status == "partial" {
 		// The ingestion worker reports terminal states for resumed/async runs that
 		// the job-worker is also polling; keep finished_at/error in sync.
-		q := s.pool.Queries
 		var em pgtype.Text
 		if status != "completed" {
 			if msg, ok := req.Progress["error"].(string); ok && msg != "" {
 				em = pgtype.Text{String: msg, Valid: true}
 			}
 		}
-		var fin pgtype.Timestamptz
-		if status == "completed" || status == "failed" || status == "partial" {
-			fin = pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
-		}
-		_, _ = q.UpdateIngestionRunState(r.Context(), sqlcdb.UpdateIngestionRunStateParams{
+		fin := pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
+		_, _ = s.pool.Queries.UpdateIngestionRunState(r.Context(), sqlcdb.UpdateIngestionRunStateParams{
 			Status: status, ErrorMessage: em, FinishedAt: fin, RunID: runID,
 		})
 	}
@@ -121,13 +111,7 @@ func (s *Server) handlePostRunProgress(w http.ResponseWriter, r *http.Request) {
 // handleGetRunProgress returns the stored progress for one ingestion run.
 // Session auth, same permissions as the run list/logs.
 func (s *Server) handleGetRunProgress(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
-	if !ok {
-		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
-		return
-	}
-	if !authz.Can(user.Subject, "ingestion:run", nil) && !authz.Can(user.Subject, "admin:manage", nil) {
-		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: ingestion:run")
+	if _, ok := s.requireIngestionRun(w, r); !ok {
 		return
 	}
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))

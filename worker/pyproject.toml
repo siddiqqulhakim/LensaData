@@ -1,7 +1,7 @@
 [project]
 name = "metadata-worker"
 version = "0.1.0"
-description = "LensaData ingestion worker skeleton (Fase 0)"
+description = "LensaData metadata ingestion worker"
 requires-python = ">=3.12"
 dependencies = [
     "cryptography>=43.0.0",

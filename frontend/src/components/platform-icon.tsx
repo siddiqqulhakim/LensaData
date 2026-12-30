@@ -1,28 +1,8 @@
 import snowflakeLogo from '@/assets/platforms/snowflake.svg'
 import dbtLogo from '@/assets/platforms/dbt.svg'
 import { BarChart3, Cloud, Database, Flame, Layers } from 'lucide-react'
+import { platformLabel } from '@/lib/platforms'
 import { cn } from '@/lib/utils'
-
-const PLATFORM_LABELS: Record<string, string> = {
-  snowflake: 'Snowflake',
-  dbt: 'dbt',
-  powerbi: 'Power BI',
-  power_bi: 'Power BI',
-  postgres: 'PostgreSQL',
-  postgresql: 'PostgreSQL',
-  bigquery: 'BigQuery',
-  databricks: 'Databricks',
-  spark: 'Spark',
-  tableau: 'Tableau',
-  looker: 'Looker',
-  duckdb: 'DuckDB',
-}
-
-export function platformLabel(platform?: string | null): string {
-  const key = (platform ?? '').trim().toLowerCase()
-  if (!key) return 'Unknown'
-  return PLATFORM_LABELS[key] ?? key.charAt(0).toUpperCase() + key.slice(1)
-}
 
 /**
  * Renders the official platform mark (Snowflake / dbt) or a recognizable icon

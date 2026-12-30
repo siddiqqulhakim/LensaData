@@ -11,21 +11,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
-const clearSnowflakeColumnFlagsForAsset = `-- name: ClearSnowflakeColumnFlagsForAsset :execrows
-UPDATE catalog_columns
-SET is_primary_key = false, is_foreign_key = false, foreign_key_ref = NULL
-WHERE asset_id = $1
-`
-
-// Reset structural flags before applying a fresh Snowflake snapshot for the asset.
-func (q *Queries) ClearSnowflakeColumnFlagsForAsset(ctx context.Context, assetID pgtype.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, clearSnowflakeColumnFlagsForAsset, assetID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const countAssetGrantsByAssetID = `-- name: CountAssetGrantsByAssetID :one
 SELECT count(*)::int AS total FROM asset_grants WHERE asset_id = $1
 `
@@ -220,17 +205,6 @@ func (q *Queries) DeleteStaleAssetPolicies(ctx context.Context, arg DeleteStaleA
 	return result.RowsAffected(), nil
 }
 
-const getCatalogAssetIDByKeyLower = `-- name: GetCatalogAssetIDByKeyLower :one
-SELECT id FROM catalog_assets WHERE lower(asset_key) = lower($1)
-`
-
-func (q *Queries) GetCatalogAssetIDByKeyLower(ctx context.Context, lower string) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, getCatalogAssetIDByKeyLower, lower)
-	var id pgtype.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const getCatalogAssetOriginsByID = `-- name: GetCatalogAssetOriginsByID :one
 SELECT source_origin FROM catalog_assets WHERE id = $1
 `
@@ -240,125 +214,6 @@ func (q *Queries) GetCatalogAssetOriginsByID(ctx context.Context, id pgtype.UUID
 	var source_origin []string
 	err := row.Scan(&source_origin)
 	return source_origin, err
-}
-
-const getCatalogAssetServiceInfo = `-- name: GetCatalogAssetServiceInfo :one
-
-SELECT a.id, a.asset_key, a.service_id, a.service_name, a.platform,
-       a.domain_id, a.domain_source, a.owner_user_id,
-       a.description, a.deleted_in_source_at, a.last_seen_run_id,
-       a.manual_overrides
-FROM catalog_assets a WHERE a.id = $1
-`
-
-type GetCatalogAssetServiceInfoRow struct {
-	ID                pgtype.UUID        `json:"id"`
-	AssetKey          string             `json:"asset_key"`
-	ServiceID         pgtype.UUID        `json:"service_id"`
-	ServiceName       string             `json:"service_name"`
-	Platform          string             `json:"platform"`
-	DomainID          pgtype.UUID        `json:"domain_id"`
-	DomainSource      string             `json:"domain_source"`
-	OwnerUserID       pgtype.UUID        `json:"owner_user_id"`
-	Description       string             `json:"description"`
-	DeletedInSourceAt pgtype.Timestamptz `json:"deleted_in_source_at"`
-	LastSeenRunID     pgtype.Text        `json:"last_seen_run_id"`
-	ManualOverrides   []string           `json:"manual_overrides"`
-}
-
-// ============================================================
-// Account / catalog asset lookups for services
-// ============================================================
-func (q *Queries) GetCatalogAssetServiceInfo(ctx context.Context, id pgtype.UUID) (GetCatalogAssetServiceInfoRow, error) {
-	row := q.db.QueryRow(ctx, getCatalogAssetServiceInfo, id)
-	var i GetCatalogAssetServiceInfoRow
-	err := row.Scan(
-		&i.ID,
-		&i.AssetKey,
-		&i.ServiceID,
-		&i.ServiceName,
-		&i.Platform,
-		&i.DomainID,
-		&i.DomainSource,
-		&i.OwnerUserID,
-		&i.Description,
-		&i.DeletedInSourceAt,
-		&i.LastSeenRunID,
-		&i.ManualOverrides,
-	)
-	return i, err
-}
-
-const getCatalogColumnByLowerName = `-- name: GetCatalogColumnByLowerName :one
-
-SELECT id, name, description, meta, data_type, ordinal_position, tags,
-       is_nullable, default_value, is_primary_key, is_foreign_key, foreign_key_ref
-FROM catalog_columns
-WHERE asset_id = $1 AND lower(name) = lower($2::text)
-`
-
-type GetCatalogColumnByLowerNameParams struct {
-	AssetID pgtype.UUID `json:"asset_id"`
-	Name    string      `json:"name"`
-}
-
-type GetCatalogColumnByLowerNameRow struct {
-	ID              pgtype.UUID `json:"id"`
-	Name            string      `json:"name"`
-	Description     string      `json:"description"`
-	Meta            []byte      `json:"meta"`
-	DataType        pgtype.Text `json:"data_type"`
-	OrdinalPosition pgtype.Int4 `json:"ordinal_position"`
-	Tags            []string    `json:"tags"`
-	IsNullable      pgtype.Bool `json:"is_nullable"`
-	DefaultValue    pgtype.Text `json:"default_value"`
-	IsPrimaryKey    bool        `json:"is_primary_key"`
-	IsForeignKey    bool        `json:"is_foreign_key"`
-	ForeignKeyRef   []byte      `json:"foreign_key_ref"`
-}
-
-// ============================================================
-// Snowflake column upsert (case-insensitive name)
-// ============================================================
-func (q *Queries) GetCatalogColumnByLowerName(ctx context.Context, arg GetCatalogColumnByLowerNameParams) (GetCatalogColumnByLowerNameRow, error) {
-	row := q.db.QueryRow(ctx, getCatalogColumnByLowerName, arg.AssetID, arg.Name)
-	var i GetCatalogColumnByLowerNameRow
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Description,
-		&i.Meta,
-		&i.DataType,
-		&i.OrdinalPosition,
-		&i.Tags,
-		&i.IsNullable,
-		&i.DefaultValue,
-		&i.IsPrimaryKey,
-		&i.IsForeignKey,
-		&i.ForeignKeyRef,
-	)
-	return i, err
-}
-
-const getCatalogColumnIDByLowerName = `-- name: GetCatalogColumnIDByLowerName :one
-SELECT id, name FROM catalog_columns WHERE asset_id = $1 AND lower(name) = lower($2::text)
-`
-
-type GetCatalogColumnIDByLowerNameParams struct {
-	AssetID pgtype.UUID `json:"asset_id"`
-	Name    string      `json:"name"`
-}
-
-type GetCatalogColumnIDByLowerNameRow struct {
-	ID   pgtype.UUID `json:"id"`
-	Name string      `json:"name"`
-}
-
-func (q *Queries) GetCatalogColumnIDByLowerName(ctx context.Context, arg GetCatalogColumnIDByLowerNameParams) (GetCatalogColumnIDByLowerNameRow, error) {
-	row := q.db.QueryRow(ctx, getCatalogColumnIDByLowerName, arg.AssetID, arg.Name)
-	var i GetCatalogColumnIDByLowerNameRow
-	err := row.Scan(&i.ID, &i.Name)
-	return i, err
 }
 
 const getIngestionRunProgress = `-- name: GetIngestionRunProgress :one
@@ -566,29 +421,6 @@ func (q *Queries) GetServiceByName(ctx context.Context, name string) (GetService
 	return i, err
 }
 
-const getServiceIDByName = `-- name: GetServiceIDByName :one
-SELECT id, name, platform, target_service_id FROM services WHERE name = lower($1::text)
-`
-
-type GetServiceIDByNameRow struct {
-	ID              pgtype.UUID `json:"id"`
-	Name            string      `json:"name"`
-	Platform        string      `json:"platform"`
-	TargetServiceID pgtype.UUID `json:"target_service_id"`
-}
-
-func (q *Queries) GetServiceIDByName(ctx context.Context, name string) (GetServiceIDByNameRow, error) {
-	row := q.db.QueryRow(ctx, getServiceIDByName, name)
-	var i GetServiceIDByNameRow
-	err := row.Scan(
-		&i.ID,
-		&i.Name,
-		&i.Platform,
-		&i.TargetServiceID,
-	)
-	return i, err
-}
-
 const getServiceLineageWatermarks = `-- name: GetServiceLineageWatermarks :one
 SELECT query_history_watermark, access_history_watermark
 FROM services WHERE id = $1::uuid
@@ -643,29 +475,6 @@ func (q *Queries) GetServiceTarget(ctx context.Context, id pgtype.UUID) (GetServ
 		&i.TargetServiceID,
 		&i.TargetServiceName,
 		&i.TargetPlatform,
-	)
-	return i, err
-}
-
-const getTagByFqnAny = `-- name: GetTagByFqnAny :one
-SELECT id, fqn, name, slug FROM tags WHERE lower(fqn) = lower($1::text)
-`
-
-type GetTagByFqnAnyRow struct {
-	ID   pgtype.UUID `json:"id"`
-	Fqn  string      `json:"fqn"`
-	Name string      `json:"name"`
-	Slug string      `json:"slug"`
-}
-
-func (q *Queries) GetTagByFqnAny(ctx context.Context, fqn string) (GetTagByFqnAnyRow, error) {
-	row := q.db.QueryRow(ctx, getTagByFqnAny, fqn)
-	var i GetTagByFqnAnyRow
-	err := row.Scan(
-		&i.ID,
-		&i.Fqn,
-		&i.Name,
-		&i.Slug,
 	)
 	return i, err
 }
@@ -891,30 +700,6 @@ func (q *Queries) ListCatalogAssetsByServiceForStale(ctx context.Context, arg Li
 			return nil, err
 		}
 		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listCatalogColumnNamesForAsset = `-- name: ListCatalogColumnNamesForAsset :many
-SELECT lower(name) AS name FROM catalog_columns WHERE asset_id = $1
-`
-
-func (q *Queries) ListCatalogColumnNamesForAsset(ctx context.Context, assetID pgtype.UUID) ([]string, error) {
-	rows, err := q.db.Query(ctx, listCatalogColumnNamesForAsset, assetID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var name string
-		if err := rows.Scan(&name); err != nil {
-			return nil, err
-		}
-		items = append(items, name)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
@@ -1217,24 +1002,6 @@ func (q *Queries) MarkMaskedColumnsForAsset(ctx context.Context, assetID pgtype.
 	return result.RowsAffected(), nil
 }
 
-const markOrphanSnowflakeRunsFailed = `-- name: MarkOrphanSnowflakeRunsFailed :execrows
-UPDATE ingestion_runs
-SET status = 'failed',
-    error_message = $1,
-    finished_at = now()
-WHERE source_type = 'snowflake'
-  AND status = 'running'
-  AND started_at < now() - interval '6 hours'
-`
-
-func (q *Queries) MarkOrphanSnowflakeRunsFailed(ctx context.Context, errorMessage pgtype.Text) (int64, error) {
-	result, err := q.db.Exec(ctx, markOrphanSnowflakeRunsFailed, errorMessage)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const requeueRunForResume = `-- name: RequeueRunForResume :execrows
 UPDATE ingestion_runs
 SET status = 'running',
@@ -1261,22 +1028,6 @@ WHERE asset_id = $1::uuid AND is_masked = true
 
 func (q *Queries) ResetColumnMaskedFlagsForAsset(ctx context.Context, assetID pgtype.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, resetColumnMaskedFlagsForAsset, assetID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const resetIngestionRunForResume = `-- name: ResetIngestionRunForResume :execrows
-UPDATE ingestion_runs
-SET status = 'running',
-    error_message = NULL,
-    finished_at = NULL
-WHERE run_id = $1
-`
-
-func (q *Queries) ResetIngestionRunForResume(ctx context.Context, runID string) (int64, error) {
-	result, err := q.db.Exec(ctx, resetIngestionRunForResume, runID)
 	if err != nil {
 		return 0, err
 	}
@@ -1321,27 +1072,6 @@ func (q *Queries) SetIngestionRunServiceID(ctx context.Context, arg SetIngestion
 	return result.RowsAffected(), nil
 }
 
-const updateDbtColumn = `-- name: UpdateDbtColumn :one
-UPDATE catalog_columns
-SET ordinal_position = COALESCE(COALESCE($1::int, ordinal_position), ordinal_position),
-    data_type = COALESCE(NULLIF($2, ''), data_type)
-WHERE id = $3
-RETURNING id
-`
-
-type UpdateDbtColumnParams struct {
-	OrdinalPosition int32       `json:"ordinal_position"`
-	DataType        interface{} `json:"data_type"`
-	ID              pgtype.UUID `json:"id"`
-}
-
-func (q *Queries) UpdateDbtColumn(ctx context.Context, arg UpdateDbtColumnParams) (pgtype.UUID, error) {
-	row := q.db.QueryRow(ctx, updateDbtColumn, arg.OrdinalPosition, arg.DataType, arg.ID)
-	var id pgtype.UUID
-	err := row.Scan(&id)
-	return id, err
-}
-
 const updateIngestionRunProgress = `-- name: UpdateIngestionRunProgress :execrows
 UPDATE ingestion_runs
 SET progress = $1::jsonb,
@@ -1371,6 +1101,7 @@ func (q *Queries) UpdateIngestionRunProgress(ctx context.Context, arg UpdateInge
 }
 
 const updateIngestionRunServiceAndTime = `-- name: UpdateIngestionRunServiceAndTime :execrows
+
 UPDATE ingestion_runs
 SET service_id = COALESCE($1, service_id)
 WHERE run_id = $2
@@ -1381,6 +1112,9 @@ type UpdateIngestionRunServiceAndTimeParams struct {
 	RunID     string      `json:"run_id"`
 }
 
+// ============================================================
+// Account / catalog asset lookups for services
+// ============================================================
 func (q *Queries) UpdateIngestionRunServiceAndTime(ctx context.Context, arg UpdateIngestionRunServiceAndTimeParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateIngestionRunServiceAndTime, arg.ServiceID, arg.RunID)
 	if err != nil {
@@ -1443,27 +1177,6 @@ type UpdateServiceAccessHistoryWatermarkParams struct {
 
 func (q *Queries) UpdateServiceAccessHistoryWatermark(ctx context.Context, arg UpdateServiceAccessHistoryWatermarkParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateServiceAccessHistoryWatermark, arg.Watermark, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const updateServiceLastRun = `-- name: UpdateServiceLastRun :execrows
-UPDATE services
-SET last_run_at = now(),
-    last_run_status = $1,
-    updated_at = now()
-WHERE id = $2
-`
-
-type UpdateServiceLastRunParams struct {
-	Status pgtype.Text `json:"status"`
-	ID     pgtype.UUID `json:"id"`
-}
-
-func (q *Queries) UpdateServiceLastRun(ctx context.Context, arg UpdateServiceLastRunParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateServiceLastRun, arg.Status, arg.ID)
 	if err != nil {
 		return 0, err
 	}
@@ -1541,6 +1254,7 @@ func (q *Queries) UpdateServiceTestResult(ctx context.Context, arg UpdateService
 }
 
 const updateSnowflakeColumn = `-- name: UpdateSnowflakeColumn :one
+
 UPDATE catalog_columns
 SET data_type = COALESCE(NULLIF($1::text, ''), data_type),
     ordinal_position = COALESCE($2, ordinal_position),
@@ -1581,6 +1295,9 @@ type UpdateSnowflakeColumnRow struct {
 	Name string      `json:"name"`
 }
 
+// ============================================================
+// Snowflake column upsert (case-insensitive name)
+// ============================================================
 func (q *Queries) UpdateSnowflakeColumn(ctx context.Context, arg UpdateSnowflakeColumnParams) (UpdateSnowflakeColumnRow, error) {
 	row := q.db.QueryRow(ctx, updateSnowflakeColumn,
 		arg.DataType,

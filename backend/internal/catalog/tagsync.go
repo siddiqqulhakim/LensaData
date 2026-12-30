@@ -175,6 +175,3 @@ func SyncDbtTags(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UUID, co
 	}
 	return nil
 }
-
-// MkClassificationTagSync returns the tag fqn mirror for the classification; exported helper used by tests.
-func MkClassificationTagSync(code string) string { return ClassificationCodeToTagFqn(code) }

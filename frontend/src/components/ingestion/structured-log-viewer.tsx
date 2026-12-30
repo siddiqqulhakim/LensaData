@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Check, ChevronDown, ChevronRight, Copy, Download, Maximize2, Minimize2, Search } from 'lucide-react'
 import type { IngestionRunLogEntry } from '@/api/client'
-import { useToast } from '@/components/toast'
+import { useToast } from '@/hooks/use-toast'
 
 export type LogViewEntry = {
   id?: number

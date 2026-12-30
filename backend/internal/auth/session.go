@@ -2,9 +2,7 @@ package auth
 
 import (
 	"crypto/hmac"
-	"crypto/rand"
 	"crypto/sha256"
-	"encoding/base64"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -76,11 +74,4 @@ func (s *Signer) sign(payload string) string {
 	mac := hmac.New(sha256.New, s.secret)
 	mac.Write([]byte(payload))
 	return hex.EncodeToString(mac.Sum(nil))
-}
-
-// RandomToken returns a URL-safe random token (used for test/dev helpers).
-func RandomToken(n int) string {
-	b := make([]byte, n)
-	_, _ = rand.Read(b)
-	return base64.RawURLEncoding.EncodeToString(b)
 }

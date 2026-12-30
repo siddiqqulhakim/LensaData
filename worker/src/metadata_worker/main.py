@@ -1,10 +1,12 @@
-"""Ingestion worker skeleton + dbt ingestion CLI.
+"""LensaData metadata ingestion worker daemon and CLI.
 
 Modes:
-  - daemon (default, used by docker compose): self-check schema, optionally
-    auto-ingest ``DBT_ARTIFACTS_DIR`` once when ``DBT_AUTO_INGEST=true`` and a
-    ``manifest.json`` is present, then keep a light idle loop.
+  - daemon (default, used by docker compose): self-check schema, start internal
+    HTTP server, optionally auto-ingest ``DBT_ARTIFACTS_DIR`` once when
+    ``DBT_AUTO_INGEST=true`` and a ``manifest.json`` is present, then keep a
+    light idle heartbeat loop.
   - CLI: ``python -m metadata_worker ingest-dbt --dir <path> [--platform snowflake]``
+         ``python -m metadata_worker ingest-queries --file <path> [--platform snowflake]``
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ import logging
 import os
 import signal
 import sys
-import time
+import threading
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
@@ -27,8 +29,9 @@ from .dbt_parser import (
     DEFAULT_CHUNK_ASSETS,
     DEFAULT_CHUNK_BYTES,
     build_events,
-    parse_dbt_target,
     extract_quality_assertions_for_target,
+    load_dbt_artifacts,
+    parse_dbt_target,
 )
 
 logger = logging.getLogger("metadata_worker")
@@ -70,24 +73,30 @@ def run_ingest_dbt(
     """Parse dbt artifacts and send chunked events to the API. Returns exit code."""
     from . import runlog
 
-    # The run id is known up front for uploads and derivable from the manifest for
-    # CLI/auto runs; open the log session before parsing so parse debug is captured.
+    # Load manifest/catalog/run_results once and share across parsing + assertions.
+    manifest, catalog, run_results = load_dbt_artifacts(target_dir)
     session_run_id = run_id_override or "dbt-unknown"
     if not run_id_override:
-        try:
-            with (Path(target_dir) / "manifest.json").open(encoding="utf-8") as fh:
-                invocation_id = str((json.load(fh).get("metadata") or {}).get("invocation_id") or "").strip()
-            if invocation_id:
-                session_run_id = f"dbt-{invocation_id}"
-        except Exception:  # noqa: BLE001 - parse_dbt_target raises the proper error
-            pass
+        invocation_id = str((manifest.get("metadata") or {}).get("invocation_id") or "").strip()
+        if invocation_id:
+            session_run_id = f"dbt-{invocation_id}"
+
     with runlog.session(session_run_id, api_url=api_url, token=token):
-        models, run_id, column_edges = parse_dbt_target(target_dir, platform=platform, service_name=service_name)
+        models, run_id, column_edges = parse_dbt_target(
+            target_dir,
+            platform=platform,
+            service_name=service_name,
+            manifest=manifest,
+            catalog=catalog,
+            run_results=run_results,
+        )
         if run_id_override:
             run_id = run_id_override
         runlog.set_run_id(run_id)
         logger.info("dbt_run_started", extra={"run_id": run_id, "target_dir": str(target_dir)})
-        quality_assertions = extract_quality_assertions_for_target(target_dir, models)
+        quality_assertions = extract_quality_assertions_for_target(
+            target_dir, models, manifest=manifest, run_results=run_results,
+        )
         event_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         events = build_events(
             models,
@@ -110,42 +119,42 @@ def run_ingest_dbt(
             },
         )
         if validator is not None:
-            for i, ev in enumerate(events):
+            for ev in events:
                 validator.validate(ev)
         if dry_run:
             print(json.dumps({"run_id": run_id, "assets": len(models), "chunks": len(events)}))
             return 0
 
-        client = IngestionClient(api_url, token, timeout=60.0)
         failures = 0
-        for i, ev in enumerate(events):
-            resp = client.send_raw_event(ev)
-            if resp.status_code >= 300:
-                failures += 1
-                logger.error(
-                    "dbt_chunk_failed",
-                    extra={"batch_index": i, "status": resp.status_code, "body": resp.text[:300]},
-                )
-                print(f"[chunk {i + 1}/{len(events)}] FAILED {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
-            else:
-                body: Any
-                try:
-                    body = resp.json()
-                except ValueError:
-                    body = {}
-                logger.debug(
-                    "dbt_chunk_accepted",
-                    extra={
-                        "batch_index": i,
-                        "assets_upserted": body.get("assets_upserted", 0),
-                        "edges_upserted": body.get("edges_upserted", 0),
-                        "column_edges_upserted": body.get("column_edges_upserted", 0),
-                    },
-                )
-                print(
-                    f"[chunk {i + 1}/{len(events)}] accepted assets={body.get('assets_upserted', 0)} "
-                    f"edges={body.get('edges_upserted', 0)} audit={body.get('audit_log_id', '')}"
-                )
+        with IngestionClient(api_url, token, timeout=60.0) as client:
+            for i, ev in enumerate(events):
+                resp = client.send_raw_event(ev)
+                if resp.status_code >= 300:
+                    failures += 1
+                    logger.error(
+                        "dbt_chunk_failed",
+                        extra={"batch_index": i, "status": resp.status_code, "body": resp.text[:300]},
+                    )
+                    print(f"[chunk {i + 1}/{len(events)}] FAILED {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
+                else:
+                    body: Any
+                    try:
+                        body = resp.json()
+                    except ValueError:
+                        body = {}
+                    logger.debug(
+                        "dbt_chunk_accepted",
+                        extra={
+                            "batch_index": i,
+                            "assets_upserted": body.get("assets_upserted", 0),
+                            "edges_upserted": body.get("edges_upserted", 0),
+                            "column_edges_upserted": body.get("column_edges_upserted", 0),
+                        },
+                    )
+                    print(
+                        f"[chunk {i + 1}/{len(events)}] accepted assets={body.get('assets_upserted', 0)} "
+                        f"edges={body.get('edges_upserted', 0)} audit={body.get('audit_log_id', '')}"
+                    )
         logger.info("dbt_ingest_finished", extra={"chunks": len(events), "failures": failures})
         return 1 if failures else 0
 
@@ -177,13 +186,12 @@ def daemon() -> int:
     api_url = os.environ.get("INGESTION_API_URL", "http://api:8080")
     token = os.environ.get("INGESTION_SERVICE_TOKEN", "")
     heartbeat = int(os.environ.get("INGESTION_HEARTBEAT_SECONDS", "30"))
-    client = IngestionClient(api_url, token)
     from . import runlog
 
     runlog.set_current_logger_levels(os.environ.get("LOG_LEVEL", "info"))
     logger.info("worker_starting", extra={"api_url": api_url, "heartbeat_s": heartbeat})
 
-    # Internal HTTP endpoint for on-demand ingestion (dbt artifact uploads).
+    # Internal HTTP endpoint for on-demand ingestion (dbt artifact uploads + Snowflake runs).
     try:
         from .internal_server import start_internal_server
 
@@ -194,25 +202,22 @@ def daemon() -> int:
 
     maybe_auto_ingest(validator)
 
-    stopping = False
+    stop_event = threading.Event()
 
     def _handle_signal(signum, _frame):
-        nonlocal stopping
-        stopping = True
+        stop_event.set()
         logger.info("worker_stopping", extra={"signal": signum})
 
     signal.signal(signal.SIGTERM, _handle_signal)
     signal.signal(signal.SIGINT, _handle_signal)
 
-    while not stopping:
-        if client.health():
-            logger.info("api_health_ok")
-        else:
-            logger.warning("api_health_unavailable")
-        for _ in range(heartbeat * 10):
-            if stopping:
-                break
-            time.sleep(0.1)
+    with IngestionClient(api_url, token) as client:
+        while not stop_event.is_set():
+            if client.health():
+                logger.info("api_health_ok")
+            else:
+                logger.warning("api_health_unavailable")
+            stop_event.wait(heartbeat)
     logger.info("worker_stopped")
     return 0
 
@@ -252,21 +257,22 @@ def main(argv: list[str] | None = None) -> int:
 
         validator = self_check()
         lineages = parse_query_history(args.query_file, platform=args.platform)
-        events = build_query_events(lineages, platform=args.platform)
+        event_time = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        events = build_query_events(lineages, platform=args.platform, event_time=event_time)
         for ev in events:
             validator.validate(ev)
         print(json.dumps({"queries": len(lineages), "events": len(events)}))
         if args.dry_run:
             return 0
-        client = IngestionClient(args.api_url, args.token, timeout=60.0)
         failures = 0
-        for ev in events:
-            resp = client.send_raw_event(ev)
-            if resp.status_code >= 300:
-                failures += 1
-                print(f"FAILED {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
-            else:
-                print(f"accepted query={ev['job']['name']} status={resp.status_code}")
+        with IngestionClient(args.api_url, args.token, timeout=60.0) as client:
+            for ev in events:
+                resp = client.send_raw_event(ev)
+                if resp.status_code >= 300:
+                    failures += 1
+                    print(f"FAILED {resp.status_code}: {resp.text[:200]}", file=sys.stderr)
+                else:
+                    print(f"accepted query={ev['job']['name']} status={resp.status_code}")
         return 1 if failures else 0
     if args.command == "ingest-dbt":
         if not args.target_dir:

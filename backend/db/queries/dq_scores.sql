@@ -143,18 +143,3 @@ WHERE lower(s.dimension) = 'overall'
   AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
   AND (sqlc.narg(service)::text IS NULL OR a.service_name = sqlc.narg(service)::text)
   AND (sqlc.narg(asset_id)::uuid IS NULL OR s.asset_id = sqlc.narg(asset_id)::uuid);
-
--- name: ListDqCurrentScoresForAssets :many
--- Used by Milestone 3 Marketplace to aggregate DQ metrics across a Data Product's assets.
-SELECT
-    s.id, s.asset_id, s.asset_fqn, s.data_product_code, s.dimension,
-    s.score_pct::float8 AS score_pct, (s.score_pct IS NOT NULL)::bool AS has_score,
-    s.status, s.tests_total, s.tests_passed, s.tests_failed, s.tests_warned,
-    s.tests_error, s.tests_skipped, s.tests_not_run,
-    s.run_id, s.source_system, s.computed_at, s.synced_at
-FROM dq_current_score s
-WHERE s.asset_id = ANY(sqlc.arg(asset_ids)::uuid[])
-ORDER BY s.asset_fqn ASC,
-    CASE WHEN lower(s.dimension) = 'overall' THEN 0 ELSE 1 END ASC,
-    CASE s.source_system WHEN 'dbt' THEN 0 WHEN 'manual' THEN 1 ELSE 2 END ASC,
-    lower(s.dimension) ASC;

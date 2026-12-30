@@ -422,18 +422,10 @@ FROM catalog_columns
 WHERE asset_id = ANY(sqlc.arg(asset_ids)::uuid[])
 ORDER BY asset_id, ordinal_position ASC NULLS LAST, name ASC;
 
--- name: GetCatalogAssetByKey :one
-SELECT id, asset_key, name, asset_type, domain_id, description, source_origin, tags,
-       materialization, latest_run_status, latest_run_duration_ms, latest_run_at
-FROM catalog_assets WHERE asset_key = $1;
-
 -- name: GetCatalogAssetEditVersion :one
 SELECT id, asset_key, name, asset_type, domain_id, description, tags, tier, certification_status,
        owner_user_id, steward_user_id, edit_version
 FROM catalog_assets WHERE id = $1 FOR UPDATE;
-
--- name: BumpAssetEditVersion :one
-UPDATE catalog_assets SET edit_version = edit_version + 1, updated_at = now() WHERE id = $1 RETURNING edit_version;
 
 -- name: ImpactDownstreamAssets :many
 WITH RECURSIVE down AS (
@@ -619,12 +611,6 @@ WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uu
   AND (sqlc.narg(q)::text IS NULL OR q.name ILIKE '%' || sqlc.narg(q)::text || '%' OR q.column_name ILIKE '%' || sqlc.narg(q)::text || '%' OR q.alias ILIKE '%' || sqlc.narg(q)::text || '%')
 GROUP BY q.status;
 
--- name: QualitySummaryForAsset :many
-SELECT q.status, count(*)::int AS count
-FROM quality_assertions q
-WHERE q.asset_id = $1
-GROUP BY q.status;
-
 -- name: QualitySummaryByDimension :many
 SELECT COALESCE(q.dimension, 'unknown') AS dimension, count(*)::int AS count
 FROM quality_assertions q
@@ -684,11 +670,6 @@ DELETE FROM asset_classifications
 WHERE asset_id = @asset_id AND COALESCE(column_name, '') = COALESCE(@column_name::text, '')
   AND classification_id = @classification_id AND source = 'propagated';
 
--- name: ListActiveApprovalTypesForAsset :many
-SELECT DISTINCT request_type FROM approval_requests
-WHERE target_type = 'catalog_asset' AND target_id = $1
-  AND status IN ('pending_steward', 'pending_owner');
-
 -- name: ListAssetFlagsForGraph :many
 SELECT a.id, a.certification_status, a.tier,
        a.platform, a.source_origin, a.service_name, a.database_name, a.schema_name,
@@ -702,19 +683,6 @@ SELECT p.id, p.asset_id, p.row_count, p.size_bytes, p.column_stats, p.profiled_a
 FROM asset_profiles p
 WHERE p.asset_id = $1;
 
-
--- name: SyncDbtOwner :execrows
-UPDATE catalog_assets
-SET owner_user_id = @owner_user_id::uuid,
-    meta = COALESCE(meta, '{}'::jsonb) || '{"governance":{"owner_source":"dbt"}}'::jsonb,
-    updated_at = now()
-WHERE id = @asset_id::uuid
-  AND COALESCE((meta->'governance'->>'owner_manual')::bool, FALSE) = FALSE
-  AND COALESCE(meta->'governance'->>'owner_source', '') <> 'manual';
-
--- name: MarkAssetDomainManual :execrows
-UPDATE catalog_assets SET domain_source = 'manual', updated_at = now() WHERE id = @id::uuid;
-
 -- name: MarkOwnerManual :execrows
 UPDATE catalog_assets
 SET meta = COALESCE(meta, '{}'::jsonb) || '{"governance":{"owner_manual":true,"owner_source":"manual"}}'::jsonb,
@@ -726,14 +694,6 @@ UPDATE catalog_assets
 SET meta = COALESCE(meta, '{}'::jsonb) - 'governance',
     updated_at = now()
 WHERE id = @id::uuid;
-
--- name: SyncDbtDomain :execrows
-UPDATE catalog_assets
-SET domain_id = @domain_id::uuid,
-    domain_source = 'dbt',
-    updated_at = now()
-WHERE id = @asset_id::uuid
-  AND domain_source <> 'manual';
 
 -- ============================================================
 -- Fase 4A — manual override locks & zero-data-loss helpers
@@ -749,14 +709,6 @@ WHERE id = @id;
 -- name: RemoveManualOverride :execrows
 UPDATE catalog_assets
 SET manual_overrides = array_remove(manual_overrides, @key::text), updated_at = now()
-WHERE id = @id;
-
--- name: RemoveManualOverridePrefix :execrows
-UPDATE catalog_assets
-SET manual_overrides = (
-    SELECT COALESCE(array_agg(x), '{}'::text[]) FROM unnest(manual_overrides) AS x
-    WHERE x NOT LIKE @prefix::text || '%'
-), updated_at = now()
 WHERE id = @id;
 
 -- name: SyncDbtOwnerGuarded :execrows
@@ -777,17 +729,6 @@ SET domain_id = @domain_id::uuid,
 WHERE id = @asset_id::uuid
   AND domain_source <> 'manual'
   AND NOT ('domain_id' = ANY(manual_overrides));
-
--- name: UpdateColumnDescriptionOnly :execrows
-UPDATE catalog_columns
-SET description = @description::text, updated_at = now()
-WHERE asset_id = @asset_id AND lower(name) = lower(@name::text);
-
-
--- name: ListCatalogAssetIDsRequiringCompat :many
-SELECT id, asset_key, service_name, platform, database_name, schema_name, name
-FROM catalog_assets
-WHERE service_id IS NULL OR platform = 'unknown';
 
 -- Fase 4E — Fold query-history batches into the parent run without touching its status.
 -- name: AddQueryHistoryRunCounters :execrows

@@ -1,7 +1,6 @@
 package httpapi
 
 import (
-	"crypto/subtle"
 	"encoding/json"
 	"net/http"
 	"strconv"
@@ -11,8 +10,6 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
-	"lensadata/backend/internal/auth"
-	"lensadata/backend/internal/authz"
 	sqlcdb "lensadata/backend/internal/db"
 )
 
@@ -31,9 +28,7 @@ type runLogsPostReq struct {
 // (service-token auth, same contract as /ingestion/events) and stores them for
 // the run so the Ingestion UI can show the query trace. No audit log per batch.
 func (s *Server) handlePostRunLogs(w http.ResponseWriter, r *http.Request) {
-	provided := bearerToken(r)
-	expected := s.cfg.IngestionServiceToken
-	if provided == "" || expected == "" || subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) != 1 {
+	if !verifyServiceToken(r, s.cfg.IngestionServiceToken) {
 		WriteError(w, r, http.StatusUnauthorized, "unauthorized", "Invalid service token")
 		return
 	}
@@ -98,13 +93,7 @@ func (s *Server) handlePostRunLogs(w http.ResponseWriter, r *http.Request) {
 
 // handleListRunLogs returns stored debug logs for a run (session auth).
 func (s *Server) handleListRunLogs(w http.ResponseWriter, r *http.Request) {
-	user, ok := auth.UserFromContext(r.Context())
-	if !ok {
-		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
-		return
-	}
-	if !authz.Can(user.Subject, "ingestion:run", nil) && !authz.Can(user.Subject, "admin:manage", nil) {
-		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: ingestion:run")
+	if _, ok := s.requireIngestionRun(w, r); !ok {
 		return
 	}
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))

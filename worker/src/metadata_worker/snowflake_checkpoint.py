@@ -122,16 +122,3 @@ def clear_run(run_id: str) -> None:
             os.remove(os.path.join(d, name))
         except OSError:
             pass
-
-
-def delete_run(run_id: str) -> None:
-    d = run_dir(run_id)
-    try:
-        for name in os.listdir(d):
-            try:
-                os.remove(os.path.join(d, name))
-            except OSError:
-                pass
-        os.rmdir(d)
-    except OSError:
-        pass

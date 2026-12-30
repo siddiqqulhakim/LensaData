@@ -1,9 +1,9 @@
 COMPOSE := docker compose -f deploy/docker-compose.yaml --env-file .env
 
-.PHONY: help env up down logs ps build migrate reset-db seed test test-backend test-frontend test-worker sqlc
+.PHONY: help env up down logs ps migrate reset-db seed test test-backend test-frontend test-worker sqlc
 
 help:
-	@echo "LensaData Fase 0 — Docker targets"
+	@echo "LensaData — Docker targets"
 	@echo "  make env            Copy .env.example -> .env (if missing)"
 	@echo "  make up             Build and start the full stack"
 	@echo "  make down           Stop stack (keep data)"
@@ -23,7 +23,7 @@ env:
 
 up:
 	$(COMPOSE) up -d --build
-	@echo "Frontend: http://localhost:$$(grep -E '^APP_PORT=' .env | cut -d= -f2 || echo 3000)"
+	@echo "Frontend: http://localhost:$$(grep -E '^APP_PORT=' .env | cut -d= -f2 | tr -d '\r' || echo 3000)"
 
 down:
 	$(COMPOSE) down
@@ -57,7 +57,7 @@ sqlc:
 test-backend:
 	docker build -f backend/Dockerfile --target test -t lensadata-backend-test ./backend
 	docker run --rm --network lensadata_default \
-		-e DATABASE_URL="postgres://$$(grep -E '^POSTGRES_USER=' .env | cut -d= -f2):$$(grep -E '^POSTGRES_PASSWORD=' .env | cut -d= -f2)@postgres:5432/$$(grep -E '^POSTGRES_DB=' .env | cut -d= -f2)?sslmode=disable" \
+		-e DATABASE_URL="postgres://$$(grep -E '^POSTGRES_USER=' .env | cut -d= -f2 | tr -d '\r'):$$(grep -E '^POSTGRES_PASSWORD=' .env | cut -d= -f2 | tr -d '\r')@postgres:5432/$$(grep -E '^POSTGRES_DB=' .env | cut -d= -f2 | tr -d '\r')?sslmode=disable" \
 		-e SESSION_SECRET=test-session-secret-0123456789abcdef \
 		-e INGESTION_SERVICE_TOKEN=test-service-token \
 		lensadata-backend-test sh -c "go vet ./... && go test -count=1 ./..."

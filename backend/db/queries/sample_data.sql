@@ -61,20 +61,6 @@ ORDER BY
     q.execution_count DESC,
     q.updated_at DESC;
 
--- name: ListPublicSampleQueriesByAssetIDs :many
-SELECT q.id, q.asset_id, a.asset_key, a.name AS asset_name,
-       q.title, q.description, q.sql_text, q.language, q.source,
-       q.execution_count, q.avg_duration_ms, q.last_executed_at, q.is_public,
-       q.created_at, q.updated_at
-FROM asset_sample_queries q
-JOIN catalog_assets a ON a.id = q.asset_id
-WHERE q.asset_id = ANY(sqlc.arg(asset_ids)::uuid[])
-  AND q.is_public = true
-ORDER BY
-    CASE q.source WHEN 'manual' THEN 0 WHEN 'query_history' THEN 1 ELSE 2 END ASC,
-    q.execution_count DESC,
-    q.updated_at DESC;
-
 -- name: GetSampleQueryByID :one
 SELECT id, asset_id, title, description, sql_text, language, source,
        execution_count, avg_duration_ms, last_executed_at, is_public,

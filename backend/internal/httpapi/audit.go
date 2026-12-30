@@ -39,21 +39,6 @@ func (a *AuditWriter) AppendRunLog(ctx context.Context, runID, level, logger, me
 	})
 }
 
-// InsertIngestionAudit records a plain (Fase 0) ingestion event to audit_logs.
-func (a *AuditWriter) InsertIngestionAudit(ctx context.Context, resourceID string, payload json.RawMessage) (string, error) {
-	row, err := a.pool.Queries.InsertAuditLog(ctx, sqlcdb.InsertAuditLogParams{
-		ActorUserID:  pgtype.UUID{},
-		Action:       "ingestion.event.received",
-		ResourceType: "ingestion_event",
-		ResourceID:   pgtype.Text{String: resourceID, Valid: resourceID != ""},
-		Metadata:     payload,
-	})
-	if err != nil {
-		return "", err
-	}
-	return uuid.UUID(row.ID.Bytes).String(), nil
-}
-
 // ProcessEvent handles a validated ingestion event in one transaction:
 //   - always records audit_logs
 //   - when dbt != nil, upserts catalog assets/columns/edges/column-edges and the ingestion run

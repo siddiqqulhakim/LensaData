@@ -423,11 +423,3 @@ func (s *Server) handleAdminBindingDelete(w http.ResponseWriter, r *http.Request
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
-
-// deleteDomainBindingByUserPath is a convenience handler deleting a binding addressed under its user.
-func (s *Server) handleAdminBindingDeleteByUser(w http.ResponseWriter, r *http.Request) {
-	// Path: /admin/users/{id}/bindings/{binding_id} -> reuse handleAdminBindingDelete.
-	s.handleAdminBindingDelete(w, r)
-}
-
-var _ = sqlcdb.BindingExistsParams{}

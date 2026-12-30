@@ -9,27 +9,28 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"lensadata/backend/internal/auth"
 	"lensadata/backend/internal/authz"
 	"lensadata/backend/internal/config"
 	"lensadata/backend/internal/database"
-	sqlcdb "lensadata/backend/internal/db"
 	"lensadata/backend/internal/jobs"
+	"lensadata/backend/internal/secrets"
 )
 
 // Server holds dependencies for HTTP handlers.
 type Server struct {
-	cfg         *config.Config
-	pool        *database.Pool
-	signer      *auth.Signer
-	loader      *auth.Loader
-	logger      *slog.Logger
-	pingEnqueue func(ctx context.Context, userID uuid.UUID) (PingResult, error)
-	dbtUploadEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
+	cfg                 *config.Config
+	pool                *database.Pool
+	signer              *auth.Signer
+	loader              *auth.Loader
+	logger              *slog.Logger
+	httpClient          *http.Client
+	secretsKey          []byte
+	pingEnqueue         func(ctx context.Context, userID uuid.UUID) (PingResult, error)
+	dbtUploadEnqueue    func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
 	snowflakeRunEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.SnowflakeIngestArgs) (int64, error)
-	ingest      *IngestionHandler
+	ingest              *IngestionHandler
 }
 
 // PingResult is returned by the ping job enqueue function.
@@ -53,16 +54,22 @@ type Deps struct {
 }
 
 func NewServer(d Deps) *Server {
+	var secKey []byte
+	if d.Config != nil && d.Config.SessionSecret != "" {
+		secKey = secrets.DeriveKey(d.Config.SessionSecret)
+	}
 	return &Server{
-		cfg:         d.Config,
-		pool:        d.Pool,
-		signer:      d.Signer,
-		loader:      d.Loader,
-		logger:      d.Logger,
-		pingEnqueue: d.PingEnqueue,
-		dbtUploadEnqueue: d.DbtUploadEnqueue,
+		cfg:                 d.Config,
+		pool:                d.Pool,
+		signer:              d.Signer,
+		loader:              d.Loader,
+		logger:              d.Logger,
+		httpClient:          &http.Client{},
+		secretsKey:          secKey,
+		pingEnqueue:         d.PingEnqueue,
+		dbtUploadEnqueue:    d.DbtUploadEnqueue,
 		snowflakeRunEnqueue: d.SnowflakeRunEnqueue,
-		ingest:      d.Ingestion,
+		ingest:              d.Ingestion,
 	}
 }
 
@@ -388,53 +395,4 @@ func (s *Server) handlePingJob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	WriteJSON(w, http.StatusAccepted, res)
-}
-
-// --- helpers ---
-
-func pgUUID(id uuid.UUID) pgtype.UUID {
-	return pgtype.UUID{Bytes: id, Valid: true}
-}
-
-func insertAuditParams(actor *uuid.UUID, action, resourceType, resourceID string, metadata map[string]any) sqlcdb.InsertAuditLogParams {
-	var actorPg pgtype.UUID
-	if actor != nil {
-		actorPg = pgtype.UUID{Bytes: *actor, Valid: true}
-	}
-	resID := pgtype.Text{String: resourceID, Valid: resourceID != ""}
-	meta := []byte("{}")
-	if metadata != nil {
-		if b, err := json.Marshal(metadata); err == nil {
-			meta = b
-		}
-	}
-	return sqlcdb.InsertAuditLogParams{
-		ActorUserID:  actorPg,
-		Action:       action,
-		ResourceType: resourceType,
-		ResourceID:   resID,
-		Metadata:     meta,
-	}
-}
-
-func toAuditDTO(l sqlcdb.AuditLog) auditLogDTO {
-	dto := auditLogDTO{
-		ID:           uuid.UUID(l.ID.Bytes).String(),
-		Action:       l.Action,
-		ResourceType: l.ResourceType,
-		Metadata:     json.RawMessage(l.Metadata),
-		CreatedAt:    l.CreatedAt.Time,
-	}
-	if l.ActorUserID.Valid {
-		s := uuid.UUID(l.ActorUserID.Bytes).String()
-		dto.ActorUserID = &s
-	}
-	if l.ResourceID.Valid {
-		s := l.ResourceID.String
-		dto.ResourceID = &s
-	}
-	if len(dto.Metadata) == 0 {
-		dto.Metadata = json.RawMessage("{}")
-	}
-	return dto
 }

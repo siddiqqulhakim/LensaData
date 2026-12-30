@@ -603,9 +603,13 @@ func (q *Queries) GetAssetGovernance(ctx context.Context, id pgtype.UUID) (GetAs
 }
 
 const getClassificationByCode = `-- name: GetClassificationByCode :one
+
 SELECT id, code, name, description, severity, color_key FROM classifications WHERE code = $1
 `
 
+// ============================================================
+// Classifications
+// ============================================================
 func (q *Queries) GetClassificationByCode(ctx context.Context, code string) (Classification, error) {
 	row := q.db.QueryRow(ctx, getClassificationByCode, code)
 	var i Classification
@@ -616,49 +620,6 @@ func (q *Queries) GetClassificationByCode(ctx context.Context, code string) (Cla
 		&i.Description,
 		&i.Severity,
 		&i.ColorKey,
-	)
-	return i, err
-}
-
-const getClassificationByID = `-- name: GetClassificationByID :one
-SELECT id, code, name, description, severity, color_key FROM classifications WHERE id = $1
-`
-
-func (q *Queries) GetClassificationByID(ctx context.Context, id pgtype.UUID) (Classification, error) {
-	row := q.db.QueryRow(ctx, getClassificationByID, id)
-	var i Classification
-	err := row.Scan(
-		&i.ID,
-		&i.Code,
-		&i.Name,
-		&i.Description,
-		&i.Severity,
-		&i.ColorKey,
-	)
-	return i, err
-}
-
-const getDomainByID = `-- name: GetDomainByID :one
-SELECT id, slug, name, description, created_at FROM domains WHERE id = $1
-`
-
-type GetDomainByIDRow struct {
-	ID          pgtype.UUID        `json:"id"`
-	Slug        string             `json:"slug"`
-	Name        string             `json:"name"`
-	Description string             `json:"description"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-}
-
-func (q *Queries) GetDomainByID(ctx context.Context, id pgtype.UUID) (GetDomainByIDRow, error) {
-	row := q.db.QueryRow(ctx, getDomainByID, id)
-	var i GetDomainByIDRow
-	err := row.Scan(
-		&i.ID,
-		&i.Slug,
-		&i.Name,
-		&i.Description,
-		&i.CreatedAt,
 	)
 	return i, err
 }
@@ -1240,41 +1201,6 @@ func (q *Queries) ListAssetClassifications(ctx context.Context, assetID pgtype.U
 			&i.PropagatedFromName,
 			&i.CreatedBy,
 			&i.CreatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listClassifications = `-- name: ListClassifications :many
-
-SELECT id, code, name, description, severity, color_key FROM classifications ORDER BY severity ASC, code ASC
-`
-
-// ============================================================
-// Classifications
-// ============================================================
-func (q *Queries) ListClassifications(ctx context.Context) ([]Classification, error) {
-	rows, err := q.db.Query(ctx, listClassifications)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []Classification{}
-	for rows.Next() {
-		var i Classification
-		if err := rows.Scan(
-			&i.ID,
-			&i.Code,
-			&i.Name,
-			&i.Description,
-			&i.Severity,
-			&i.ColorKey,
 		); err != nil {
 			return nil, err
 		}

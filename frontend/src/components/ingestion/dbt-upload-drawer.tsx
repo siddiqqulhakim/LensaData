@@ -1,17 +1,12 @@
-import { useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useMutation } from '@tanstack/react-query'
 import { FileJson, Trash2, UploadCloud, X } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import type { Service } from '@/api/client'
 import { Badge, Button } from '@/components/ui'
 import { PlatformIcon } from '@/components/platform-icon'
-import { useToast } from '@/components/toast'
-
-function bytes(n: number): string {
-  if (n < 1024) return `${n} B`
-  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`
-  return `${(n / 1024 / 1024).toFixed(1)} MB`
-}
+import { useToast } from '@/hooks/use-toast'
+import { formatBytes } from '@/lib/formatters'
 
 function DropZone({
   label,
@@ -70,7 +65,7 @@ function DropZone({
       <div className="mt-2 flex items-center justify-between gap-2">
         {file ? (
           <span className="truncate text-xs text-slate-600 dark:text-slate-300" title={file.name}>
-            {file.name} · {bytes(file.size)}
+            {file.name} · {formatBytes(file.size)}
           </span>
         ) : (
           <span className="text-xs text-slate-500">Drop a .json file or</span>
@@ -102,18 +97,16 @@ export function DbtUploadDrawer({
   const [manifest, setManifest] = useState<File | null>(null)
   const [catalog, setCatalog] = useState<File | null>(null)
   const [runResults, setRunResults] = useState<File | null>(null)
+  const serviceId = service?.id
 
   // Reset picked files whenever the drawer opens for a (new) service.
-  const lastKey = useRef<string>('__init__')
-  const key = `${open ? 'open' : 'closed'}:${service?.id ?? ''}`
-  if (key !== lastKey.current) {
-    lastKey.current = key
+  useEffect(() => {
     if (open) {
       setManifest(null)
       setCatalog(null)
       setRunResults(null)
     }
-  }
+  }, [open, serviceId])
 
   const upload = useMutation({
     mutationFn: () => {
@@ -238,3 +231,5 @@ export function DbtUploadDrawer({
     </div>
   )
 }
+
+export default DbtUploadDrawer

@@ -88,25 +88,6 @@ func (q *Queries) CountGlobalAdminBindings(ctx context.Context) (int32, error) {
 	return count, err
 }
 
-const countIngestionRuns = `-- name: CountIngestionRuns :one
-SELECT count(*)::int AS total
-FROM ingestion_runs r
-WHERE ($1::text IS NULL OR r.source_type = $1::text)
-  AND ($2::text IS NULL OR r.status = $2::text)
-`
-
-type CountIngestionRunsParams struct {
-	SourceType pgtype.Text `json:"source_type"`
-	Status     pgtype.Text `json:"status"`
-}
-
-func (q *Queries) CountIngestionRuns(ctx context.Context, arg CountIngestionRunsParams) (int32, error) {
-	row := q.db.QueryRow(ctx, countIngestionRuns, arg.SourceType, arg.Status)
-	var total int32
-	err := row.Scan(&total)
-	return total, err
-}
-
 const countUsersAdmin = `-- name: CountUsersAdmin :one
 SELECT count(*)::int AS total
 FROM users u
@@ -330,18 +311,6 @@ func (q *Queries) DeleteDomain(ctx context.Context, id pgtype.UUID) (int64, erro
 	return result.RowsAffected(), nil
 }
 
-const deletePlaceholderUsersByEmailPrefix = `-- name: DeletePlaceholderUsersByEmailPrefix :execrows
-DELETE FROM users WHERE email LIKE $1::text AND is_active = FALSE AND NOT EXISTS (SELECT 1 FROM user_role_bindings b WHERE b.user_id = users.id) AND NOT EXISTS (SELECT 1 FROM catalog_assets a WHERE a.owner_user_id = users.id OR a.steward_user_id = users.id)
-`
-
-func (q *Queries) DeletePlaceholderUsersByEmailPrefix(ctx context.Context, pattern string) (int64, error) {
-	result, err := q.db.Exec(ctx, deletePlaceholderUsersByEmailPrefix, pattern)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const deleteRoleBinding = `-- name: DeleteRoleBinding :execrows
 DELETE FROM user_role_bindings WHERE id = $1
 `
@@ -479,71 +448,6 @@ func (q *Queries) GetDomainAdmin(ctx context.Context, id pgtype.UUID) (GetDomain
 		&i.UpdatedAt,
 		&i.AssetsCount,
 		&i.BindingsCount,
-	)
-	return i, err
-}
-
-const getDomainBySlugForUpdate = `-- name: GetDomainBySlugForUpdate :one
-SELECT id, slug, name, description, is_active FROM domains WHERE slug = $1 FOR UPDATE
-`
-
-type GetDomainBySlugForUpdateRow struct {
-	ID          pgtype.UUID `json:"id"`
-	Slug        string      `json:"slug"`
-	Name        string      `json:"name"`
-	Description string      `json:"description"`
-	IsActive    bool        `json:"is_active"`
-}
-
-func (q *Queries) GetDomainBySlugForUpdate(ctx context.Context, slug string) (GetDomainBySlugForUpdateRow, error) {
-	row := q.db.QueryRow(ctx, getDomainBySlugForUpdate, slug)
-	var i GetDomainBySlugForUpdateRow
-	err := row.Scan(
-		&i.ID,
-		&i.Slug,
-		&i.Name,
-		&i.Description,
-		&i.IsActive,
-	)
-	return i, err
-}
-
-const getIngestionRunByRunID = `-- name: GetIngestionRunByRunID :one
-SELECT id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at, uploaded_by, error_message
-FROM ingestion_runs WHERE run_id = $1
-`
-
-type GetIngestionRunByRunIDRow struct {
-	ID             pgtype.UUID        `json:"id"`
-	SourceType     string             `json:"source_type"`
-	RunID          string             `json:"run_id"`
-	Producer       string             `json:"producer"`
-	Status         string             `json:"status"`
-	AssetsUpserted int32              `json:"assets_upserted"`
-	EdgesUpserted  int32              `json:"edges_upserted"`
-	Summary        []byte             `json:"summary"`
-	StartedAt      pgtype.Timestamptz `json:"started_at"`
-	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
-	UploadedBy     pgtype.UUID        `json:"uploaded_by"`
-	ErrorMessage   pgtype.Text        `json:"error_message"`
-}
-
-func (q *Queries) GetIngestionRunByRunID(ctx context.Context, runID string) (GetIngestionRunByRunIDRow, error) {
-	row := q.db.QueryRow(ctx, getIngestionRunByRunID, runID)
-	var i GetIngestionRunByRunIDRow
-	err := row.Scan(
-		&i.ID,
-		&i.SourceType,
-		&i.RunID,
-		&i.Producer,
-		&i.Status,
-		&i.AssetsUpserted,
-		&i.EdgesUpserted,
-		&i.Summary,
-		&i.StartedAt,
-		&i.FinishedAt,
-		&i.UploadedBy,
-		&i.ErrorMessage,
 	)
 	return i, err
 }
@@ -726,82 +630,6 @@ func (q *Queries) ListDomainsAdmin(ctx context.Context) ([]ListDomainsAdminRow, 
 			&i.UpdatedAt,
 			&i.AssetsCount,
 			&i.BindingsCount,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listIngestionRunsAdmin = `-- name: ListIngestionRunsAdmin :many
-SELECT r.id, r.source_type, r.run_id, r.producer, r.status, r.assets_upserted, r.edges_upserted,
-       r.summary, r.started_at, r.finished_at, r.uploaded_by, u.display_name AS uploaded_by_name,
-       r.error_message, count(*) OVER()::int AS total
-FROM ingestion_runs r
-LEFT JOIN users u ON u.id = r.uploaded_by
-WHERE ($1::text IS NULL OR r.source_type = $1::text)
-  AND ($2::text IS NULL OR r.status = $2::text)
-ORDER BY r.started_at DESC
-LIMIT $4::int OFFSET $3::int
-`
-
-type ListIngestionRunsAdminParams struct {
-	SourceType pgtype.Text `json:"source_type"`
-	Status     pgtype.Text `json:"status"`
-	Off        int32       `json:"off"`
-	Lim        int32       `json:"lim"`
-}
-
-type ListIngestionRunsAdminRow struct {
-	ID             pgtype.UUID        `json:"id"`
-	SourceType     string             `json:"source_type"`
-	RunID          string             `json:"run_id"`
-	Producer       string             `json:"producer"`
-	Status         string             `json:"status"`
-	AssetsUpserted int32              `json:"assets_upserted"`
-	EdgesUpserted  int32              `json:"edges_upserted"`
-	Summary        []byte             `json:"summary"`
-	StartedAt      pgtype.Timestamptz `json:"started_at"`
-	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
-	UploadedBy     pgtype.UUID        `json:"uploaded_by"`
-	UploadedByName pgtype.Text        `json:"uploaded_by_name"`
-	ErrorMessage   pgtype.Text        `json:"error_message"`
-	Total          int32              `json:"total"`
-}
-
-func (q *Queries) ListIngestionRunsAdmin(ctx context.Context, arg ListIngestionRunsAdminParams) ([]ListIngestionRunsAdminRow, error) {
-	rows, err := q.db.Query(ctx, listIngestionRunsAdmin,
-		arg.SourceType,
-		arg.Status,
-		arg.Off,
-		arg.Lim,
-	)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListIngestionRunsAdminRow{}
-	for rows.Next() {
-		var i ListIngestionRunsAdminRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.SourceType,
-			&i.RunID,
-			&i.Producer,
-			&i.Status,
-			&i.AssetsUpserted,
-			&i.EdgesUpserted,
-			&i.Summary,
-			&i.StartedAt,
-			&i.FinishedAt,
-			&i.UploadedBy,
-			&i.UploadedByName,
-			&i.ErrorMessage,
-			&i.Total,
 		); err != nil {
 			return nil, err
 		}
@@ -1017,24 +845,4 @@ func (q *Queries) UserExists(ctx context.Context, id pgtype.UUID) (bool, error) 
 	var exists bool
 	err := row.Scan(&exists)
 	return exists, err
-}
-
-const userReferences = `-- name: UserReferences :one
-SELECT
-    (SELECT count(*) FROM domains d WHERE d.default_owner_user_id = $1::uuid OR d.default_steward_user_id = $1::uuid)::int AS domains_count,
-    (SELECT count(*) FROM catalog_assets a WHERE a.owner_user_id = $1::uuid OR a.steward_user_id = $1::uuid)::int AS assets_count,
-    (SELECT count(*) FROM business_glossary_terms t WHERE t.owner_user_id = $1::uuid OR t.steward_user_id = $1::uuid)::int AS terms_count
-`
-
-type UserReferencesRow struct {
-	DomainsCount int32 `json:"domains_count"`
-	AssetsCount  int32 `json:"assets_count"`
-	TermsCount   int32 `json:"terms_count"`
-}
-
-func (q *Queries) UserReferences(ctx context.Context, userID pgtype.UUID) (UserReferencesRow, error) {
-	row := q.db.QueryRow(ctx, userReferences, userID)
-	var i UserReferencesRow
-	err := row.Scan(&i.DomainsCount, &i.AssetsCount, &i.TermsCount)
-	return i, err
 }

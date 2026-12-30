@@ -1,15 +1,16 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link } from 'react-router-dom'
 import { Plus, Search, TriangleAlert } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import type { GlossaryTermCreate } from '@/api/client'
 import { useAuth, useHasPermissionAnywhere } from '@/hooks/auth'
+import { useDebouncedValue } from '@/hooks/use-debounced-value'
+import { useToast } from '@/hooks/use-toast'
 import { Badge, Button, Card, CardContent, Input } from '@/components/ui'
 import { SelectMenu } from '@/components/ui/pickers'
 import { domainBadgeClass, glossaryStatusBadgeClass } from '@/lib/badges'
 import Modal from '@/components/modal'
-import { useToast } from '@/components/toast'
 import { ForbiddenPage } from '@/pages/errors'
 
 export default function GlossaryPage() {
@@ -22,7 +23,7 @@ export default function GlossaryPage() {
   const queryClient = useQueryClient()
   const toast = useToast()
   const [qInput, setQInput] = useState('')
-  const [q, setQ] = useState('')
+  const q = useDebouncedValue(qInput.trim(), 300)
   const [domain, setDomain] = useState('')
   const [status, setStatus] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
@@ -34,11 +35,6 @@ export default function GlossaryPage() {
     domain: readDomains[0]?.domain_slug ?? 'default',
     synonyms: [],
   })
-
-  useEffect(() => {
-    const t = setTimeout(() => setQ(qInput.trim()), 300)
-    return () => clearTimeout(t)
-  }, [qInput])
 
   const list = useQuery({
     queryKey: ['glossary-terms', q, domain, status],

@@ -68,12 +68,6 @@ SELECT t.id, t.group_id, g.slug AS group_slug, g.name AS group_name, g.mutually_
 FROM tags t JOIN tag_groups g ON g.id = t.group_id
 WHERE lower(t.fqn) = lower(@fqn::text);
 
--- name: GetTagByGroupAndSlug :one
-SELECT t.id, t.group_id, g.slug AS group_slug, g.name AS group_name, g.mutually_exclusive,
-       t.slug, t.fqn, t.name, t.description, t.color_key, t.source
-FROM tags t JOIN tag_groups g ON g.id = t.group_id
-WHERE t.group_id = @group_id::uuid AND t.slug = @slug::text;
-
 -- name: CreateTag :one
 INSERT INTO tags (group_id, slug, fqn, name, description, color_key, source)
 VALUES (@group_id, @slug, @fqn, @name, @description, @color_key, @source)
@@ -148,15 +142,6 @@ WHERE ta.tag_id = t.id
   AND COALESCE(ta.column_name, '') = COALESCE(@column_name::text, '')
   AND lower(t.fqn) = lower(@fqn::text)
   AND ta.source = 'propagated';
-
--- name: DeleteTagAssignmentsInGroup :execrows
-DELETE FROM tag_assignments ta
-USING tags t
-WHERE ta.tag_id = t.id
-  AND ta.asset_id = @asset_id
-  AND COALESCE(ta.column_name, '') = COALESCE(@column_name::text, '')
-  AND t.group_id = @group_id::uuid
-  AND ta.source <> 'dbt';
 
 -- name: ListTagAssignmentsInGroupForTarget :many
 SELECT ta.id, t.id AS tag_id, t.fqn, t.name, t.slug AS tag_slug, g.slug AS group_slug, g.name AS group_name,

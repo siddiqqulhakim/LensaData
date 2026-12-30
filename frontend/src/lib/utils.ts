@@ -40,17 +40,3 @@ export function formatDateTime(value?: string | null): string {
     minute: '2-digit',
   })
 }
-
-/** Determine whether the user has a permission globally or in a specific domain. */
-export function hasPermission(
-  permissions: string[] | undefined,
-  domainPermissions: Array<{ domain_id: string; permissions: string[]; domain_slug?: string }> | undefined,
-  permission: string,
-  domainId?: string | null,
-): boolean {
-  if (domainId) {
-    const dp = domainPermissions?.find((d) => d.domain_id === domainId)
-    return Boolean(dp?.permissions.includes(permission))
-  }
-  return Boolean(permissions?.includes(permission))
-}

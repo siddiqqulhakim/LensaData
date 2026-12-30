@@ -1,26 +1,27 @@
-import type { ReactNode } from 'react'
+import { lazy, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { AppShell } from '@/components/layout'
 import { useAuth, usePermission } from '@/hooks/auth'
 import { api } from '@/api/client'
 import LoginPage from '@/pages/login'
-import HomePage from '@/pages/home'
-import SettingsPage from '@/pages/settings'
-import SettingsUsersPage from '@/pages/settings-users'
-import DomainsPage from '@/pages/domains'
-import DiscoverPage from '@/pages/discover'
-import AssetDetailPage from '@/pages/asset-detail'
-import GlossaryPage from '@/pages/glossary'
-import GlossaryDetailPage from '@/pages/glossary-detail'
-import ApprovalsPage from '@/pages/approvals'
-import ApprovalDetailPage from '@/pages/approval-detail'
-import QualityPage from '@/pages/quality'
-import MarketplacePage from '@/pages/marketplace'
-import MarketplaceDetailPage from '@/pages/marketplace-detail'
-import TagsPage from '@/pages/tags'
-import IngestionPage from '@/pages/ingestion'
 import { ForbiddenPage, NotFoundPage } from '@/pages/errors'
+
+const HomePage = lazy(() => import('@/pages/home'))
+const SettingsPage = lazy(() => import('@/pages/settings'))
+const SettingsUsersPage = lazy(() => import('@/pages/settings-users'))
+const DomainsPage = lazy(() => import('@/pages/domains'))
+const DiscoverPage = lazy(() => import('@/pages/discover'))
+const AssetDetailPage = lazy(() => import('@/pages/asset-detail'))
+const GlossaryPage = lazy(() => import('@/pages/glossary'))
+const GlossaryDetailPage = lazy(() => import('@/pages/glossary-detail'))
+const ApprovalsPage = lazy(() => import('@/pages/approvals'))
+const ApprovalDetailPage = lazy(() => import('@/pages/approval-detail'))
+const QualityPage = lazy(() => import('@/pages/quality'))
+const MarketplacePage = lazy(() => import('@/pages/marketplace'))
+const MarketplaceDetailPage = lazy(() => import('@/pages/marketplace-detail'))
+const TagsPage = lazy(() => import('@/pages/tags'))
+const IngestionPage = lazy(() => import('@/pages/ingestion'))
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { me, isLoading } = useAuth()

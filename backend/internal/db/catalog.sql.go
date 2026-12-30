@@ -109,17 +109,6 @@ func (q *Queries) ApplyAssetMetadataEdit(ctx context.Context, arg ApplyAssetMeta
 	return i, err
 }
 
-const bumpAssetEditVersion = `-- name: BumpAssetEditVersion :one
-UPDATE catalog_assets SET edit_version = edit_version + 1, updated_at = now() WHERE id = $1 RETURNING edit_version
-`
-
-func (q *Queries) BumpAssetEditVersion(ctx context.Context, id pgtype.UUID) (int32, error) {
-	row := q.db.QueryRow(ctx, bumpAssetEditVersion, id)
-	var edit_version int32
-	err := row.Scan(&edit_version)
-	return edit_version, err
-}
-
 const catalogSummaryByDomain = `-- name: CatalogSummaryByDomain :many
 SELECT d.id AS domain_id, d.slug, d.name, count(a.id)::int AS count
 FROM domains d
@@ -775,47 +764,6 @@ func (q *Queries) GetCatalogAssetByFQN(ctx context.Context, lower string) (GetCa
 	return i, err
 }
 
-const getCatalogAssetByKey = `-- name: GetCatalogAssetByKey :one
-SELECT id, asset_key, name, asset_type, domain_id, description, source_origin, tags,
-       materialization, latest_run_status, latest_run_duration_ms, latest_run_at
-FROM catalog_assets WHERE asset_key = $1
-`
-
-type GetCatalogAssetByKeyRow struct {
-	ID                  pgtype.UUID        `json:"id"`
-	AssetKey            string             `json:"asset_key"`
-	Name                string             `json:"name"`
-	AssetType           string             `json:"asset_type"`
-	DomainID            pgtype.UUID        `json:"domain_id"`
-	Description         string             `json:"description"`
-	SourceOrigin        []string           `json:"source_origin"`
-	Tags                []string           `json:"tags"`
-	Materialization     pgtype.Text        `json:"materialization"`
-	LatestRunStatus     pgtype.Text        `json:"latest_run_status"`
-	LatestRunDurationMs pgtype.Float8      `json:"latest_run_duration_ms"`
-	LatestRunAt         pgtype.Timestamptz `json:"latest_run_at"`
-}
-
-func (q *Queries) GetCatalogAssetByKey(ctx context.Context, assetKey string) (GetCatalogAssetByKeyRow, error) {
-	row := q.db.QueryRow(ctx, getCatalogAssetByKey, assetKey)
-	var i GetCatalogAssetByKeyRow
-	err := row.Scan(
-		&i.ID,
-		&i.AssetKey,
-		&i.Name,
-		&i.AssetType,
-		&i.DomainID,
-		&i.Description,
-		&i.SourceOrigin,
-		&i.Tags,
-		&i.Materialization,
-		&i.LatestRunStatus,
-		&i.LatestRunDurationMs,
-		&i.LatestRunAt,
-	)
-	return i, err
-}
-
 const getCatalogAssetEditVersion = `-- name: GetCatalogAssetEditVersion :one
 SELECT id, asset_key, name, asset_type, domain_id, description, tags, tier, certification_status,
        owner_user_id, steward_user_id, edit_version
@@ -1225,32 +1173,6 @@ func (q *Queries) InsertLineageEdge(ctx context.Context, arg InsertLineageEdgePa
 	return result.RowsAffected(), nil
 }
 
-const listActiveApprovalTypesForAsset = `-- name: ListActiveApprovalTypesForAsset :many
-SELECT DISTINCT request_type FROM approval_requests
-WHERE target_type = 'catalog_asset' AND target_id = $1
-  AND status IN ('pending_steward', 'pending_owner')
-`
-
-func (q *Queries) ListActiveApprovalTypesForAsset(ctx context.Context, targetID pgtype.UUID) ([]string, error) {
-	rows, err := q.db.Query(ctx, listActiveApprovalTypesForAsset, targetID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var request_type string
-		if err := rows.Scan(&request_type); err != nil {
-			return nil, err
-		}
-		items = append(items, request_type)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listAssetFlagsForGraph = `-- name: ListAssetFlagsForGraph :many
 SELECT a.id, a.certification_status, a.tier,
        a.platform, a.source_origin, a.service_name, a.database_name, a.schema_name,
@@ -1293,50 +1215,6 @@ func (q *Queries) ListAssetFlagsForGraph(ctx context.Context, assetIds []pgtype.
 			&i.SchemaName,
 			&i.IsStub,
 			&i.HasPii,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const listCatalogAssetIDsRequiringCompat = `-- name: ListCatalogAssetIDsRequiringCompat :many
-SELECT id, asset_key, service_name, platform, database_name, schema_name, name
-FROM catalog_assets
-WHERE service_id IS NULL OR platform = 'unknown'
-`
-
-type ListCatalogAssetIDsRequiringCompatRow struct {
-	ID           pgtype.UUID `json:"id"`
-	AssetKey     string      `json:"asset_key"`
-	ServiceName  string      `json:"service_name"`
-	Platform     string      `json:"platform"`
-	DatabaseName string      `json:"database_name"`
-	SchemaName   string      `json:"schema_name"`
-	Name         string      `json:"name"`
-}
-
-func (q *Queries) ListCatalogAssetIDsRequiringCompat(ctx context.Context) ([]ListCatalogAssetIDsRequiringCompatRow, error) {
-	rows, err := q.db.Query(ctx, listCatalogAssetIDsRequiringCompat)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListCatalogAssetIDsRequiringCompatRow{}
-	for rows.Next() {
-		var i ListCatalogAssetIDsRequiringCompatRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.AssetKey,
-			&i.ServiceName,
-			&i.Platform,
-			&i.DatabaseName,
-			&i.SchemaName,
-			&i.Name,
 		); err != nil {
 			return nil, err
 		}
@@ -2080,18 +1958,6 @@ func (q *Queries) ListQualityAssertions(ctx context.Context, arg ListQualityAsse
 	return items, nil
 }
 
-const markAssetDomainManual = `-- name: MarkAssetDomainManual :execrows
-UPDATE catalog_assets SET domain_source = 'manual', updated_at = now() WHERE id = $1::uuid
-`
-
-func (q *Queries) MarkAssetDomainManual(ctx context.Context, id pgtype.UUID) (int64, error) {
-	result, err := q.db.Exec(ctx, markAssetDomainManual, id)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const markOwnerManual = `-- name: MarkOwnerManual :execrows
 UPDATE catalog_assets
 SET meta = COALESCE(meta, '{}'::jsonb) || '{"governance":{"owner_manual":true,"owner_source":"manual"}}'::jsonb,
@@ -2295,38 +2161,6 @@ func (q *Queries) QualitySummaryByDimension(ctx context.Context, arg QualitySumm
 	return items, nil
 }
 
-const qualitySummaryForAsset = `-- name: QualitySummaryForAsset :many
-SELECT q.status, count(*)::int AS count
-FROM quality_assertions q
-WHERE q.asset_id = $1
-GROUP BY q.status
-`
-
-type QualitySummaryForAssetRow struct {
-	Status string `json:"status"`
-	Count  int32  `json:"count"`
-}
-
-func (q *Queries) QualitySummaryForAsset(ctx context.Context, assetID pgtype.UUID) ([]QualitySummaryForAssetRow, error) {
-	rows, err := q.db.Query(ctx, qualitySummaryForAsset, assetID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []QualitySummaryForAssetRow{}
-	for rows.Next() {
-		var i QualitySummaryForAssetRow
-		if err := rows.Scan(&i.Status, &i.Count); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const removeManualOverride = `-- name: RemoveManualOverride :execrows
 UPDATE catalog_assets
 SET manual_overrides = array_remove(manual_overrides, $1::text), updated_at = now()
@@ -2340,50 +2174,6 @@ type RemoveManualOverrideParams struct {
 
 func (q *Queries) RemoveManualOverride(ctx context.Context, arg RemoveManualOverrideParams) (int64, error) {
 	result, err := q.db.Exec(ctx, removeManualOverride, arg.Key, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const removeManualOverridePrefix = `-- name: RemoveManualOverridePrefix :execrows
-UPDATE catalog_assets
-SET manual_overrides = (
-    SELECT COALESCE(array_agg(x), '{}'::text[]) FROM unnest(manual_overrides) AS x
-    WHERE x NOT LIKE $1::text || '%'
-), updated_at = now()
-WHERE id = $2
-`
-
-type RemoveManualOverridePrefixParams struct {
-	Prefix string      `json:"prefix"`
-	ID     pgtype.UUID `json:"id"`
-}
-
-func (q *Queries) RemoveManualOverridePrefix(ctx context.Context, arg RemoveManualOverridePrefixParams) (int64, error) {
-	result, err := q.db.Exec(ctx, removeManualOverridePrefix, arg.Prefix, arg.ID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const syncDbtDomain = `-- name: SyncDbtDomain :execrows
-UPDATE catalog_assets
-SET domain_id = $1::uuid,
-    domain_source = 'dbt',
-    updated_at = now()
-WHERE id = $2::uuid
-  AND domain_source <> 'manual'
-`
-
-type SyncDbtDomainParams struct {
-	DomainID pgtype.UUID `json:"domain_id"`
-	AssetID  pgtype.UUID `json:"asset_id"`
-}
-
-func (q *Queries) SyncDbtDomain(ctx context.Context, arg SyncDbtDomainParams) (int64, error) {
-	result, err := q.db.Exec(ctx, syncDbtDomain, arg.DomainID, arg.AssetID)
 	if err != nil {
 		return 0, err
 	}
@@ -2413,29 +2203,6 @@ func (q *Queries) SyncDbtDomainGuarded(ctx context.Context, arg SyncDbtDomainGua
 	return result.RowsAffected(), nil
 }
 
-const syncDbtOwner = `-- name: SyncDbtOwner :execrows
-UPDATE catalog_assets
-SET owner_user_id = $1::uuid,
-    meta = COALESCE(meta, '{}'::jsonb) || '{"governance":{"owner_source":"dbt"}}'::jsonb,
-    updated_at = now()
-WHERE id = $2::uuid
-  AND COALESCE((meta->'governance'->>'owner_manual')::bool, FALSE) = FALSE
-  AND COALESCE(meta->'governance'->>'owner_source', '') <> 'manual'
-`
-
-type SyncDbtOwnerParams struct {
-	OwnerUserID pgtype.UUID `json:"owner_user_id"`
-	AssetID     pgtype.UUID `json:"asset_id"`
-}
-
-func (q *Queries) SyncDbtOwner(ctx context.Context, arg SyncDbtOwnerParams) (int64, error) {
-	result, err := q.db.Exec(ctx, syncDbtOwner, arg.OwnerUserID, arg.AssetID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
 const syncDbtOwnerGuarded = `-- name: SyncDbtOwnerGuarded :execrows
 UPDATE catalog_assets
 SET owner_user_id = $1::uuid,
@@ -2454,26 +2221,6 @@ type SyncDbtOwnerGuardedParams struct {
 
 func (q *Queries) SyncDbtOwnerGuarded(ctx context.Context, arg SyncDbtOwnerGuardedParams) (int64, error) {
 	result, err := q.db.Exec(ctx, syncDbtOwnerGuarded, arg.OwnerUserID, arg.AssetID)
-	if err != nil {
-		return 0, err
-	}
-	return result.RowsAffected(), nil
-}
-
-const updateColumnDescriptionOnly = `-- name: UpdateColumnDescriptionOnly :execrows
-UPDATE catalog_columns
-SET description = $1::text, updated_at = now()
-WHERE asset_id = $2 AND lower(name) = lower($3::text)
-`
-
-type UpdateColumnDescriptionOnlyParams struct {
-	Description string      `json:"description"`
-	AssetID     pgtype.UUID `json:"asset_id"`
-	Name        string      `json:"name"`
-}
-
-func (q *Queries) UpdateColumnDescriptionOnly(ctx context.Context, arg UpdateColumnDescriptionOnlyParams) (int64, error) {
-	result, err := q.db.Exec(ctx, updateColumnDescriptionOnly, arg.Description, arg.AssetID, arg.Name)
 	if err != nil {
 		return 0, err
 	}

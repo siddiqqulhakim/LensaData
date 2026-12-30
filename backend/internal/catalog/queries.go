@@ -17,32 +17,32 @@ import (
 
 // QueriesFacet is the structured query-history payload carried in metadata.lensadata_queries.
 type QueriesFacet struct {
-	BatchIndex int             `json:"batch_index"`
-	BatchTotal int             `json:"batch_total"`
-	IsFinal    bool            `json:"is_final"`
-	Queries    []QueryLineage  `json:"queries"`
+	BatchIndex int            `json:"batch_index"`
+	BatchTotal int            `json:"batch_total"`
+	IsFinal    bool           `json:"is_final"`
+	Queries    []QueryLineage `json:"queries"`
 }
 
 type QueryLineage struct {
-	QueryID       string             `json:"query_id"`
-	Dialect       string             `json:"dialect"`
-	ExecutedAt    string             `json:"executed_at"`
-	TargetAssetKey string            `json:"target_asset_key"`
-	TargetAsset   QueryTargetAsset   `json:"target_asset"`
-	TableEdges    []DbtEdge          `json:"table_edges"`
-	ColumnEdges   []DbtColumnEdge    `json:"column_edges"`
+	QueryID        string           `json:"query_id"`
+	Dialect        string           `json:"dialect"`
+	ExecutedAt     string           `json:"executed_at"`
+	TargetAssetKey string           `json:"target_asset_key"`
+	TargetAsset    QueryTargetAsset `json:"target_asset"`
+	TableEdges     []DbtEdge        `json:"table_edges"`
+	ColumnEdges    []DbtColumnEdge  `json:"column_edges"`
 }
 
 type QueryTargetAsset struct {
-	AssetKey   string            `json:"asset_key"`
-	Platform   string            `json:"platform"`
-	Database   string            `json:"database"`
-	Schema     string            `json:"schema"`
-	Name       string            `json:"name"`
-	AssetType  string            `json:"asset_type"`
-	Description string           `json:"description"`
-	DomainSlug string            `json:"domain_slug"`
-	Columns    []QueryAssetColumn `json:"columns"`
+	AssetKey    string             `json:"asset_key"`
+	Platform    string             `json:"platform"`
+	Database    string             `json:"database"`
+	Schema      string             `json:"schema"`
+	Name        string             `json:"name"`
+	AssetType   string             `json:"asset_type"`
+	Description string             `json:"description"`
+	DomainSlug  string             `json:"domain_slug"`
+	Columns     []QueryAssetColumn `json:"columns"`
 }
 
 type QueryAssetColumn struct {
@@ -55,6 +55,24 @@ type QueryAssetColumn struct {
 func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType string, facet QueriesFacet) (IngestResult, error) {
 	q := sqlcdb.New(tx)
 	res := IngestResult{}
+	cache := newBatchCache()
+
+	domainCache := map[string]pgtype.UUID{}
+	resolveDomain := func(slug string) (pgtype.UUID, error) {
+		key := strings.ToLower(strings.TrimSpace(slug))
+		if key == "" {
+			key = defaultDomain
+		}
+		if id, ok := domainCache[key]; ok {
+			return id, nil
+		}
+		id, err := resolveDomainID(ctx, q, key)
+		if err != nil {
+			return pgtype.UUID{}, err
+		}
+		domainCache[key] = id
+		return id, nil
+	}
 
 	uploaded := 0
 	edges := 0
@@ -96,7 +114,7 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 		if domainSlug == "" {
 			domainSlug = defaultDomain
 		}
-		domainID, derr := resolveDomainID(ctx, q, domainSlug)
+		domainID, derr := resolveDomain(domainSlug)
 		if derr != nil {
 			return IngestResult{}, derr
 		}
@@ -116,14 +134,18 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 			Columns:     cols,
 			Tags:        []string{},
 		}
-		assetID, aerr := upsertAsset(ctx, q, a, "", func(string) (pgtype.UUID, error) { return domainID, nil }, platform)
+		assetID, resolvedKey, aerr := upsertAsset(ctx, q, cache, a, "", func(string) (pgtype.UUID, error) { return domainID, nil }, platform)
 		if aerr != nil {
 			return IngestResult{}, fmt.Errorf("upsert query target %q: %w", targetKey, aerr)
 		}
-		lockedCols, _ := q.ListManualColumnLocks(ctx, assetID)
-		for _, c := range cols {
-			if cerr := upsertColumn(ctx, q, assetID, c, lockedCols); cerr != nil {
-				return IngestResult{}, cerr
+		cache.putAssetID(resolvedKey, assetID)
+		if len(cols) > 0 {
+			lockedCols, _ := q.ListManualColumnLocks(ctx, assetID)
+			existingCols := loadExistingColumnsMap(ctx, q, assetID)
+			for _, c := range cols {
+				if cerr := upsertColumn(ctx, q, assetID, c, lockedCols, existingCols); cerr != nil {
+					return IngestResult{}, cerr
+				}
 			}
 		}
 		uploaded++
@@ -137,12 +159,12 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 			if terr != nil {
 				return IngestResult{}, terr
 			}
-			srcID, err := q.GetCatalogAssetIDByKey(ctx, skey)
+			srcID, err := cache.getAssetID(ctx, q, skey)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					// Stub upstream asset for query-history edges.
 					sseg := splitKey(skey)
-					dID, derr := resolveDomainID(ctx, q, defaultDomain)
+					dID, derr := resolveDomain(defaultDomain)
 					if derr != nil {
 						return IngestResult{}, derr
 					}
@@ -153,11 +175,12 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 					if err != nil {
 						return IngestResult{}, err
 					}
+					cache.putAssetID(skey, srcID)
 				} else {
 					return IngestResult{}, err
 				}
 			}
-			tgtID, err := q.GetCatalogAssetIDByKey(ctx, tkey)
+			tgtID, err := cache.getAssetID(ctx, q, tkey)
 			if err != nil {
 				return IngestResult{}, err
 			}
@@ -177,14 +200,14 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 			if terr != nil {
 				return IngestResult{}, terr
 			}
-			srcID, err := q.GetCatalogAssetIDByKey(ctx, skey)
+			srcID, err := cache.getAssetID(ctx, q, skey)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					continue
 				}
 				return IngestResult{}, err
 			}
-			tgtID, err := q.GetCatalogAssetIDByKey(ctx, tkey)
+			tgtID, err := cache.getAssetID(ctx, q, tkey)
 			if err != nil {
 				if errors.Is(err, pgx.ErrNoRows) {
 					continue

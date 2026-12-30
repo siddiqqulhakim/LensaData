@@ -1,7 +1,7 @@
 package authz
 
 import (
-	"context"
+	"slices"
 
 	"github.com/google/uuid"
 )
@@ -72,27 +72,6 @@ func EffectivePermissions(user User, domainID *uuid.UUID) []string {
 			}
 		}
 	}
-	sortStrings(out)
+	slices.Sort(out)
 	return out
-}
-
-// DomainPermission is the effective permission set for one domain.
-type DomainPermission struct {
-	DomainID    uuid.UUID
-	DomainSlug  string
-	DomainName  string
-	Permissions []string
-}
-
-// DomainChecker is satisfied by the DB-backed user loader for cross-domain UI checks.
-type DomainChecker interface {
-	CanInDomain(ctx context.Context, userID uuid.UUID, perm string, domainID uuid.UUID) (bool, error)
-}
-
-func sortStrings(s []string) {
-	for i := 1; i < len(s); i++ {
-		for j := i; j > 0 && s[j] < s[j-1]; j-- {
-			s[j], s[j-1] = s[j-1], s[j]
-		}
-	}
 }

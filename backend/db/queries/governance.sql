@@ -133,14 +133,8 @@ SELECT EXISTS (SELECT 1 FROM catalog_columns WHERE asset_id = @asset_id AND lowe
 -- Classifications
 -- ============================================================
 
--- name: ListClassifications :many
-SELECT id, code, name, description, severity, color_key FROM classifications ORDER BY severity ASC, code ASC;
-
 -- name: GetClassificationByCode :one
 SELECT id, code, name, description, severity, color_key FROM classifications WHERE code = $1;
-
--- name: GetClassificationByID :one
-SELECT id, code, name, description, severity, color_key FROM classifications WHERE id = $1;
 
 -- name: InsertAssetClassification :execrows
 INSERT INTO asset_classifications (asset_id, column_name, classification_id, source, propagated_from_asset_id, created_by)
@@ -380,6 +374,3 @@ WITH RECURSIVE down AS (
     JOIN down ON e.from_asset_id = down.asset_id AND e.from_column = down.column_name
 )
 SELECT DISTINCT asset_id, column_name FROM down;
-
--- name: GetDomainByID :one
-SELECT id, slug, name, description, created_at FROM domains WHERE id = $1;

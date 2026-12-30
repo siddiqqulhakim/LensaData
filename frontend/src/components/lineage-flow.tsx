@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Background,
   Controls,
@@ -22,7 +22,8 @@ import { Link } from 'react-router-dom'
 import type { ImpactSummary, LineageGraph, GraphNode, ImpactedAsset } from '@/api/client'
 import { SelectMenu } from '@/components/ui/pickers'
 import { Badge, Button } from '@/components/ui'
-import { PlatformIcon, platformLabel } from '@/components/platform-icon'
+import { PlatformIcon } from '@/components/platform-icon'
+import { platformLabel } from '@/lib/platforms'
 import { certificationBadgeClass, domainBadgeClass, edgeSourceBadgeClass, edgeSourceLabel, piiBadgeClass, tierBadgeClass, typeBadgeClass } from '@/lib/badges'
 
 // ----------------------------------------------------------------------------
@@ -40,7 +41,6 @@ interface FlowAssetNodeData extends Record<string, unknown> {
   onToggleExpand: (id: string) => void
   onSelectNode: (id: string) => void
   onSelectColumn: (id: string, col: string) => void
-  highlightColumns: Set<string>
 }
 
 type FlowNode = Node<FlowAssetNodeData, 'asset'>
@@ -60,8 +60,8 @@ function assetAddressPath(asset: GraphNode): string {
   return segs.length >= 4 ? segs.slice(0, 3).join(' > ') : asset.asset_key
 }
 
-function AssetNode({ data, selected }: NodeProps<FlowNode>) {
-  const { asset, expanded, columnMode, selectedColumn, traceNodes, traceColumns, searchQuery, onToggleExpand, onSelectNode, onSelectColumn, highlightColumns } = data
+const AssetNode = memo(function AssetNode({ data, selected }: NodeProps<FlowNode>) {
+  const { asset, expanded, columnMode, selectedColumn, traceNodes, traceColumns, searchQuery, onToggleExpand, onSelectNode, onSelectColumn } = data
   const dim = traceNodes !== null && !traceNodes.has(asset.id)
   const showColumns = expanded || columnMode
   const q = searchQuery.trim().toLowerCase()
@@ -164,7 +164,7 @@ function AssetNode({ data, selected }: NodeProps<FlowNode>) {
                   onClick={() => onSelectColumn(asset.id, c.name)}
                   className={`flex h-full w-full items-center px-3 text-left font-mono text-xs ${tone} ${
                     isSelected ? 'bg-emerald-100 dark:bg-emerald-900/40' : onPath ? 'bg-emerald-50 dark:bg-emerald-900/20' : 'hover:bg-slate-50 dark:hover:bg-slate-800'
-                  } ${highlightColumns.has(key) ? 'bg-amber-50 dark:bg-amber-900/20' : ''}`}
+                  }`}
                 >
                   <span className="truncate">{c.name}</span>
                   {c.data_type && <span className="ml-auto pl-2 text-[10px] text-slate-400">{c.data_type}</span>}
@@ -178,7 +178,7 @@ function AssetNode({ data, selected }: NodeProps<FlowNode>) {
       {!columnMode && <Handle type="source" position={Position.Right} className="!h-3 !w-3 !bg-emerald-500" />}
     </div>
   )
-}
+})
 
 const nodeTypes = { asset: AssetNode }
 
@@ -224,32 +224,71 @@ function matchesSourceFilter(sources: string[], filter: SourceFilter): boolean {
   return sources.some((s) => s.toLowerCase() !== 'dbt')
 }
 
-function layoutGraph(nodes: FlowNode[], edges: Edge[]): Map<string, { x: number; y: number }> {
+function reach(start: string, adj: Map<string, string[]>) {
+  const seen = new Set([start])
+  const stack = [start]
+  while (stack.length) {
+    for (const nxt of adj.get(stack.pop()!) ?? []) {
+      if (!seen.has(nxt)) {
+        seen.add(nxt)
+        stack.push(nxt)
+      }
+    }
+  }
+  return seen
+}
+
+interface ResolvedColEdge {
+  from: string
+  from_column: string
+  to: string
+  to_column: string
+  transform?: string
+  edge_source?: string
+  edge_sources?: string[]
+}
+
+interface GraphTopology {
+  visibleNodes: GraphNode[]
+  visibleEdges: LineageGraph['edges']
+  visibleColEdges: ResolvedColEdge[]
+  up: Map<string, string[]>
+  down: Map<string, string[]>
+  positions: Map<string, { x: number; y: number }>
+  columnMode: boolean
+  expanded: Set<string>
+}
+
+function layoutGraph(
+  visibleNodes: GraphNode[],
+  edgePairs: Array<{ source: string; target: string }>,
+  expanded: Set<string>,
+  columnMode: boolean,
+): Map<string, { x: number; y: number }> {
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
   g.setGraph({ rankdir: 'LR', nodesep: 40, ranksep: 110, marginx: 24, marginy: 24 })
-  for (const n of nodes) {
-    const cols = n.data.expanded || n.data.columnMode ? n.data.asset.columns.length : 0
+  for (const n of visibleNodes) {
+    const cols = expanded.has(n.id) || columnMode ? n.columns.length : 0
     const h = HEADER_H + 32 + (cols > 0 ? cols * ROW_H : 0) + 8
     g.setNode(n.id, { width: NODE_W, height: h })
   }
-  for (const e of edges) g.setEdge(e.source, e.target)
+  for (const e of edgePairs) g.setEdge(e.source, e.target)
   dagre.layout(g)
   const positions = new Map<string, { x: number; y: number }>()
-  for (const n of nodes) {
+  for (const n of visibleNodes) {
     const pos = g.node(n.id)
     if (pos) positions.set(n.id, { x: pos.x - NODE_W / 2, y: pos.y - (pos.height ?? 120) / 2 })
   }
   return positions
 }
 
-function buildFlowGraph(
+function computeTopology(
   graph: LineageGraph,
-  opts: { focusId: string; direction: Dir; sourceFilter: SourceFilter; columnMode: boolean; expanded: Set<string>; selected: { node: string; col?: string } | null; searchQuery: string },
-) {
-  const focusId = opts.focusId
-  const filteredGraphEdges = graph.edges.filter((e) => matchesSourceFilter(sourcesOf(e), opts.sourceFilter))
-  // adjacency
+  opts: { focusId: string; direction: Dir; sourceFilter: SourceFilter; columnMode: boolean; expanded: Set<string> },
+): GraphTopology {
+  const { focusId, direction, sourceFilter, columnMode, expanded } = opts
+  const filteredGraphEdges = graph.edges.filter((e) => matchesSourceFilter(sourcesOf(e), sourceFilter))
   const down = new Map<string, string[]>()
   const up = new Map<string, string[]>()
   for (const e of filteredGraphEdges) {
@@ -258,109 +297,101 @@ function buildFlowGraph(
     down.get(e.from)!.push(e.to)
     up.get(e.to)!.push(e.from)
   }
-  const reach = (start: string, adj: Map<string, string[]>) => {
-    const seen = new Set([start])
-    const stack = [start]
-    while (stack.length) {
-      for (const nxt of adj.get(stack.pop()!) ?? []) {
-        if (!seen.has(nxt)) { seen.add(nxt); stack.push(nxt) }
-      }
-    }
-    return seen
-  }
+
   const upstream = reach(focusId, up)
   const downstream = reach(focusId, down)
-  const connected = opts.sourceFilter === 'all' ? null : new Set([...upstream, ...downstream])
-  const keep = opts.direction === 'upstream' ? upstream : opts.direction === 'downstream' ? downstream : connected
+  const connected = sourceFilter === 'all' ? null : new Set([...upstream, ...downstream])
+  const keep = direction === 'upstream' ? upstream : direction === 'downstream' ? downstream : connected
   const visibleNodes = graph.nodes.filter((n) => !keep || keep.has(n.id))
   const visibleIds = new Set(visibleNodes.map((n) => n.id))
   const visibleEdges = filteredGraphEdges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to))
+
   const colLookup = new Map<string, string>()
   for (const n of graph.nodes) {
     for (const c of n.columns) colLookup.set(`${n.id}::${c.name.toLowerCase()}`, c.name)
   }
   const resolveCol = (nodeId: string, col: string): string | null => colLookup.get(`${nodeId}::${col.toLowerCase()}`) ?? null
   const seenColEdge = new Set<string>()
-  const resolvedColEdges = graph.column_edges
-    .filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to) && matchesSourceFilter(sourcesOf(e), opts.sourceFilter))
-    .map((e) => {
-      const fromCol = resolveCol(e.from, e.from_column)
-      const toCol = resolveCol(e.to, e.to_column)
-      if (!fromCol || !toCol) return null
-      const dedupeKey = `${e.from}::${fromCol}>${e.to}::${toCol}`
-      if (seenColEdge.has(dedupeKey)) return null
-      seenColEdge.add(dedupeKey)
-      return { from: e.from, from_column: fromCol, to: e.to, to_column: toCol, transform: e.transform, edge_source: e.edge_source, edge_sources: e.edge_sources }
+  const visibleColEdges: ResolvedColEdge[] = []
+  for (const e of graph.column_edges) {
+    if (!visibleIds.has(e.from) || !visibleIds.has(e.to) || !matchesSourceFilter(sourcesOf(e), sourceFilter)) continue
+    const fromCol = resolveCol(e.from, e.from_column)
+    const toCol = resolveCol(e.to, e.to_column)
+    if (!fromCol || !toCol) continue
+    const dedupeKey = `${e.from}::${fromCol}>${e.to}::${toCol}`
+    if (seenColEdge.has(dedupeKey)) continue
+    seenColEdge.add(dedupeKey)
+    visibleColEdges.push({
+      from: e.from,
+      from_column: fromCol,
+      to: e.to,
+      to_column: toCol,
+      transform: e.transform,
+      edge_source: e.edge_source,
+      edge_sources: e.edge_sources,
     })
-    .filter((e): e is NonNullable<typeof e> => e !== null)
-  const visibleColEdges = resolvedColEdges
-
-  // Trace path from selected node/column.
-  let trace: null | { nodes: Set<string>; edges: Set<string>; columns: Set<string> | null } = null
-  if (opts.selected) {
-    if (opts.selected.col) {
-      const startKey = colKey(opts.selected.node, opts.selected.col)
-      const cDown = new Map<string, string[]>()
-      const cUp = new Map<string, string[]>()
-      for (const ce of visibleColEdges) {
-        const f = colKey(ce.from, ce.from_column)
-        const t = colKey(ce.to, ce.to_column)
-        if (!cDown.has(f)) cDown.set(f, [])
-        if (!cUp.has(t)) cUp.set(t, [])
-        cDown.get(f)!.push(t)
-        cUp.get(t)!.push(f)
-      }
-      const cu = reach(startKey, cUp)
-      const cd = reach(startKey, cDown)
-      const cols = new Set([...cu, ...cd])
-      const nodeSet = new Set<string>()
-      for (const k of cols) nodeSet.add(k.split('::')[0])
-      const edgeSet = new Set<string>()
-      for (const ce of visibleColEdges) {
-        const f = colKey(ce.from, ce.from_column)
-        const t = colKey(ce.to, ce.to_column)
-        if (cu.has(f) && cu.has(t)) edgeSet.add(`c|${f}>${t}`)
-        if (cd.has(f) && cd.has(t)) edgeSet.add(`c|${f}>${t}`)
-      }
-      trace = { nodes: nodeSet, edges: edgeSet, columns: cols }
-    } else {
-      const nUp = reach(opts.selected.node, up)
-      const nDown = reach(opts.selected.node, down)
-      const nodeSet = new Set([...nUp, ...nDown])
-      const edgeSet = new Set<string>()
-      for (const e of visibleEdges) {
-        if (nUp.has(e.from) && nUp.has(e.to)) edgeSet.add(`t|${e.from}>${e.to}`)
-        if (nDown.has(e.from) && nDown.has(e.to)) edgeSet.add(`t|${e.from}>${e.to}`)
-      }
-      trace = { nodes: nodeSet, edges: edgeSet, columns: null }
-    }
   }
 
-  const nodes: FlowNode[] = visibleNodes.map((n) => ({
-    id: n.id,
-    type: 'asset',
-    position: { x: 0, y: 0 },
-    selected: opts.selected?.node === n.id,
-    data: {
-      asset: n,
-      expanded: opts.expanded.has(n.id),
-      columnMode: opts.columnMode,
-      selectedColumn: opts.selected?.node === n.id ? (opts.selected.col ?? null) : null,
-      traceNodes: trace?.nodes ?? null,
-      traceColumns: trace?.columns ?? null,
-      searchQuery: opts.searchQuery,
-      onToggleExpand: () => {},
-      onSelectNode: () => {},
-      onSelectColumn: () => {},
-      highlightColumns: new Set<string>(),
-    },
-  }))
+  const layoutEdges = columnMode
+    ? visibleColEdges.map((ce) => ({ source: ce.from, target: ce.to }))
+    : visibleEdges.map((e) => ({ source: e.from, target: e.to }))
+  const positions = layoutGraph(visibleNodes, layoutEdges, expanded, columnMode)
 
+  return { visibleNodes, visibleEdges, visibleColEdges, up, down, positions, columnMode, expanded }
+}
+
+interface TraceResult {
+  nodes: Set<string>
+  edges: Set<string>
+  columns: Set<string> | null
+}
+
+function computeTrace(topology: GraphTopology, selected: { node: string; col?: string } | null): TraceResult | null {
+  if (!selected) return null
+  if (selected.col) {
+    const startKey = colKey(selected.node, selected.col)
+    const cDown = new Map<string, string[]>()
+    const cUp = new Map<string, string[]>()
+    for (const ce of topology.visibleColEdges) {
+      const f = colKey(ce.from, ce.from_column)
+      const t = colKey(ce.to, ce.to_column)
+      if (!cDown.has(f)) cDown.set(f, [])
+      if (!cUp.has(t)) cUp.set(t, [])
+      cDown.get(f)!.push(t)
+      cUp.get(t)!.push(f)
+    }
+    const cu = reach(startKey, cUp)
+    const cd = reach(startKey, cDown)
+    const cols = new Set([...cu, ...cd])
+    const nodeSet = new Set<string>()
+    for (const k of cols) nodeSet.add(k.split('::')[0])
+    const edgeSet = new Set<string>()
+    for (const ce of topology.visibleColEdges) {
+      const f = colKey(ce.from, ce.from_column)
+      const t = colKey(ce.to, ce.to_column)
+      if (cu.has(f) && cu.has(t)) edgeSet.add(`c|${f}>${t}`)
+      if (cd.has(f) && cd.has(t)) edgeSet.add(`c|${f}>${t}`)
+    }
+    return { nodes: nodeSet, edges: edgeSet, columns: cols }
+  }
+
+  const nUp = reach(selected.node, topology.up)
+  const nDown = reach(selected.node, topology.down)
+  const nodeSet = new Set([...nUp, ...nDown])
+  const edgeSet = new Set<string>()
+  for (const e of topology.visibleEdges) {
+    if (nUp.has(e.from) && nUp.has(e.to)) edgeSet.add(`t|${e.from}>${e.to}`)
+    if (nDown.has(e.from) && nDown.has(e.to)) edgeSet.add(`t|${e.from}>${e.to}`)
+  }
+  return { nodes: nodeSet, edges: edgeSet, columns: null }
+}
+
+function buildStyledEdges(topology: GraphTopology, trace: TraceResult | null): Edge[] {
   const edges: Edge[] = []
   const highLightColor = '#10b981'
   const dimColor = '#cbd5e1'
-  if (opts.columnMode) {
-    for (const ce of visibleColEdges) {
+  if (topology.columnMode) {
+    for (const ce of topology.visibleColEdges) {
       const key = `c|${colKey(ce.from, ce.from_column)}>${colKey(ce.to, ce.to_column)}`
       const active = trace?.edges.has(key) ?? false
       edges.push({
@@ -376,7 +407,7 @@ function buildFlowGraph(
       })
     }
   } else {
-    for (const e of visibleEdges) {
+    for (const e of topology.visibleEdges) {
       const key = `t|${e.from}>${e.to}`
       const active = trace?.edges.has(key) ?? false
       edges.push({
@@ -390,26 +421,90 @@ function buildFlowGraph(
       })
     }
   }
-  return { nodes, edges, trace }
+  return edges
 }
 
 function ExplorerInner({ graph, focusAssetId, onOpenAsset, consumerMode = false, impact, showImpactCard, depth, onDepthChange }: Props) {
   const [direction, setDirection] = useState<Dir>('all')
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
   const [columnMode, setColumnMode] = useState(false)
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set())
   const [selected, setSelected] = useState<{ node: string; col?: string } | null>(null)
   const [search, setSearch] = useState('')
   const [fullscreen, setFullscreen] = useState(false)
-  const rf = useReactFlow()
+  const { fitView } = useReactFlow()
   const [nodes, setNodes, onNodesChange] = useNodesState<FlowNode>([])
   const [edges, setEdges, onEdgesChange] = useEdgesState<Edge>([])
 
   const focusId = focusAssetId
-  const built = useMemo(
-    () => buildFlowGraph(graph, { focusId, direction, sourceFilter, columnMode, expanded, selected, searchQuery: search }),
-    [graph, focusId, direction, sourceFilter, columnMode, expanded, selected, search],
+
+  const handleToggleExpand = useCallback((id: string) => {
+    setExpanded((prev) => {
+      const next = new Set(prev)
+      if (next.has(id)) next.delete(id)
+      else next.add(id)
+      return next
+    })
+  }, [])
+
+  const handleSelectNode = useCallback((id: string) => {
+    setSelected({ node: id })
+  }, [])
+
+  const handleSelectColumn = useCallback((id: string, col: string) => {
+    setSelected((prev) => (prev?.node === id && prev.col === col ? { node: id } : { node: id, col }))
+  }, [])
+
+  // Topology & Dagre layout only recompute when structural graph options change (NOT on search/selection).
+  const topology = useMemo(
+    () => computeTopology(graph, { focusId, direction, sourceFilter, columnMode, expanded }),
+    [graph, focusId, direction, sourceFilter, columnMode, expanded],
   )
+
+  const trace = useMemo(() => computeTrace(topology, selected), [topology, selected])
+
+  const lastTopologyRef = useRef<GraphTopology | null>(null)
+
+  // Update node/edge data and styling; reset positions only when topology actually changed.
+  useEffect(() => {
+    const topologyChanged = lastTopologyRef.current !== topology
+    lastTopologyRef.current = topology
+
+    setNodes((prev) => {
+      const prevPos = topologyChanged ? null : new Map(prev.map((n) => [n.id, n.position]))
+      return topology.visibleNodes.map((n) => ({
+        id: n.id,
+        type: 'asset',
+        position: prevPos?.get(n.id) ?? topology.positions.get(n.id) ?? { x: 0, y: 0 },
+        selected: selected?.node === n.id,
+        data: {
+          asset: n,
+          expanded: topology.expanded.has(n.id),
+          columnMode: topology.columnMode,
+          selectedColumn: selected?.node === n.id ? (selected.col ?? null) : null,
+          traceNodes: trace?.nodes ?? null,
+          traceColumns: trace?.columns ?? null,
+          searchQuery: search,
+          onToggleExpand: handleToggleExpand,
+          onSelectNode: handleSelectNode,
+          onSelectColumn: handleSelectColumn,
+        },
+      }))
+    })
+    setEdges(buildStyledEdges(topology, trace))
+  }, [topology, trace, selected, search, handleToggleExpand, handleSelectNode, handleSelectColumn, setNodes, setEdges])
+
+  // Only fitView when graph topology/layout changes — never on search typing or node clicks.
+  useEffect(() => {
+    const t = window.setTimeout(() => {
+      try {
+        void fitView({ padding: 0.2, duration: 200 })
+      } catch {
+        /* ignore */
+      }
+    }, 60)
+    return () => window.clearTimeout(t)
+  }, [topology, fitView])
 
   const hasAccountUsageSource = useMemo(() => {
     const avail = graph.lineage_meta?.sources_available ?? []
@@ -417,45 +512,42 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, consumerMode = false,
     return graph.edges.some((e) => sourcesOf(e).some((s) => ACCOUNT_USAGE_SOURCES.has(s)))
   }, [graph])
 
-  // Apply dagre layout and stable callbacks.
-  const withHandlers = useCallback(
-    (ns: FlowNode[]): FlowNode[] =>
-      ns.map((n) => ({
-        ...n,
-        data: {
-          ...n.data,
-          onToggleExpand: (id: string) => setExpanded((prev) => { const next = new Set(prev); if (next.has(id)) next.delete(id); else next.add(id); return next }),
-          onSelectNode: (id: string) => setSelected({ node: id }),
-          onSelectColumn: (id: string, col: string) => setSelected((prev) => (prev?.node === id && prev.col === col ? { node: id } : { node: id, col })),
-        },
-      })),
-    [],
-  )
+  const nodeById = useMemo(() => new Map(graph.nodes.map((n) => [n.id, n])), [graph.nodes])
 
-  useEffect(() => {
-    const positioned = built.nodes
-    const positions = layoutGraph(positioned, built.edges)
-    const laidOut = positioned.map((n) => ({ ...n, position: positions.get(n.id) ?? { x: 0, y: 0 } }))
-    setNodes(withHandlers(laidOut))
-    setEdges(built.edges)
-    // Fit after layout settles
-    const t = setTimeout(() => {
-      try { rf.fitView({ padding: 0.2, duration: 200 }) } catch { /* ignore */ }
-    }, 60)
-    return () => clearTimeout(t)
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [built, withHandlers, setNodes, setEdges])
+  const columnsWithLineage = useMemo(() => {
+    const set = new Set<string>()
+    for (const ce of graph.column_edges) {
+      set.add(colKey(ce.from, ce.from_column))
+      set.add(colKey(ce.to, ce.to_column))
+    }
+    return set
+  }, [graph.column_edges])
 
-  const focusAsset = graph.nodes.find((n) => n.id === focusId)
-  const selNode = selected ? graph.nodes.find((n) => n.id === selected.node) : null
+  const focusAsset = nodeById.get(focusId)
+  const selNode = selected ? nodeById.get(selected.node) ?? null : null
 
   const handleOpenAsset = (id: string) => {
     if (onOpenAsset) onOpenAsset(id)
   }
 
-  const upstreamNeighbors = selNode ? [...new Set(graph.edges.filter((e) => e.to === selNode.id).map((e) => e.from))] : []
-  const downstreamNeighbors = selNode ? [...new Set(graph.edges.filter((e) => e.from === selNode.id).map((e) => e.to))] : []
-  const nameOf = (id: string) => graph.nodes.find((n) => n.id === id)?.name ?? id
+  const upstreamNeighbors = useMemo(
+    () => (selNode ? [...new Set(graph.edges.filter((e) => e.to === selNode.id).map((e) => e.from))] : []),
+    [graph.edges, selNode],
+  )
+  const downstreamNeighbors = useMemo(
+    () => (selNode ? [...new Set(graph.edges.filter((e) => e.from === selNode.id).map((e) => e.to))] : []),
+    [graph.edges, selNode],
+  )
+  const selectedColumnEdges = useMemo(
+    () =>
+      selNode && selected?.col
+        ? graph.column_edges.filter(
+            (ce) => (ce.from === selNode.id && ce.from_column === selected.col) || (ce.to === selNode.id && ce.to_column === selected.col),
+          )
+        : [],
+    [graph.column_edges, selNode, selected?.col],
+  )
+  const nameOf = (id: string) => nodeById.get(id)?.name ?? id
 
   return (
     <div className={fullscreen ? 'fixed inset-0 z-[60] flex flex-col gap-3 bg-white p-4 dark:bg-slate-950' : 'space-y-3'}>
@@ -614,32 +706,30 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, consumerMode = false,
               {selected?.col && (
                 <div className="space-y-1.5">
                   <div className="text-xs font-medium text-slate-500">Column edges</div>
-                  {graph.column_edges
-                    .filter((ce) => (ce.from === selNode.id && ce.from_column === selected.col) || (ce.to === selNode.id && ce.to_column === selected.col))
-                    .map((ce, i) => {
-                      const ceSources = sourcesOf(ce)
-                      return (
-                        <div key={i} className="rounded-md border p-2 font-mono text-[11px] dark:border-slate-700">
-                          <div className="flex items-center gap-1">
-                            <span>{ce.from_column}</span>
-                            <ArrowRight className="h-3 w-3" />
-                            <span>{ce.to_column}</span>
-                            <Badge variant="outline" className="ml-auto !text-[9px]">{ce.transform}</Badge>
-                          </div>
-                          <div className="mt-1 text-slate-500">{nameOf(ce.from)} → {nameOf(ce.to)}</div>
-                          {ceSources.length > 0 && (
-                            <div className="mt-1 flex flex-wrap gap-1 font-sans">
-                              {ceSources.map((s) => (
-                                <Badge key={s} variant="palette" className={`${edgeSourceBadgeClass(s)} !px-1 !py-0 !text-[9px]`}>
-                                  {edgeSourceLabel(s)}
-                                </Badge>
-                              ))}
-                            </div>
-                          )}
+                  {selectedColumnEdges.map((ce, i) => {
+                    const ceSources = sourcesOf(ce)
+                    return (
+                      <div key={i} className="rounded-md border p-2 font-mono text-[11px] dark:border-slate-700">
+                        <div className="flex items-center gap-1">
+                          <span>{ce.from_column}</span>
+                          <ArrowRight className="h-3 w-3" />
+                          <span>{ce.to_column}</span>
+                          <Badge variant="outline" className="ml-auto !text-[9px]">{ce.transform}</Badge>
                         </div>
-                      )
-                    })}
-                  {graph.column_edges.filter((ce) => (ce.from === selNode.id && ce.from_column === selected.col) || (ce.to === selNode.id && ce.to_column === selected.col)).length === 0 && (
+                        <div className="mt-1 text-slate-500">{nameOf(ce.from)} → {nameOf(ce.to)}</div>
+                        {ceSources.length > 0 && (
+                          <div className="mt-1 flex flex-wrap gap-1 font-sans">
+                            {ceSources.map((s) => (
+                              <Badge key={s} variant="palette" className={`${edgeSourceBadgeClass(s)} !px-1 !py-0 !text-[9px]`}>
+                                {edgeSourceLabel(s)}
+                              </Badge>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )
+                  })}
+                  {selectedColumnEdges.length === 0 && (
                     <p className="text-xs text-slate-500">No column lineage recorded.</p>
                   )}
                 </div>
@@ -716,7 +806,9 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, consumerMode = false,
                       className="flex w-full items-center justify-between rounded px-2 py-1 text-left font-mono text-xs hover:bg-slate-50 dark:hover:bg-slate-800"
                     >
                       <span>{c.name}</span>
-                      <span className="font-sans text-[10px] text-slate-400">{graph.column_edges.some((ce) => (ce.from === selNode.id && ce.from_column === c.name) || (ce.to === selNode.id && ce.to_column === c.name)) ? 'trace' : 'no lineage'}</span>
+                      <span className="font-sans text-[10px] text-slate-400">
+                        {columnsWithLineage.has(colKey(selNode.id, c.name)) ? 'trace' : 'no lineage'}
+                      </span>
                     </button>
                   ))}
                 </div>

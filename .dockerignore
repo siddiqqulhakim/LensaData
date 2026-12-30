@@ -1,29 +1,33 @@
-# Build context ignores (backend and worker images build from repo root).
+# Build context ignores (worker image builds from repo root).
 
 # Git & IDE
 .git
 .gitignore
 .gitattributes
 .idea
+.vscode
 *.iml
+.DS_Store
+Thumbs.db
 
 # Secrets / local env
 .env
 .env.*
 !.env.example
 
-# Frontend has its own build context
+# Other services have their own build contexts
 frontend
+backend
 
-# Docs & deploy
+# Docs, prompts, scratch & deploy
 deploy
-README.md
+prompts
+AMMAN_REQUIREMENTS
+test
+.playwright-mcp
+*.md
 Makefile
 .github
-
-# Backend build artifacts
-backend/bin
-backend/coverage.out
 
 # Python artifacts
 worker/.venv

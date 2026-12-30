@@ -1,5 +1,5 @@
-import { useEffect, useState } from 'react'
-import { Link, NavLink, Outlet, useLocation } from 'react-router-dom'
+import { Suspense, useEffect, useState } from 'react'
+import { NavLink, Outlet } from 'react-router-dom'
 import {
   BarChart3,
   BookOpen,
@@ -72,7 +72,6 @@ export function AppShell() {
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
-  const location = useLocation()
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -94,6 +93,7 @@ export function AppShell() {
     queryKey: ['approvals-actionable-count'],
     queryFn: () => api.approvals({ actionable_only: true, limit: 1 }),
     enabled: canRead,
+    staleTime: 0,
     refetchInterval: 30_000,
     retry: false,
   })
@@ -268,19 +268,19 @@ export function AppShell() {
           </div>
         </header>
 
-        <main key={location.pathname} className="flex-1 overflow-y-auto p-4 md:p-6">
-          <Outlet />
+        <main className="flex-1 overflow-y-auto p-4 md:p-6">
+          <Suspense
+            fallback={
+              <div className="flex h-48 items-center justify-center text-sm text-slate-500">
+                Loading…
+              </div>
+            }
+          >
+            <Outlet />
+          </Suspense>
         </main>
       </div>
       <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
     </div>
-  )
-}
-
-export function PageLink({ to, children }: { to: string; children: React.ReactNode }) {
-  return (
-    <Link to={to} className="text-emerald-600 hover:underline dark:text-emerald-400">
-      {children}
-    </Link>
   )
 }

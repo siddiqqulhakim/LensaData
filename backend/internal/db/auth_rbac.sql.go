@@ -98,100 +98,6 @@ func (q *Queries) GetDomainPermissionsForUser(ctx context.Context, userID pgtype
 	return items, nil
 }
 
-const getPermissionsForRole = `-- name: GetPermissionsForRole :many
-SELECT p.code
-FROM role_permissions rp
-JOIN permissions p ON p.id = rp.permission_id
-JOIN roles r ON r.id = rp.role_id
-WHERE r.name = $1
-ORDER BY p.code
-`
-
-func (q *Queries) GetPermissionsForRole(ctx context.Context, name string) ([]string, error) {
-	rows, err := q.db.Query(ctx, getPermissionsForRole, name)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var code string
-		if err := rows.Scan(&code); err != nil {
-			return nil, err
-		}
-		items = append(items, code)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getPermissionsForUser = `-- name: GetPermissionsForUser :many
-SELECT DISTINCT p.code
-FROM user_role_bindings b
-JOIN role_permissions rp ON rp.role_id = b.role_id
-JOIN permissions p ON p.id = rp.permission_id
-WHERE b.user_id = $1 AND b.domain_id IS NULL
-ORDER BY p.code
-`
-
-// Permission efektif global: semua permission dari binding global (domain_id IS NULL).
-func (q *Queries) GetPermissionsForUser(ctx context.Context, userID pgtype.UUID) ([]string, error) {
-	rows, err := q.db.Query(ctx, getPermissionsForUser, userID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var code string
-		if err := rows.Scan(&code); err != nil {
-			return nil, err
-		}
-		items = append(items, code)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
-const getPermissionsForUserInDomain = `-- name: GetPermissionsForUserInDomain :many
-SELECT DISTINCT p.code
-FROM user_role_bindings b
-JOIN role_permissions rp ON rp.role_id = b.role_id
-JOIN permissions p ON p.id = rp.permission_id
-WHERE b.user_id = $1 AND (b.domain_id IS NULL OR b.domain_id = $2)
-ORDER BY p.code
-`
-
-type GetPermissionsForUserInDomainParams struct {
-	UserID   pgtype.UUID `json:"user_id"`
-	DomainID pgtype.UUID `json:"domain_id"`
-}
-
-// Union permission dari binding global dan binding domain yang cocok.
-func (q *Queries) GetPermissionsForUserInDomain(ctx context.Context, arg GetPermissionsForUserInDomainParams) ([]string, error) {
-	rows, err := q.db.Query(ctx, getPermissionsForUserInDomain, arg.UserID, arg.DomainID)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []string{}
-	for rows.Next() {
-		var code string
-		if err := rows.Scan(&code); err != nil {
-			return nil, err
-		}
-		items = append(items, code)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const getUserByEmail = `-- name: GetUserByEmail :one
 SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at
 FROM users WHERE email = $1
@@ -265,39 +171,6 @@ func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) 
 		&i.CreatedAt,
 	)
 	return i, err
-}
-
-const listActiveUsers = `-- name: ListActiveUsers :many
-SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at
-FROM users WHERE is_active = TRUE ORDER BY email
-`
-
-func (q *Queries) ListActiveUsers(ctx context.Context) ([]User, error) {
-	rows, err := q.db.Query(ctx, listActiveUsers)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []User{}
-	for rows.Next() {
-		var i User
-		if err := rows.Scan(
-			&i.ID,
-			&i.Email,
-			&i.DisplayName,
-			&i.OidcSubject,
-			&i.IsActive,
-			&i.CreatedAt,
-			&i.UpdatedAt,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
 }
 
 const listAllRoleBindings = `-- name: ListAllRoleBindings :many
@@ -474,6 +347,41 @@ func (q *Queries) ListRoleBindingsForUser(ctx context.Context, userID pgtype.UUI
 			&i.DomainSlug,
 			&i.DomainName,
 		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listRolePermissionsForUser = `-- name: ListRolePermissionsForUser :many
+SELECT DISTINCT r.name AS role_name, p.code
+FROM user_role_bindings b
+JOIN roles r ON r.id = b.role_id
+JOIN role_permissions rp ON rp.role_id = r.id
+JOIN permissions p ON p.id = rp.permission_id
+WHERE b.user_id = $1
+ORDER BY r.name, p.code
+`
+
+type ListRolePermissionsForUserRow struct {
+	RoleName string `json:"role_name"`
+	Code     string `json:"code"`
+}
+
+func (q *Queries) ListRolePermissionsForUser(ctx context.Context, userID pgtype.UUID) ([]ListRolePermissionsForUserRow, error) {
+	rows, err := q.db.Query(ctx, listRolePermissionsForUser, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListRolePermissionsForUserRow{}
+	for rows.Next() {
+		var i ListRolePermissionsForUserRow
+		if err := rows.Scan(&i.RoleName, &i.Code); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

@@ -1,923 +1,199 @@
-# MEMORY.md — LensaData Fase 0 (Technical Handoff for AI Agents)
+# MEMORY.md — LensaData Technical Handoff for AI Agents
 
-> **What this file is:** the durable technical memory for the LensaData repository. Read it before touching code.
-> **Status:** Fase 0 + 1A + 1A+ + 2 + 3 + 3.5 + 3.6 complete and verified in Docker (2026-12-28): dbt ingestion/catalog, lineage (React Flow + sqlglot), governance/approval, quality, inline edit, dynamic domains, role assignment, inherited owner/steward, Ingestion UI (dbt upload). Full stack currently verified against `paradedb/paradedb:0.28.4-pg17`.
-> **Companion facts:** per-topic memory notes also live in `C:\Users\msid9228\.claude\projects\C--Users-msid9228-IdeaProjects-LensaData\memory\` (indexed by that folder's `MEMORY.md`).
-
----
-
-## 1. What LensaData is
-
-Internal **Metadata Management & Data Governance** platform, built with a **Control Plane + Ingestion Worker + Unified Database** architecture.
-
-**Fase 0 scope (what exists):**
-- Authentication (dev-mode local login only, fail-closed) + centralized RBAC
-- Base database schema + seed (roles/permissions/domains/users)
-- REST API contract (OpenAPI 3.1) + neutral ingestion contract (JSON Schema 2020-12)
-- Frontend UI shell (login, dashboard, admin read-only, placeholders, 403/404)
-- Full Docker Compose orchestration with deterministic startup
-- Automated tests (Go unit + DB-backed integration, Python pytest, frontend lint/typecheck/build)
-
-**NOT in Fase 0** — do not build or assume them: catalog Discover (Fase 1), Glossary (Fase 2), Lineage (Fase 3), Quality (Fase 4), Marketplace (Fase 5). Their sidebar routes are placeholders (`/discover`, `/glossary`, `/lineage`, `/quality`, `/marketplace`) with no backend/tables.
-
-**Branding:** LensaData — "Metadata Management & Data Governance". Generic; no company name in UI.
-
-**Reference domain data:** `C:\Users\msid9228\PycharmProjects\Amman Data Platform` (Snowflake + dbt; pipelines under `mining/`, `processing/`, `ops/`; docs `Data_Catalog_Table.csv`, `Data_Catalog_Column.csv`, `DQ_Rules.csv`). Used only to name seed domains. Not imported in Fase 0.
+> **Purpose:** Durable, current-state technical reference for the LensaData repository. Read before modifying code.
+> **Current State (2026-12-31):** Fase 0–4F + Milestones M0–M3 complete, optimized, and modularized across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00024`).
 
 ---
 
-## 2. Repository map (exact paths)
+## 1. Architecture & Tech Stack (Pinned)
+
+**Control Plane (Go) + Ingestion Worker (Python) + Unified Database (ParadeDB pg17)** orchestrated by `deploy/docker-compose.yaml`.
+
+| Layer | Technology |
+|---|---|
+| Backend API & Worker | Go 1.24, `chi/v5 v5.2.1`, `pgx/v5 v5.7.6`, `google/uuid`, `goose/v3`, `river v0.27.0` (`riverpgxv5`), `jsonschema/v6` |
+| SQL Codegen | `sqlc v1.30.0` (config at `backend/db/sqlc.yaml`; run `sqlc generate` from `backend/db`; generated files in `backend/internal/db/` are committed) |
+| Database | `paradedb/paradedb:0.28.4-pg17` (**pinned**, never `latest-pg17`) with `pg_search`, `vector`, `pg_trgm` |
+| Ingestion Worker | Python 3.12, `uv`, `httpx`, `jsonschema`, `cryptography`, `snowflake-connector-python`, `sqlglot>=30.41.0`, `pytest` |
+| Frontend | React 19, TypeScript ~5.7, Vite 6, Tailwind CSS v4 (`@tailwindcss/vite`), TanStack Query v5, React Router v7, `@radix-ui/react-select` + `react-popover`, `@xyflow/react`, `@dagrejs/dagre`, `lucide-react`, `openapi-typescript` |
+| Reverse Proxy | `nginx:1.27-alpine` (`client_max_body_size 105m`, gzip, SPA fallback, proxies `/api/`, `/healthz`, `/readyz` → `api:8080`) |
+
+**Branding:** LensaData — "Metadata Management & Data Governance". Keep UI and core code generic (no hardcoded company branding).
+
+---
+
+## 2. Repository Structure
 
 ```
-C:\Users\msid9228\IdeaProjects\LensaData\
-├── .env                      # local dev secrets (copied from .env.example; NOT for prod)
-├── .env.example              # all env vars, documented
-├── .gitattributes            # forces LF
-├── .gitignore / .dockerignore
-├── Makefile                  # docker compose wrappers (make unavailable on this Windows host)
-├── README.md                 # user-facing runbook + security checklist
-├── prompt_fase_0_metadata_platform.md   # original Fase 0 spec
-├── api/
-│   ├── openapi.yaml          # OpenAPI 3.1 — single source of truth for REST API
-│   └── ingestion-schema.json # JSON Schema 2020-12 (OpenLineage-like ingestion event)
-├── backend/
-│   ├── go.mod                # module lensadata/backend, go 1.24.0
-│   ├── Dockerfile            # stages: builder → runtime(api|worker|migrate) + test
-│   ├── db/
-│   │   ├── sqlc.yaml         # sqlc config (queries + migrations + out ../internal/db)
-│   │   ├── migrations/       # goose SQL: 00001_extensions, 00002_auth_rbac, 00003_seed_rbac
-│   │   └── queries/auth_rbac.sql
-│   ├── cmd/{api,worker,migrate}/main.go
-│   └── internal/
-│       ├── auth/             # session.go (HMAC signer), auth.go (loader/middleware/cookie)
-│       ├── authz/            # authz.go (Can, EffectivePermissions), build.go, tests
-│       ├── config/           # config.go (env loader, IsDev fail-closed)
-│       ├── database/         # pool.go (pgxpool wrapper + sqlc Queries)
-│       ├── db/               # GENERATED by sqlc — do not edit
-│       ├── httpapi/          # routes, handlers, errors, middleware, ingestion, audit
-│       │   └── schema/ingestion-schema.json   # go:embed copy of api/ingestion-schema.json
-│       ├── jobs/             # ping.go (PingArgs/PingWorker), enqueue.go (Enqueuer, StartWorker)
-│       └── integration/      # integration_test.go (DB-backed tests)
-├── frontend/
-│   ├── Dockerfile            # builder (node:24-alpine) → runtime (nginx:1.27-alpine)
-│   ├── nginx.conf            # static + proxy /api/, /healthz, /readyz → api:8080
-│   ├── package.json / tsconfig.json / vite.config.ts / eslint.config.js / index.html
-│   └── src/
-│       ├── api/{client.ts, schema.d.ts}   # schema.d.ts generated via openapi-typescript
-│       ├── hooks/auth.tsx                 # AuthProvider, useAuth, usePermission, useDomainsWithPermission
-│       ├── components/{layout.tsx, ui.tsx}
-│       ├── pages/{login,home,admin,placeholder,errors}.tsx
-│       ├── lib/utils.ts
-│       ├── App.tsx / main.tsx / index.css
-├── worker/
-│   ├── Dockerfile            # context = repo root; stages base → test + runtime
-│   ├── pyproject.toml / uv.lock
-│   ├── src/metadata_worker/{__init__,client,main}.py
-│   └── tests/test_schema.py
-├── deploy/docker-compose.yaml   # canonical compose (NOT at repo root)
-└── .github/workflows/ci.yml
+api/
+  openapi.yaml                              # OpenAPI 3.1 single source of truth
+  ingestion-schema.json                     # JSON Schema 2020-12 (MUST match embedded Go copy byte-for-byte)
+
+backend/
+  Dockerfile                                # builder → runtime(api|worker|migrate) + test; creates /data/uploads (uid 10001)
+  cmd/{api,migrate,worker}/main.go
+  db/
+    sqlc.yaml                               # run `sqlc generate` from backend/db
+    migrations/00001..00024_*.sql           # 24 goose migrations
+    queries/                                # admin_domains, auth_rbac, catalog, dq_scores, governance,
+                                            # marketplace, run_logs, sample_data, services, tags
+  internal/
+    auth/                                   # session.go (HMAC cookie), auth.go (single-query RBAC loader, middleware, BearerToken)
+    authz/                                  # authz.go (Can, EffectivePermissions)
+    config/                                 # config.go (env loader, fail-closed IsDev, LogLevelValue)
+    database/                               # pool.go (pgxpool + sqlc Queries)
+    db/                                     # sqlc generated — do NOT edit by hand
+    secrets/                                # AES-256-GCM service credential encryption (key derived from SESSION_SECRET)
+    jobs/                                   # enqueue.go, ping.go, dbt_upload.go, snowflake_ingest.go, run_helpers.go
+    catalog/
+      dbt_types.go, dbt_ingest.go, catalog_upsert.go
+      snowflake_types.go, snowflake_ingest.go, snowflake_asset.go
+      dq_score.go, marketplace.go, propagation.go, queries.go, tagsync.go
+    httpapi/
+      routes.go, handlers.go, helpers.go, errors.go, middleware.go, audit.go
+      admin_domains.go, admin_users.go, nuke.go
+      catalog_list.go, catalog_detail.go, lineage_graph.go
+      glossary.go, governance_requests.go, governance_propagation.go, approvals.go, classifications.go
+      impact.go, asset_edits.go, quality.go, profile.go, dq_scores.go, sample_data.go, tags.go
+      marketplace_types.go, marketplace_handlers.go, marketplace_lineage.go
+      ingestion.go, ingestion_upload.go, run_logs.go, run_progress.go
+      services_crud.go, services_actions.go
+      schema/ingestion-schema.json          # go:embed copy of api/ingestion-schema.json
+    integration/                            # DB-backed integration tests
+
+frontend/
+  Dockerfile, nginx.conf, vite.config.ts (manualChunks: react/query/radix/flow/icons)
+  src/
+    App.tsx (React.lazy route splitting), main.tsx (QueryClient defaults: staleTime 30s, gcTime 10m, retry false)
+    api/{client.ts, schema.d.ts}
+    hooks/{auth.ts, use-toast.ts, use-copy.ts, use-debounced-value.ts}
+    lib/{badges.ts, formatters.ts, platforms.ts, utils.ts}
+    components/
+      auth-provider.tsx, layout.tsx, command-palette.tsx, modal.tsx, platform-icon.tsx,
+      safe-markdown.tsx, sample-data-table.tsx, toast.tsx, ui.tsx, ui/pickers.tsx,
+      lineage-flow.tsx (lazy), quality-explorer.tsx (lazy),
+      asset-detail/{types,schema-tab,properties-tab,profile-tab,semantic-view-panel,security-tab,sample-data-tab,sample-queries-panel}.tsx,
+      ingestion/{dbt-upload-drawer,service-editor-drawer,services-tab,runs-tab,structured-log-viewer}.tsx,
+      ingestion/service-editor/{service-form-types,form-primitives,test-result-panel,snowflake-config-sections}.tsx,
+      quality/{quality-helpers,quality-pills,test-detail-drawer}.tsx,
+      marketplace/{overview-tab,assets-tab,dictionary-tab,sample-queries-tab,sample-data-tab,dq-metrics-tab}.tsx
+    pages/
+      login, home, discover, asset-detail, domains, glossary, glossary-detail,
+      tags, approvals, approval-detail, quality, marketplace, marketplace-detail,
+      settings, settings-users, ingestion, errors
+
+worker/
+  Dockerfile                                # context = repo root (uses root .dockerignore)
+  pyproject.toml, uv.lock
+  src/metadata_worker/
+    main.py, client.py (persistent httpx.Client), internal_server.py (:8090),
+    dbt_parser.py, sql_lineage.py, query_history_parser.py, runlog.py,
+    snowflake_checkpoint.py, snowflake_extractor.py (backward-compatible facade),
+    snowflake/{common,connection,catalog,security,sampling,marketplace,
+               lineage_ddl,lineage_core,lineage_history,events,orchestrator}.py
+  tests/                                    # pytest unit/mock tests + dbt_target & query_history fixtures
+
+deploy/docker-compose.yaml                  # canonical compose (always pass --env-file .env)
+.github/workflows/ci.yml                    # triggers on master/main/develop + PRs
 ```
 
 ---
 
-## 3. Tech stack (pinned)
+## 3. Database Migrations (`00001`–`00024`)
 
-| Layer | Choice |
+| Migration | Summary |
 |---|---|
-| API/worker Go | Go 1.24 (Docker `golang:1.24-alpine`), `chi/v5 v5.2.1`, `pgx/v5 v5.7.6`, `google/uuid v1.6.0` |
-| SQL codegen | `sqlc v1.30.0` (generated code committed; binary at `C:\Users\msid9228\go\bin\sqlc.exe`) |
-| Migrations | `goose/v3 v3.24.3` (SQL) + River `rivermigrate` |
-| Job queue | `riverqueue/river v0.27.0`, `riverdriver/riverpgxv5 v0.27.0` (Postgres only, no Redis) |
-| Validation | `santhosh-tekuri/jsonschema/v6 v6.0.1` (schema embedded via `go:embed`) |
-| Database | `paradedb/paradedb:0.28.4-pg17` (PG17 + `pg_search`, `vector`, `pg_trgm`) — **pinned**, never `latest-pg17` |
-| Frontend | React 19, TypeScript ~5.7, Vite 6, Tailwind CSS v4 (`@tailwindcss/vite`), TanStack Query v5, React Router v7, lucide-react, openapi-typescript 7 |
-| Worker | Python 3.12, `uv`, `httpx`, `jsonschema`, `pytest` |
-| Frontend serve | `nginx:1.27-alpine` reverse proxy |
+| `00001`–`00003` | Extensions (`pg_search`, `vector`, `pg_trgm`), auth/RBAC tables, idempotent seed (4 domains, 5 perms, 6 roles, 7 dev users) |
+| `00004`–`00005` | `ingestion_runs`, `catalog_assets` (BM25 + trgm), `catalog_columns`, `lineage_edges`, `lineage_column_edges` |
+| `00006`–`00007` | Governance (`business_glossary_terms`, `asset_glossary_links`, `classifications`, `asset_classifications`, `approval_requests`, `approval_steps`), `asset_profiles`, `quality_assertions`, `edit_version` |
+| `00008`–`00011` | Dynamic `domains` defaults/active, upload runs, 4-segment FQN `service_name` + enriched `quality_assertions`, `domain_source` + placeholder owners, column case dedupe |
+| `00012` | Unified tags (`tag_groups`, `tags`, `tag_assignments`) with system groups (`sensitivity`, `pii`, `dbt`, `general`) |
+| `00013`–`00020` | `services` registry, lowercase FQN, `manual_overrides`, `merge_asset_meta()`, `snowflake` tag group, `ingestion_run_logs`, `services.secrets_enc` (AES-256-GCM), stateful `progress`/`checkpoint_path`, tmp cleanup, `query_history_watermark`/`access_history_watermark` |
+| `00021`–`00024` | M0 (`asset_policies`, `asset_grants`, `is_secure`, `snowflake_owner_role`, `is_masked`), M1 (`asset_sample_data`, `asset_sample_queries`), M2 (`dq_current_score`), M3 (`data_products`, `data_product_assets`, `data_product_queries`) |
+
+River queue tables (`river_job`, etc.) are migrated automatically by `rivermigrate` inside `cmd/migrate`.
 
 ---
 
-## 4. Docker Compose runtime (`deploy/docker-compose.yaml`)
+## 4. Core Domain Rules & Invariants (CRITICAL)
 
-Project name `lensadata`; network `lensadata_default`. Always run with:
-`docker compose -f deploy/docker-compose.yaml --env-file .env <cmd>`
+### Auth & RBAC
+- **Fail-closed dev login**: `config.IsDev()` is true ONLY for exact `APP_ENV == "development"`. `/auth/callback` returns `404` (OIDC not yet implemented).
+- **Default-deny, zero hardcoded admin bypass**: user with no `user_role_bindings` gets `permissions: []` (`norole@lensadata.local`); admin access comes strictly from a binding to a role containing `admin:manage`.
+- **`authz.Can(user, perm, domainID)`**: `nil` = global bindings only; non-`nil` = union of global + domain bindings.
+- **Anti-lockout**: cannot delete/deactivate or remove the last active global admin binding (`409`); cannot self-delete (`409`); domain `default` cannot be deactivated/deleted (`409`).
+- **Auth loader** uses a single batched `ListRolePermissionsForUser` SQL query per request (no N+1 per-role query).
 
-| Service | Container | Build | Depends on | Ports | Healthcheck |
-|---|---|---|---|---|---|
-| `postgres` | `lensadata-postgres` | `paradedb/paradedb:0.28.4-pg17`, volume `lensadata_pgdata` | — | `127.0.0.1:${POSTGRES_PORT:-5432}:5432` | `pg_isready` |
-| `migrate` | `lensadata-migrate` | `backend/Dockerfile` target `migrate` | postgres healthy | — | exit 0 (`restart: "no"`) |
-| `api` | `lensadata-api` | `backend` target `api` | migrate `service_completed_successfully` | `127.0.0.1:${API_PORT:-8080}:8080` | `wget /readyz` |
-| `job-worker` | `lensadata-job-worker` | `backend` target `worker` | migrate completed | — | — |
-| `ingestion-worker` | `lensadata-ingestion-worker` | repo root context `worker/Dockerfile` | api healthy | — | — |
-| `frontend` | `lensadata-frontend` | `frontend/Dockerfile` | api healthy | `${APP_PORT:-3000}:80` | `wget /` |
+### Catalog, FQN & Zero-Data-Loss Merge
+- **Canonical FQN**: full lowercase 4-segment `<service>.<database>.<schema>.<name>` (`uq_catalog_assets_asset_key_lower`).
+- **Service prefix resolution**: when a dbt service sets `target_service_id`, dbt ingestion resolves FQN prefix to the target warehouse service name so dbt and Snowflake merge into the same asset.
+- **Manual override locks (`catalog_assets.manual_overrides`)**: keys `description`, `owner_user_id`, `steward_user_id`, `domain_id`, `tier`, `certification_status`, `column_description:<lower_name>`. Both Snowflake and dbt ingestion skip locked fields; clearing a manual value removes the lock so inheritance/sync resumes.
+- **Inherited owner/steward**: `COALESCE(asset.owner_user_id, domain.default_owner_user_id)` with `owner_source` (`asset|domain|none`).
+- **Meta merge**: `merge_asset_meta(existing, incoming)` merges per top-level namespace (`meta.dbt`, `meta.snowflake`) — never overwrites `meta` wholesale.
+- **Stale detection**: Snowflake finalize marks unseen active assets in run scope with `deleted_in_source_at = now()` (soft stale, never hard-deleted).
 
-Startup flow: `postgres` → `migrate` (goose → rivermigrate → verify 3 extensions → exit 0) → `api` (+ worker) → `ingestion-worker`, `frontend`.
+### Governance, Tags & Approvals
+- **Inline edits (`POST /catalog/assets/{id}/edits`)**: `admin` global or `data_owner` of asset domain → `mode: applied`; `data_steward`, `data_engineer`, `custodian` → ticket `asset_metadata_edit` with `status=pending_owner` (Step 1 steward skipped); optimistic lock via `base_edit_version` (`409`).
+- **Glossary & governance requests**: 2-stage approval (`data_steward` → `data_owner`; checked by role binding, NOT `glossary:approve` permission). One active pending ticket per `(target_id, request_type)` (`409`).
+- **Classification/Tag propagation**: `severity >= 2` (`confidential`, `restricted`, `pii`) propagates synchronously down `lineage_edges` & `lineage_column_edges` (`source='propagated'`, never overwrites `manual`), mirrored to `tag_assignments`, and reconciled on new lineage ingest or manual removal.
 
-**Backend Dockerfile stages:** `builder` (compile 3 static binaries) → `runtime` (alpine, non-root uid 10001, copies `/app/migrations`) → `api`/`worker`/`migrate`; plus `test` (golang:1.24-alpine, `CMD ["go","test","-count=1","./..."]`).
+### Lineage, DQ, Security, Sampling & Marketplace
+- **Lineage edge priority**: `dbt (5) > snowflake_ddl / snowflake_semantic_view (4) > snowflake_dependency (3) > query_history / snowflake_access_history (2) > snowflake_get_lineage (1)`. Graph response returns sorted `edge_sources[]` and `lineage_meta`.
+- **`DQ_CURRENT_SCORE`**: recomputed automatically on every `IngestDbtBatch` and manual assertion create; external `snowflake_dq_table` rows never overwrite `source_system='dbt'`.
+- **Sample Data redaction**: defense-in-depth — worker skips/sanitizes sensitive columns, backend redacts any column marked `is_masked` or tagged `pii.sensitive` / `sensitivity.restricted` (manual or propagated) on every read, and records audit `asset.sample_data_viewed`.
+- **Marketplace (read-only)**: strictly sourced from Snowflake Internal Marketplace / Organizational Listings ingestion (no manual CRUD API, no auto-product from dbt `meta.data_product`). Authenticated users (including `norole@`/`viewer@`) can read `PUBLISHED` + `public`/`internal` products via separate consumer DTOs (`ddl`/`raw_code`/`compiled_code`/`grants` excluded).
 
-**Worker Dockerfile stages:** `base` (python:3.12-slim + uv 0.6.14) → `test` (uv sync `--extra dev`, copies `worker/src`, `worker/tests`, `api/ingestion-schema.json`→`/app/ingestion-schema.json`) and `runtime` (uv sync `--no-dev`); `PYTHONPATH=/app/src:/app`, `INGESTION_SCHEMA_PATH=/app/ingestion-schema.json`, non-root uid 10001.
-
-**Makefile targets:** `env`, `up`, `down`, `logs`, `ps`, `migrate`, `seed`, `reset-db`, `test` (= `test-backend` + `test-worker` + `test-frontend`), `sqlc`. `make` is NOT available on this Windows host — run the equivalent docker commands directly (see §9).
-
----
-
-## 5. Environment variables (`.env.example`)
-
-| Var | Default (dev) | Purpose |
-|---|---|---|
-| `APP_ENV` | `development` | **Only exact `development` enables dev login.** Anything else → fail-closed 404 |
-| `APP_PORT` | `3000` | Frontend host port |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | `lensadata` / `change-me-...` / `lensadata` | DB credentials |
-| `POSTGRES_PORT` | `5432` | Bound to 127.0.0.1 only |
-| `API_PORT` | `8080` | API host port |
-| `HTTP_ADDR` | `:8080` | API listen address inside container |
-| `LOG_LEVEL` | `info` | slog level |
-| `SESSION_SECRET` | placeholder | HMAC key, min 16 chars (use 32+ random) |
-| `SESSION_TTL_HOURS` | `24` | Session cookie lifetime |
-| `COOKIE_SECURE` | `false` | Set `true` behind HTTPS |
-| `INGESTION_SERVICE_TOKEN` | placeholder | Bearer token for ingestion endpoint |
-| `INGESTION_API_URL` | `http://api:8080` | Worker → API |
-| `INGESTION_HEARTBEAT_SECONDS` | `30` | Worker idle loop interval |
-
-`DATABASE_URL` is optional; if unset it is built from `POSTGRES_*` with `POSTGRES_HOST` (compose sets `POSTGRES_HOST=postgres`). `config.Load()` validates: `SESSION_SECRET` ≥16, `INGESTION_SERVICE_TOKEN` non-empty, `SESSION_TTL_HOURS` > 0.
+### Snowflake Ingestion & Worker Architecture
+- **Encrypted credentials**: typed/uploaded in UI (`credentials` object), stored AES-256-GCM in `services.secrets_enc` (key derived from `SESSION_SECRET` — shared by `api` and `job-worker`). Legacy `*_env` refs are stripped/ignored.
+- **Stateful async execution**: `POST /internal/ingest-snowflake` returns `202`; `job-worker` polls `/internal/ingest-status/{run_id}` every 5s up to `SNOWFLAKE_JOB_TIMEOUT` (default `2h`). Single-flight per service (`409` if already `queued`/`running`). Checkpoints live in `/data/uploads/checkpoints/<run_id>/` on shared `lensadata_uploads` volume.
+- **Query/Access History performance**: `sql_lineage.py` slices schema per query (`_subset_schema`), qualifies once per query, reuses `root_scope`, and enforces caps (`64 KB` SQL / `150` target cols); `ProcessPoolExecutor` uses `initializer=_init_qh_worker` + `max_tasks_per_child=200`. `ACCESS_HISTORY` uses single-query Snowflake SQL pushdown (`LATERAL FLATTEN`). `GET_LINEAGE` uses thread-local pooled connections.
+- **HTTP & cursor hygiene**: persistent `httpx.Client` in `IngestionClient`, `runlog`, and progress reporter; `_LoggingCursor` context manager; shared `*http.Client` in Go `Server` and `jobs` workers.
 
 ---
 
-## 6. Database schema
+## 5. Build, Run & Verify Commands
 
-### Extensions (`00001_extensions.sql`)
-`pg_search`, `vector`, `pg_trgm` (idempotent `CREATE EXTENSION IF NOT EXISTS`). `migrate` fails if any of the three is missing.
-
-### Auth/RBAC tables (`00002_auth_rbac.sql`)
-- `users(id UUID PK, email UNIQUE, display_name, oidc_subject TEXT NULL, is_active BOOL, created_at, updated_at)`
-- `domains(id UUID PK, slug UNIQUE, name, description, created_at)`
-- `roles(id UUID PK, name UNIQUE, description)`
-- `permissions(id UUID PK, code UNIQUE, description)`
-- `role_permissions(role_id, permission_id, PK composite)`
-- `user_role_bindings(id UUID PK, user_id, role_id, domain_id NULL, created_at, UNIQUE(user_id, role_id, domain_id))` — `domain_id NULL` = global binding
-- `audit_logs(id UUID PK, actor_user_id NULL, action, resource_type, resource_id TEXT NULL, metadata JSONB, created_at)`
-
-Indexes: `audit_logs(created_at DESC)`, `user_role_bindings(user_id)`, `user_role_bindings(domain_id)`.
-
-### River tables
-Created by `rivermigrate` inside `cmd/migrate` (6 migrations, `river_job`, etc.) — always in sync with the River library version. Test polls `river_job.state`.
-
-### Seed (`00003_seed_rbac.sql`, idempotent via `ON CONFLICT DO NOTHING`)
-- **Domains:** `mining` (Mining Operations), `processing` (Processing Plant), `ops` (Platform Operations), `default` (Default Domain).
-- **Permissions (5):** `metadata:read`, `metadata:write`, `glossary:approve`, `ingestion:run`, `admin:manage`.
-- **Roles (6, flexible/data-driven):**
-
-| Role | Permissions |
-|---|---|
-| `viewer` | `metadata:read` |
-| `custodian` | `metadata:read`, `metadata:write`, `ingestion:run` |
-| `data_engineer` | `metadata:read`, `metadata:write`, `ingestion:run` |
-| `data_steward` | `metadata:read`, `metadata:write`, `glossary:approve` |
-| `data_owner` | `metadata:read`, `metadata:write`, `glossary:approve` |
-| `admin` | all 5 (incl. `admin:manage`) |
-
-- **Users (7):** `admin@`, `engineer@`, `custodian@`, `viewer@` → global bindings; `steward@`, `owner@` → scoped to domain `mining`; `norole@lensadata.local` → **no binding** (default-deny proof). Display names: Admin User, Data Engineer, Data Custodian, Data Steward, Data Owner, Viewer User, No Role User.
-- Roles/permissions are plain data: add new roles via SQL inserts into `roles` + `role_permissions`; no CRUD API in Fase 0.
-
----
-
-## 7. Auth & RBAC rules (CRITICAL)
-
-### Default-deny (pure)
-- No `user_role_bindings` row → **empty permission set**. User can log in and `GET /me` returns 200 with `permissions: []`, `role_bindings: []`; all protected endpoints return `403`.
-- **No hardcoded admin bypass.** Admin access only via a binding to the `admin` role which has `admin:manage`.
-
-### `authz.Can(user, perm, domainID)` (`internal/authz/authz.go`)
-- `domainID == nil` → only bindings with `domain_id IS NULL` (global) count.
-- `domainID != nil` → global bindings **OR** bindings with `domain_id == that domain` (union of permissions).
-- `EffectivePermissions(user, domainID)` returns sorted-unique permission list with same semantics.
-
-### Session cookie
-- Name `lensadata_session`; value `<user_id>.<issued_at_unix>.<hex_hmac_sha256(payload)>`; secret `SESSION_SECRET`; verified with `hmac.Equal`.
-- `HttpOnly`, `SameSite=Lax`, `Path=/`, `MaxAge=TTL`, `Secure` when `COOKIE_SECURE=true`.
-- Middleware (`auth.Middleware.Require`) loads user by ID from DB, rejects inactive users with 401.
-
-### Dev login (fail-closed)
-- `config.IsDev()` returns true only for exact `AppEnv == "development"`.
-- `GET /api/v1/auth/login` → `{users:[{id,email,display_name,roles}]}` (active only) — 404 when not dev.
-- `POST /api/v1/auth/dev-login {"email":"..."}` → sets cookie, writes audit log `auth.dev_login`, returns MeResponse — 401 unknown/inactive, 404 when not dev.
-- `GET /api/v1/auth/callback` → always 404 (OIDC not implemented in Fase 0).
-- `POST /api/v1/auth/logout` → 204 + clears cookie.
-
-### `/api/v1/me`
-Returns: `is_dev`, `user{id,email,display_name,is_active}`, `roles`, `permissions` (global only, same semantics as `Can(…,nil)`), `role_bindings` (`[{role, domain_id?, domain_slug?}]`), `domain_permissions` (`[{domain_id, domain_slug, domain_name, permissions[]}]` — effective per domain, computed server-side). Frontend helpers: `usePermission(perm, domainId)` and `useDomainsWithPermission(perm)` in `src/hooks/auth.tsx`.
-
----
-
-## 8. REST API (`api/openapi.yaml`)
-
-Base `/api/v1`. Every response has `X-Request-ID`; logs are `log/slog` JSON with `request_id`.
-
-| Method | Path | Auth | Notes |
-|---|---|---|---|
-| GET | `/healthz` | public | `{status:"ok"}` |
-| GET | `/readyz` | public | pings Postgres; 503 `{status:"not_ready"}` on failure |
-| GET | `/api/v1/auth/login` | dev-only | list dev users |
-| POST | `/api/v1/auth/dev-login` | dev-only | set session cookie |
-| GET | `/api/v1/auth/callback` | public | 404 (OIDC off) |
-| POST | `/api/v1/auth/logout` | public | 204 |
-| GET | `/api/v1/me` | session | profile + permissions + bindings + domain_permissions |
-| GET | `/api/v1/admin/overview` | `admin:manage` | `{environment, users_count, roles_count, domains_count, permissions_count, recent_audit_logs[10]}` |
-| GET | `/api/v1/admin/users` | `admin:manage` | users + bindings (read-only) |
-| GET | `/api/v1/admin/roles` | `admin:manage` | roles + permissions (read-only) |
-| GET | `/api/v1/admin/permissions` | `admin:manage` | permissions (read-only) |
-| POST | `/api/v1/jobs/ping` | `ingestion:run` | 202 `{job_id, status, enqueued_at}` |
-| POST | `/api/v1/ingestion/events` | `Authorization: Bearer <INGESTION_SERVICE_TOKEN>` | 202/422/401 |
-
-**Error envelope:** `{"error":{"code","message","request_id","details":[{"path","message"}]}}` (codes: `unauthenticated`, `forbidden`, `not_found`, `invalid_request`, `validation_error`, `internal_error`, `unauthorized`, `method_not_allowed`, `payload_too_large`).
-
-**Ping job flow:** `POST /jobs/ping` → `jobs.Enqueuer.EnqueuePing` opens a pgx tx → `river.Client.InsertTx` (`PingArgs{Message:"pong"}`, kind `ping`) → inserts `audit_logs` (`action=job.ping.enqueued`, `resource_type=river_job`, `resource_id=<job_id>`) → commit. `job-worker` runs `PingWorker.Work` → logs `ping_job_executed` and River marks `river_job.state='completed'`. There is intentionally **no** job-status endpoint (UI shows `job_id` only).
-
-**Ingestion:** token compared constant-time; body limit 1 MiB; decode with `UseNumber`; validate against embedded schema; invalid → 422 `validation_error` with details; valid → `audit_logs` (`actor_user_id NULL`, `action=ingestion.event.received`, `resource_type=ingestion_event`, `resource_id=run_id`) → 202 `{accepted:true, audit_log_id}`.
-
-**Ingestion payload** (additionalProperties false; required: `event_type`, `event_time`, `producer`, `job{namespace,name}`): `event_type ∈ START|RUNNING|COMPLETE|FAIL|ABORT|OTHER`, `event_time` date-time, `producer` non-empty, optional `run_id`, `inputs[]`, `outputs[]` (`{namespace,name,facets?}`), `metadata{}`.
-
----
-
-## 9. Build, run & verify (commands that actually work)
-
-**Stack up:**
+### Docker Compose
 ```bash
-cd C:/Users/msid9228/IdeaProjects/LensaData
 docker compose -f deploy/docker-compose.yaml --env-file .env up -d --build
 docker compose -f deploy/docker-compose.yaml --env-file .env ps
 ```
-UI http://localhost:3000 ; API http://localhost:8080 (127.0.0.1) ; Postgres 127.0.0.1:5432.
 
-**Backend tests (Docker, needs stack up for DB):**
+### Tests & Checks
 ```bash
+# Backend (Docker, requires stack running for integration tests)
 docker build -f backend/Dockerfile --target test -t lensadata-backend-test ./backend
 docker run --rm --network lensadata_default \
-  -e DATABASE_URL="postgres://lensadata:change-me-lensadata-db-password@postgres:5432/lensadata?sslmode=disable" \
+  -e DATABASE_URL="postgres://lensadata:<password>@postgres:5432/lensadata?sslmode=disable" \
   -e SESSION_SECRET=test-session-secret-0123456789abcdef \
   -e INGESTION_SERVICE_TOKEN=test-service-token \
   lensadata-backend-test sh -c "go vet ./... && go test -count=1 ./..."
+
+# Backend (local unit tests + integration compile check)
+cd backend && go vet ./... && go test -count=1 ./internal/auth ./internal/authz ./internal/config ./internal/jobs ./internal/secrets
+
+# Worker (Docker or local)
+docker build -f worker/Dockerfile --target test -t lensadata-worker-test . && docker run --rm lensadata-worker-test
+cd worker && uv run pytest -q
+
+# Frontend (Docker or local; on Windows PowerShell use npm.cmd / npx.cmd)
+cd frontend && npm run lint && npx tsc --noEmit && npm run build
+
+# Codegen & contract sync
+cd backend/db && sqlc generate
+cd frontend && npm run generate:api
+cmp -s api/ingestion-schema.json backend/internal/httpapi/schema/ingestion-schema.json
 ```
-Expected: `internal/auth`, `internal/authz`, `internal/config`, `internal/integration` all `ok` (10 unit + 8 integration tests). Integration tests: 401 no session, 403 missing permission, admin authorized, dev-login fail-closed for `production`/`staging`/`dev`, `/me` bindings+domain_permissions, **River ping job state `completed` in `river_job`**, ingestion 401/422/202, health endpoints.
-
-**Worker tests:**
-```bash
-docker build -f worker/Dockerfile --target test -t lensadata-worker-test .
-docker run --rm lensadata-worker-test     # 7 passed
-```
-
-**Frontend checks:**
-```bash
-docker build -f frontend/Dockerfile --target builder -t lensadata-frontend-test ./frontend
-docker run --rm lensadata-frontend-test sh -c "npm run lint && npx tsc --noEmit && npm run build"
-```
-Lint: 0 errors (3 expected `react-refresh/only-export-components` warnings in `hooks/auth.tsx`). Build succeeds.
-
-**Manual smoke (through Nginx proxy):**
-```bash
-curl -s -o /dev/null -w "%{http_code}\n" http://localhost:3000/healthz            # 200
-curl -s -c /tmp/admin.cookies -X POST http://localhost:3000/api/v1/auth/dev-login -H 'Content-Type: application/json' -d '{"email":"admin@lensadata.local"}'
-curl -s -b /tmp/admin.cookies -X POST http://localhost:3000/api/v1/jobs/ping       # {"job_id":...,"status":"available",...}
-docker compose -f deploy/docker-compose.yaml exec postgres psql -U lensadata -d lensadata -tAc "SELECT id,state,kind FROM river_job ORDER BY id DESC LIMIT 3"   # 1|completed|ping
-docker compose -f deploy/docker-compose.yaml logs job-worker | grep ping_job_executed
-```
-Default-deny: `norole@lensadata.local` → `/me` permissions `[]`; `/admin/overview` → 403. `viewer@` → `/jobs/ping`/`/admin/*` → 403. `steward@` → `role_bindings` domain `mining`; `domain_permissions` shows 3 for `mining`, 0 elsewhere.
-
-**Developer commands:**
-- Frontend dev: `cd frontend && npm install && npm run dev` (proxies `/api`,`/healthz`,`/readyz` to localhost:8080).
-- OpenAPI types: `cd frontend && npm run generate:api` → `src/api/schema.d.ts` (committed; CI checks sync).
-- sqlc: `cd backend/db && sqlc generate` (regenerates `backend/internal/db/*.go`, committed).
-- Worker local: `cd worker && uv sync --extra dev && uv run pytest -q`.
 
 ---
 
-## 10. Gotchas / pitfalls (learned the hard way)
-
-1. **Embedded schema copy:** `api/ingestion-schema.json` is the source of truth; `backend/internal/httpapi/schema/ingestion-schema.json` is an identical copy required by `//go:embed`. Change both if the contract changes. Worker loads via `INGESTION_SCHEMA_PATH` (`/app/ingestion-schema.json` in Docker); its tests resolve repo-root `api/ingestion-schema.json` locally.
-2. **River packages:** `rivermigrate` and `riverdriver/riverdriver/riverpgxv5` live inside the `github.com/riverqueue/river` module tree (`rivermigrate` has **no separate go.mod** — adding a `require` for `github.com/riverqueue/river/rivermigrate` fails). Just require `river v0.27.0` and let `go mod tidy` resolve `riverpgxv5`/`rivertype`/`rivershared`.
-3. **sqlc.yaml location:** `backend/db/sqlc.yaml` (not `backend/sqlc.yaml`); `out: ../internal/db`; run sqlc from `backend/db`.
-4. **sqlc array types:** `array_agg(...)` must be cast `::text[]` in queries or sqlc generates `interface{}` instead of `[]string`.
-5. **pgtype conversions:** sqlc emits `pgtype.UUID`/`pgtype.Text`/`pgtype.Timestamptz`; convert with `uuid.UUID(x.Bytes)` and check `.Valid`. Helper `pgUUID()` is in `httpapi/handlers.go`.
-6. **Tailwind v4 dark mode:** requires `@custom-variant dark (&:where(.dark, .dark *));` in `src/index.css`; there is no `darkMode` config key.
-7. **ParadeDB tag naming:** pg17 tags use the suffix `-pg17` (`0.28.4-pg17`), older ones used `-g17`. Keep the pinned tag.
-8. **"No tests found" quirk:** the wrapped host shell sometimes reports "No tests found" for `go test ./internal/integration/` — compile with `go test -c` or run in Docker; tests exist and pass.
-9. **`make` unavailable on host:** on this Windows machine always invoke docker commands directly; Makefile targets are for CI/Linux/macOS.
-10. **`.gitattributes`** enforces LF for all sources/configs (user requirement).
-11. **No OIDC yet:** Fase 0 only implements dev login. Production checklist in `README.md` requires real OIDC/SSO, rotated secrets, and `APP_ENV != development`.
-
----
-
-## 11. Frontend structure & behavior
-
-- `App.tsx` routes: `/login` public; everything else inside `RequireAuth` + `AppShell`. `/admin` wrapped in `RequirePermission("admin:manage")` → `ForbiddenPage` (403) when denied. Unknown paths → `NotFoundPage` (404).
-- `AuthProvider` queries `GET /api/v1/me`; 401 is treated as logged-out (`null`) without retry.
-- `AppShell` (`components/layout.tsx`): collapsible sidebar (w-64 ↔ w-16), nav items Dashboard, Discover, Glossary, Lineage, Quality, Marketplace (placeholders marked "soon"), Admin visible only if `admin:manage`; topbar with search placeholder, light/dark toggle (persisted `lensadata-theme` in localStorage), role badges, user info, Logout.
-- `HomePage`: health card (`GET /healthz`), permissions card, readable domains card (`useDomainsWithPermission`), **Test Ping Job** button (enabled only with `ingestion:run`), role bindings list.
-- `AdminPage`: read-only overview counts + audit logs, users & bindings, roles → permissions, permissions list.
-- `LoginPage`: lists dev users via `/auth/login`; clicking calls `/auth/dev-login`.
-- UI primitives in `components/ui.tsx` (Button, Input, Card*, Badge) — shadcn-style, no Radix deps; styling uses plain Tailwind classes with `dark:` variants.
-
----
-
-## 12. Conventions for future changes
-
-- Keep `api/openapi.yaml` as single source of truth: update it, then `npm run generate:api`, then adjust Go handlers + TS client.
-- Sensitive actions must be checked server-side with `authz.Can` (via `requirePermission` middleware wrapper in `httpapi/handlers.go`); UI guards are UX only.
-- Use `WriteError` envelope for every error path; never leak raw errors.
-- Structured logging: `logger.Info/Error("event_name", "request_id", RequestIDFromContext(ctx), ...)`.
-- New Go queries: add to `backend/db/queries/auth_rbac.sql` (or new `.sql`), run sqlc, use generated params in handlers.
-- New River jobs: add `Args` (with `Kind()`) + `Worker` in `internal/jobs`, register in `StartWorker` (`jobs/enqueue.go`), add enqueue function.
-- Never hardcode secrets; all via env from `.env`.
-- Do not build Fase 1–5 features until explicitly requested.
-
----
-
-## 13. Status & next steps
-
-**Sudah selesai:** Fase 0 (fondasi, auth/RBAC dev-login fail-closed, Docker), Fase 1A (dbt ingestion + catalog + Discover), Fase 1A+ (lineage explorer gaya mata-platform + column lineage + palette badge), Fase 2 (business glossary, ownership/tier/certification, classification + propagasi lineage, approval 2-tahap, scorecard), Fase 3 (sqlglot lineage + query history, React Flow lineage + impact analysis, inline editing direct/approval, PII propagation reconciliation, quality assertions + /quality).
-
-**Belum / fase berikutnya:**
-- Real OIDC/SSO (Entra ID / Okta / Keycloak, Authorization Code + PKCE) replacing dev login; `/auth/callback` currently 404.
-- Role/permission management API + UI (currently read-only + SQL).
-- Ingestion Management UI, Snowflake connector (komentar/tag/owner Snowflake non-destructive upsert).
-- Data Marketplace / access request; profiling UI (asset_profiles sudah ada skemanya).
-- Job status polling endpoint/UI (currently `job_id` only).
-- Optional: `make` alternative for Windows (e.g., PowerShell script) — not required.
-
----
-
-# FASE 1A — dbt Metadata Ingestion & Basic Catalog Discover
-
-> Ditambahkan 2026-12-28. Fase 1A menambah ingest `manifest.json`/`catalog.json`/`run_results.json` dbt → katalog inti + lineage + halaman Discover. Tidak menyentuh Snowflake, tidak membuat Glossary/DQ/Marketplace.
-
-## 1A.1 Yang bertambah (file baru/berubah)
-
-- Migrasi `backend/db/migrations/00004_catalog_core.sql`: tabel `ingestion_runs`, `catalog_assets`, `catalog_columns`, `lineage_edges`; index domain/platform/asset_type/dbt_unique_id, GIN tags, trigram GIN (name, asset_key), dan **BM25 ParadeDB** `idx_catalog_assets_bm25 ON catalog_assets USING paradedb (name, description, asset_key, tags)`.
-- Query `backend/db/queries/catalog.sql` + generated `internal/db/catalog.sql.go` (sqlc dijalankan dari `backend/db`).
-- Go service `backend/internal/catalog/ingest.go` — `IngestDbtBatch(ctx, tx, ...)` + parsing facet `lensadata_dbt`; semua upsert dalam satu tx.
-- Go handler `backend/internal/httpapi/catalog.go` (list/detail/summary + RBAC scope) ; `internal/httpapi/ingestion.go` di-refactor (interface `IngestionStore`, `extractDbtFacet`) ; `internal/httpapi/audit.go` (`ProcessEvent` transaksional: audit_logs + catalog) ; `routes.go` menambah `/catalog/assets`, `/catalog/assets/{id}`, `/catalog/summary`.
-- Kontrak: `api/ingestion-schema.json` (ditambah `$defs.lensadata_dbt`, `dbt_asset`, `dbt_column`, `dbt_run_status`, `dbt_edge`; event Fase 0 tetap valid) + copy embed `backend/internal/httpapi/schema/ingestion-schema.json` (SAMA PERSIS). `api/openapi.yaml` + `frontend/src/api/schema.d.ts` (regenerated).
-- Worker: `worker/src/metadata_worker/dbt_parser.py`, `main.py` (CLI `ingest-dbt`, daemon auto-ingest), `client.py` (`send_raw_event`), fixtures `worker/tests/fixtures/dbt_target/{manifest,catalog,run_results}.json`, tests `test_dbt_parser.py`.
-- Frontend: `src/pages/discover.tsx` (`/discover`), `src/pages/asset-detail.tsx` (`/discover/assets/:id`), client methods `catalogAssets/catalogAssetDetail/catalogSummary`, nav Discover tidak lagi placeholder.
-- Compose: `ingestion-worker` mount `${DBT_ARTIFACTS_HOST_DIR:-../worker/tests/fixtures/dbt_target}:/data/dbt:ro`, env `DBT_ARTIFACTS_DIR=/data/dbt`, `DBT_AUTO_INGEST` (default true), `DBT_PLATFORM`.
-
-## 1A.2 Kontrak payload dbt (batch facet)
-
-Satu event = satu batch. `metadata.lensadata_dbt` = `{batch_index, batch_total, is_final, assets[], edges[]}` dengan `assets[]` berisi `asset_key`, `asset_type` (model|source|seed|snapshot|table|view), `platform`, `database`, `schema`, `name`, `description`, `domain_slug`, `dbt_unique_id`, `materialization`, `package_name`, `tags[]`, `meta{}`, `owner_hint`, `columns[{name, ordinal_position, data_type, description, tags, meta}]`, `run_status{status, duration_ms, completed_at, message≤500}`; `edges[]` = `{source_asset_key, target_asset_key}`.
-`asset_key` pattern `^[a-z0-9_$-]+(\.[a-z0-9_$-]+){3}$` (4 segmen lowercase). `batch_index ≥ 0`, `batch_total ≥ 1`, assets maxItems 500.
-
-## 1A.3 Semantik ingestion katalog (kunci!)
-
-- `ingestion_runs`: satu baris per `run_id` (UNIQUE). Batch non-final → `status=running`; batch `is_final=true` → `status=completed` (atau `failed` bila `event_type` FAIL/ABORT), `finished_at`, `assets_upserted`/`edges_upserted` = total dari `summary.batches` (inkremental per `batch_index`, retry menimpa bukan menambah). `run_id` worker = `dbt-<metadata.invocation_id>` (fallback `dbt-unknown`).
-- `catalog_assets` upsert non-destructive: `description = COALESCE(NULLIF(EXCLUDED,''), existing)`, `tags`/`source_origin` union (sorted), `meta = (existing.meta - 'stub') || EXCLUDED.meta`, `owner_hint` existing menang, `latest_run_*` EXCLUDED menang bila ada, `domain_id` di-set sekali (stub default domain ditimpa aset nyata). Kolom yang hilang dari payload TIDAK dihapus.
-- `catalog_columns` upsert `(asset_id, name)` dengan COALESCE NON-KOSONG untuk `data_type`/`description`/`ordinal_position`; tags union; meta digabung.
-- `lineage_edges` `INSERT ... ON CONFLICT (source,target,edge_source='dbt') DO NOTHING`; upstream yang belum ada → `UpsertStubAsset` (`asset_type='source'`, `meta={"stub":true}`, `source_origin=['dbt']`, domain `default`).
-- Domain mapping: `meta.lensadata_domain` → tag yang cocok slug (`mining`/`processing`/`ops`/`default`) → fallback `default`. Worker `KNOWN_DOMAIN_SLUGS`; backend `resolveDomain` fallback ke `default` jika slug tak dikenal.
-- `audit_logs` tetap 1 baris per POST (`action=ingestion.event.received`, `resource_type=ingestion_event`, `resource_id=run_id`); data katalog idempotent.
-- Event Fase 0 tanpa `metadata.lensadata_dbt` → hanya audit_logs, response `{accepted:true, audit_log_id, assets_upserted:0, edges_upserted:0}`.
-
-## 1A.4 Catalog Read API + RBAC
-
-- `GET /catalog/assets`: pagination `limit` (default 25, max 100) `offset`, `sort` (asset_key|name|updated_at, default asset_key), search `q`, filter `domain` (slug), `asset_type`, `platform`, `run_status`, `tag`.
-- `q` memakai ParadeDB BM25 `a.name ||| $q OR a.description ||| $q OR a.asset_key ||| $q` **PLUS** `ILIKE '%q%'` pada `name`/`asset_key` (tokenizer default tidak memecah underscore, sehingga substring seperti "fct" butuh ILIKE; dipercepat index trigram). Bila query BM25 error → fallback otomatis ke `ListCatalogAssetsILike`.
-- `GET /catalog/assets/{id}?depth=1..10` (default 5): `{asset, columns[], upstream[], downstream[], depth}`; lineage via `WITH RECURSIVE` (dedupe per asset, `MIN(level)`), `level` 1-based.
-- `GET /catalog/summary`: `{assets_total, by_type[], by_domain[], last_ingestion}` — hanya domain terbaca.
-- **RBAC scope**: global `metadata:read` → `include_all=true` (semua domain + `domain_id NULL`); domain-scoped → `domain_ids` dari binding yang punya `metadata:read`; tidak ada akses di domain mana pun → **403** di semua endpoint katalog. Detail aset di luar domain → **403**. Lineage node difilter mengikuti scope. Aset `domain_id NULL` hanya untuk global reader.
-
-## 1A.5 Worker dbt
-
-- Parse `manifest.json` (wajib; nodes model/seed/snapshot + sources), `catalog.json` (opsional: tipe fisik + komentar sebagai fallback deskripsi; log warning bila absen), `run_results.json` (opsional: status/execution_time→duration_ms/timing completed_at/message; log warning bila absen).
-- `asset_key = lower(platform.database.schema.(alias|identifier|name))`; `platform` = `--platform` atau `manifest.metadata.adapter_type` atau `unknown`.
-- `meta.dbt.raw_code/compiled_code` dipotong 8 KB; `meta.dbt.latest_run_message` ≤500 char (backend menambahkan ini juga dari run_status.message).
-- Chunking by byte (default `--chunk-bytes 750000`) + max `--chunk-assets 200`; edge dimasukkan ke chunk model target; event terakhir `is_final=true`; CLI: `python -m metadata_worker ingest-dbt --dir <path> [--platform] [--api-url] [--token] [--dry-run]`; exit 1 bila ada chunk gagal.
-- Daemon: `DBT_AUTO_INGEST=true` + `DBT_ARTIFACTS_DIR` berisi `manifest.json` → ingest sekali saat start, lalu idle loop (tidak crash bila folder kosong). **PENTING:** path relatif di `deploy/docker-compose.yaml` dihitung dari folder `deploy/`, sehingga default mount adalah `../worker/tests/fixtures/dbt_target`.
-
-## 1A.6 Fixture & hasil verifikasi
-
-- Fixture `worker/tests/fixtures/dbt_target/`: 4 aset (source `raw_orders`, seed `country_codes`, model `stg_orders` status error dengan pesan, model `fct_orders` status success 1250 ms), semua domain `mining`; lineage stg→(source,seed), fct→(stg,seed). Kolom `order_date` description null di manifest → fallback komentar catalog.
-- Test backend baru `internal/integration/catalog_test.go`: ingest valid + list/detail/summary, idempotency 2×, non-destructive merge, RBAC domain scoping (norole 403, steward hanya mining, detail processing 403, admin semua), edge stub.
-- Test worker `test_dbt_parser.py`: parsing fixture + edges + kolom + run status, domain resolution, validasi schema event, tanpa catalog/run_results, manifest hilang, chunking by count/byte + di bawah 1 MiB.
-- Smoke Docker: auto-ingest → 4 assets/4 edges 202; `q=fct` → fct_orders; upstream fct = country_codes(L1), stg_orders(L1), raw_orders(L2); stg downstream = fct_orders(L1); steward total 4 domain mining; norole 403; `/discover` 200.
-
-## 1A.7 Gotcha tambahan
-
-- **sqlc LIMIT bind**: `sqlc.arg(limit)`/`offset` adalah keyword SQL → gagal parse. Pakai nama `sqlc.arg(lim)` / `sqlc.arg(off)` (cast `::int`).
-- **ParadeDB V2**: index `USING paradedb (cols...)` TANPA `key_field` (keyword usang); query pakai operator `col ||| 'term'` (bukan `paradedb.match`, usang). Bisa dibuat dalam transaksi dan dengan PK UUID. `USING bm25` masih jalan tapi deprecated.
-- **sqlc & `|||`**: sqlc 1.30 dapat mem-parse size, namun cast `sqlc.narg(q)::text` wajib di sekitar operator.
-- **Jangan kirim `edges: null`** — schema menuntut array; worker/handler test harus mengirim `[]`.
-- Frontend `schema.d.ts` sudah termasuk tipe Catalog*; `npm run generate:api` setelah ubah `api/openapi.yaml`.
-
----
-
-# FASE 1A+ — Lineage Explorer (gaya mata-platform) & Palette Warna Tag
-
-> Ditambahkan 2026-12-28. Referensi desain: `C:\Users\msid9228\PycharmProjects\mata-platform` (`src/modules/catalog/views/LineageExplorer.js`, `assetTypes.js`, `scripts/sql-lineage.mjs`).
-
-## Yang bertambah
-
-- Migrasi `00005_lineage_column_edges.sql`: tabel `lineage_column_edges(id, from_asset_id, from_column, to_asset_id, to_column, edge_source, transform, created_at, UNIQUE(from_asset_id,from_column,to_asset_id,to_column,edge_source))`, index from/to.
-- Kontrak `api/ingestion-schema.json`: `metadata.lensadata_dbt.column_edges[]` = `{source_asset_key, source_column, target_asset_key, target_column, transform: Direct|Derived|SQL}` (define `dbt_column_edge`). Salinan embed disinkronkan. `api/openapi.yaml`: respons ingestion `column_edges_upserted`, detail aset menambah `graph` (`LineageGraph`, `GraphNode`), `CatalogAssetDetail.required` memuat `graph`; `schema.d.ts` di-regenerate.
-- Worker: `src/metadata_worker/sql_lineage.py` = port Python dari `sql-lineage.mjs` (CTE, alias, SELECT *, EXCLUDE/REPLACE, UNION, ekspresi; subquery FROM/lateral tidak ditrace). `dbt_parser.py`: `parse_dbt_target` kini mengembalikan `(models, run_id, column_edges)`; `_derive_column_edges` menggabungkan `column.meta.source_column` (`Direct`/`Derived`) + parser SQL (`SQL`) dengan sumber SQL `node.compiled_code` atau fallback `target/compiled/<package>/<original_file_path>`. `build_events` menyertakan `column_edges` per chunk (berdasarkan target asset). Fixture manifest kini punya `compiled_code` untuk `stg_orders` dan `fct_orders` → 5 edge kolom.
-- Backend: `ingest.go` menambah `DbtColumnEdge`, `ColumnEdgesUpserted`; `InsertLineageColumnEdge` ON CONFLICT DO NOTHING (hanya jika kedua aset sudah terdaftar, edge ke stub diabaikan); `audit.go`/`ingestion.go` mengembalikan `column_edges_upserted`. `catalog.go` membangun `graph` di detail: nodes reachable (focus level 0 + upstream/downstream ter-scope) + columns dari `ListCatalogColumnsForAssets` + `ListLineageEdgesAmongAssets` + `ListLineageColumnEdgesInGraph`; cap 200 node (sisakan fokus + terdekat, `truncated:true`).
-- Frontend: `src/components/lineage-explorer.tsx` — port TS React penuh dari `LineageExplorer.js`: kanvas pan/zoom (scroll, Ctrl/⌘+scroll, keyboard +/-/0/arrow), layout longest-path, node card + expand atribut, filter Upstream/All/Downstream, toggle Column lineage + cari kolom, trace path node/kolom, label transformasi, Fit, drag node + Tidy, fullscreen, Minimap, panel detail (Reads from/Feeds into/Attributes/Open in Data Catalog), dark-mode vars. Dipasang di tab Lineage `/discover/assets/:id` (depth selector 1/2/3/5/10).
-- Warna: `src/lib/badges.ts` (port `assetTypes.js` + domain + status + dark): type model=blue/source=purple/seed=green/snapshot=violet/table=amber/view=teal; run_status success|pass=green, error|fail=red, warn=yellow, skipped=gray; domain mining=amber/processing=teal/ops=violet/default=gray; source origin dbt=sky; key/terms lime `#A7D129`; classification blue; PII red. `Badge` punya `variant="palette"` (border). Diterapkan di Discover, Asset Detail, Admin, Home.
-
-## Verifikasi (Docker)
-
-- Migrasi goose v5 OK. Auto-ingest → 5 column edges di DB. Detail API `fct_orders?depth=5` → graph 4 nodes, 4 edges, 5 column_edges.
-- Backend: test `TestCatalogIngest_ColumnEdgesAndGraph` (idempotent 2×, count 3 setelah dedupe, graph nodes/edges/column_edges, columns per node, truncated=false). Semua paket `ok`.
-- Worker: 18 passed (termasuk column edges via SQL, tanpa compiled SQL, fallback file compiled, event menyertakan column_edges).
-- Frontend: eslint 0 errors (3 warn lama), tsc bersih, build sukses.
-
-## Gotcha
-
-- `parse_dbt_target` sekarang 3-tuple — semua pemanggil (main.py, tests) harus unpack `models, run_id, column_edges`.
-- Parser SQL hanya koneksi kolom berdasarkan nama tabel/alias; tabel dengan nama sama di schema berbeda bisa tertukar (best-effort). Subquery di FROM tidak ditrace.
-- Edge kolom hanya dibuat bila aset sumber & target sudah terdaftar di batch sebelumnya/ini; edge ke stub diabaikan (tidak ada kolom).
-- `graph` menghitung node via `upstream`/`downstream` recursive query yang sudah ada, lalu edge diambil di antara id node; bila > 200 node, node terjauh dipotong dan `truncated=true`.
-- Palet `bg-*-50 text-*-700 border-*-200` + `dark:bg-*-950/40 dark:text-*-300 dark:border-*-800`; gunakan helper di `src/lib/badges.ts`, jangan hardcode.
-
-
----
-
-# FASE 2 — Data Governance & Approval Workflow
-
-> Ditambahkan 2026-12-28. Lingkup: Business Glossary, ownership/tiering/certification, classification + propagasi lineage, approval 2-tahap (data_steward → data_owner) dengan optimistic locking, scorecard. TIDAK dibangun: Ingestion Management UI, Snowflake connector, DQ suite, Marketplace, OIDC.
-
-## 2.1 File & migrasi
-
-- Migrasi `backend/db/migrations/00006_governance_core.sql`: `ALTER catalog_assets ADD certification_status/tier/owner_user_id/steward_user_id`; tabel `business_glossary_terms` (+ BM25 `USING paradedb (name, definition, slug, synonyms)`, trigram name/slug), `asset_glossary_links` (unique `(term_id, asset_id, COALESCE(column_name,''))`), `classifications` (seed: public 0, internal 1, confidential 2, restricted 3, pii 4), `asset_classifications` (unique `(asset_id, COALESCE(column_name,''), classification_id, source)`), `approval_requests`, `approval_steps` (UNIQUE request_id, step_order).
-- Query `backend/db/queries/governance.sql` + generated `internal/db/governance.sql.go`.
-- Handler `backend/internal/httpapi/governance.go` (glossary, links, classifications, governance users, asset governance requests, approvals list/detail/decision/cancel, scorecard, propagation helpers).
-- `catalog.go`: detail aset kini memuat `certification_status`, `tier`, `owner_*`, `steward_*`, `classifications[]`, `glossary_terms[]`; list memuat `certification_status`, `tier`, `has_pii`.
-- Routes baru di `routes.go` (semua di bawah `authMW.Require`).
-- Frontend: `pages/glossary.tsx`, `glossary-detail.tsx`, `approvals.tsx`, `approval-detail.tsx`, `components/modal.tsx`, tab **Governance** di `asset-detail.tsx` (+ `GovernanceTab`), badge certification/tier/PII di `discover.tsx`, scorecard di `home.tsx`, nav **Approvals** + badge angka actionable di `layout.tsx`.
-- OpenAPI: endpoint glossary/governance/approvals + schema (`GlossaryTerm`, `ApprovalRequestItem`, `ApprovalDetail`, `GovernanceScorecard`, `AssetClassification`, `AssetGlossaryTerm`, dll). `schema.d.ts` diregenerate.
-
-## 2.2 Aturan bisnis penting
-
-- **glossary_create**: `POST /glossary/terms` → INSERT term `status='pending_approval'`, `version=1`, `target_id` valid + tiket `glossary_create`; approve Step 2 → `approved`; reject/cancel → `draft`. Slug unik (422), name/definition wajib (422).
-- **Izin buat/usul**: wajib `metadata:write` di domain (authz.Can domain-scoped; viewer/norole 403; steward/owner mining hanya di mining; engineer/admin global semua domain).
-- **Step 1** (status `pending_steward`): hanya binding role `data_steward` global atau di domain tiket, atau `admin` global. **Step 2** (`pending_owner`): hanya `data_owner` global/domain tiket, atau `admin` global. Dicek dari `user_role_bindings`, BUKAN permission (`glossary:approve` dipakai bersama steward & owner).
-- **Decision**: reject wajib `comment` non-kosong (422); tiket non-pending → 409; approve Step 2 menerapkan perubahan di transaksi yang sama (`business_glossary_terms` version+1 / `catalog_assets` / `asset_classifications`), set approved, audit log.
-- **Optimistic locking**: `glossary_update` & `glossary_deprecate` wajib `base_version`; saat approve Step 2 jika `version` DB != base_version → **409 conflict** (edit lama tidak menimpa). No-op edit → 422.
-- **Satu tiket aktif** per `(target_id, request_type)` dengan status pending_* → 409 (`HasActiveApprovalRequest`).
-- **Cancel**: pembuat tiket atau `admin` global; hanya status pending_* (else 409); step pending → skipped; glossary_create → term draft.
-- **Governance request** (`POST /catalog/assets/{id}/governance-requests`): action `certification` (`certification_status`), `ownership` (`owner_user_id`/`steward_user_id`/`tier`), `classification` (`operation add|remove`, `classification_code`, `column_name?`). Wajib `metadata:write` di domain aset. Diterapkan saat Step 2 approve.
-- **Diff detail approval**: dihitung live (`current` vs `proposed`, `diff[{field,from,to}]`), bukan snapshot.
-- **Propagasi klasifikasi**: saat Step 2 approve `classification_change` add (atau add manual), jika `severity >= 2` → sinkron dalam tx: level aset via `DownstreamAssetIDs` (RECURSIVE `lineage_edges`), level kolom via `DownstreamColumnPairs` (RECURSIVE `lineage_column_edges` from_col→to_col); insert `source='propagated'`, `propagated_from_asset_id`; skip bila target sudah punya `manual` untuk klasifikasi sama (`HasManualClassification`); idempotent (`ON CONFLICT DO NOTHING`, `InsertAssetClassification :execrows`). `classifications` severity: public 0, internal 1, confidential 2, restricted 3, pii 4.
-- **Scorecard**: `assets_total`, `with_description_pct`, `with_owner_pct`, `with_steward_pct`, `verified_pct`, `pii_assets_count`, `approved_terms_count`, `pending_approvals_count`; scoped `metadata:read` (global → semua, domain-scoped → domainnya), filter `?domain=` (domain tak boleh dibaca → 403); user tanpa `metadata:read` → 403.
-
-## 2.3 Seed user/role relevan (dari Fase 0)
-
-`engineer@` (data_engineer global metadata:write), `steward@` (data_steward scoped mining), `owner@` (data_owner scoped mining), `admin@` (admin global), `viewer@` (viewer global), `custodian@` (custodian global), `norole@` (tanpa binding).
-
-## 2.4 Verifikasi
-
-- Migrasi goose v6 OK di Docker.
-- `internal/integration/governance_test.go`: `TestGlossary_FullApprovalFlow`, `TestGlossary_OptimisticLocking`, `TestGlossary_CancelAndReject`, `TestGlossary_StewardDomainScope`, `TestClassification_PropagationPII`, `TestGovernance_Scorecard` — semua lulus.
-- Worker pytest 18 passed; frontend eslint 0 errors, tsc bersih, vite build sukses.
-- Smoke: `/glossary`, `/approvals`, `/discover` 200; `/api/v1/governance/scorecard` mengembalikan metrik.
-
-## 2.5 Gotcha Fase 2
-
-- `InsertAssetClassification` harus `:execrows` (bukan `:one` + RETURNING) karena `ON CONFLICT DO NOTHING` menghasilkan 0 baris saat duplikat → `:one` memicu `pgx.ErrNoRows` dan membatalkan transaksi approval.
-- `InsertAssetClassification` unique index memuat `source`, jadi `manual` dan `propagated` bisa coexistence; untuk mencegah propagasi menimpa manual, `addPropagatedIfNoManual` cek `HasManualClassification` dan skip; test harus hapus baris propagated lama bila ingin verifikasi skip.
-- Di Go `INSERT ... ON CONFLICT DO NOTHING` dengan unique index ekspresi `COALESCE(column_name,'')` bekerja.
-- Query list approval dengan window count (`count(*) OVER()::int AS total`) menghasilkan field `Total` di row; `ListApprovalRequests`/`ListActionableApprovalRequests` mengembalikan `StepNo`, `RequiredRole`, `TargetName`.
-- `sqlc.arg(lim)/off` bukan `limit/offset` (keyword).
-- Untuk `CatalogAssetListItem` TS: `tier` nullable, `certification_status` string, `has_pii` bool.
-- `glossary_update` yang 409 karena base_version usang tidak menutup tiket (tetap `pending_owner`); pembersihan lewat cancel/admin. (Bisa ditinjau ulang di fase berikut.)
-- `handleGlossaryProposeUpdate` cek aktif per `(target_id, request_type)`; `glossary_update` dan `glossary_deprecate` boleh berdampingan karena request_type berbeda (sesuai spec).
-- `tier` valid: `tier_1|tier_2|tier_3` atau kosong; `certification_status` valid: `none|verified|deprecated`.
-- Propagasi mencatat audit `classification.propagated` / `classification.added`.
-- `update`/`delete` glossary link: `DELETE /glossary/terms/{id}/links/{link_id}` → 204; add link idempotent 200.
-
-
----
-
-# FASE 3 — `sqlglot` Lineage, React Flow Impact, Inline Edit, PII Reconciliation & Quality Basics
-
-## 3.1 Yang bertambah
-
-- Migrasi `backend/db/migrations/00007_fase3_quality_and_edits.sql`: `catalog_assets.edit_version INT DEFAULT 1`; `asset_profiles`; `quality_assertions` (unique `(asset_id, COALESCE(column_name,''), assertion_type, name)`).
-- Worker: `sql_lineage.py` diganti total ke **sqlglot** (dep `sqlglot>=30.41.0` di `pyproject.toml` + `uv.lock`); `query_history_parser.py` + CLI `ingest-queries` (`__main__.py` ditambahkan karena `python -m metadata_worker` butuh `__main__`); `dbt_parser.py` menambah `topological_order()`, `extract_quality_assertions_for_target()`, parameter `quality_assertions` di `build_events`, pemanggilan sqlglot dengan `dialect=platform`, normalisasi casing kolom sumber ke deklarasi upstream (lowercase fallback).
-- Kontrak `api/ingestion-schema.json`: `metadata.lensadata_queries` (`lensadata_queries`, `query_lineage`, `query_target_asset`) + `metadata.lensadata_dbt.quality_assertions[]` (`dbt_quality_assertion`). Salinan embed disinkronkan.
-- Backend: `internal/catalog/queries.go` (`IngestQueriesBatch`), `internal/catalog/propagation.go` (`ReconcileForEdges`, `ReconcileAfterManualRemoved`), `internal/httpapi/fase3.go` (impact, edits, quality), `governance_propagation.go` (collectDbtTargets/collectQueryTargets), `audit.go`/`ingestion.go` (`queries *catalog.QueriesFacet`), `catalog.go` graph nodes + `edit_version`/`can_direct_save`, `governance.go` apply `asset_metadata_edit` + diff + `applyClassificationRemove` memanggil `ReconcileAfterManualRemoved`.
-- Frontend: `@xyflow/react` + `@dagrejs/dagre`; `components/lineage-flow.tsx` (React Flow explorer), `pages/lineage.tsx`, `pages/quality.tsx`, `pages/asset-detail.tsx` ditulis ulang (inline edit + sticky save bar + impact + quality badge), `pages/discover.tsx` toolbar sticky search di bawah header, `lib/badges.ts` (`qualityStatusBadgeClass`), `api/client.ts` (impact/edits/quality).
-- OpenAPI: `/catalog/assets/{id}/impact`, `/catalog/assets/{id}/edits`, `/quality/assertions`, `/quality/summary`, `/catalog/assets/{id}/quality-summary`; `ImpactSummary`, `AssetEditRequest`, `QualityAssertion*`, `QualitySummary`; `GraphNode` menambah `certification_status`/`tier`/`has_pii`; `CatalogAssetDetail.asset` menambah `edit_version`/`can_direct_save`.
-
-## 3.2 Aturan penting
-
-- **sqlglot**: `extract_column_edges(sql, self_asset, resolve_base, dialect)` → `Direct` bila ekspresi root adalah Column (alias), selain itu `SQL`; leaf Table → resolve `name` / `db.name` / `catalog.db.name`. `extract_table_edges` skip CTE names. Failure parse → list kosong (best-effort). Dialect map: snowflake/postgres/bigquery/duckdb/mysql/sqlite/redshift/spark/databricks.
-- **Query history**: `CREATE TABLE ... AS SELECT`, `INSERT INTO ...`, `MERGE INTO ... USING (subquery)`; target asset = table yang ditulis; edge `edge_source='query_history'`; upstream tak dikenal → stub asset; `ingestion_runs.source_type='query_history'`.
-- **Impact** (`GET /catalog/assets/{id}/impact?depth=1..10&column=`): `metadata:read` domain-scoped; jika `column` diisi pakai `ImpactDownstreamColumnAssets` + juga aset downstream table-level; hasil ter-scope (aset domain yang tidak boleh dibaca tidak muncul); `total_downstream_assets`, `by_domain`, `by_asset_type`, `pii_impacted_count`, `verified_impacted_count`, `max_depth`, `impacted_assets`.
-- **Inline edit** (`POST /catalog/assets/{id}/edits`): wajib `metadata:write` di domain aset; wajib `base_edit_version` (dibandingkan `catalog_assets.edit_version`; mismatch → 409); admin global (`isGlobalAdmin`) → `mode: applied` (transaksi, `ApplyAssetMetadataEdit` bump edit_version, columns desc/tags, classifications add/remove+propagasi, glossary add/remove, audit `asset.direct_edit`); non-admin → `mode: pending_approval` tiket `asset_metadata_edit` (2-tahap; Step 2 apply pakai `applyAssetEditBatch`; base version stale → 409); viewer/norole → 403.
-- **PII reconciliation**: `ReconcileForEdges` (in-tx setelah IngestDbtBatch/IngestQueriesBatch) mempropagasi manual severity>=2 ke target yang menerima edge baru (table-level via `UpstreamAssetIDs`, column-level via `UpstreamColumnPairs` yang mencocokkan kolom); `ReconcileAfterManualRemoved` (saat remove manual via approval atau inline edit) menghapus `propagated` target yang tidak punya sumber manual aktif lagi; audit `classification.propagated` / `classification.propagation_removed`; tidak menyentuh `manual`.
-- **Quality**: assertion type `freshness|row_count_min|not_null|unique|schema_drift|custom`; status `pass|fail|warn|unknown`; endpoint list/summary/create scoped `metadata:read` (create butuh `metadata:write` di domain aset); dbt test → `quality_assertions[]` facet (asset_key, column_name, assertion_type, name, status, last_result, last_run_at).
-- **Discover**: toolbar search (`flex-1 min-w-[260px]`, sticky, debounce 300ms + Enter, `?q=`), filter Domain/Type/Run Status/Certification/PII only/Tag.
-
-## 3.3 Verifikasi
-
-- Migrasi goose v7 OK; auto-ingest worker dbt → 4 aset/4 edge (202), `quality_assertions` 2 baris (50% pass); impact raw_orders depth 5 → 2 downstream (stg L1, fct L2).
-- Backend tests: `TestFase3_ImpactAnalysis`, `TestFase3_InlineEditsDirectAndApproval`, `TestFase3_QualityEndpoints`, `TestFase3_PiiReconciliationOnIngestAndRemoval` + semua test lama lulus.
-- Worker pytest 21 passed (sqlglot CTE/alias/JOIN/UNION/subquery, topologi, query history, quality assertions).
-- Frontend lint 0 errors, tsc bersih, vite build sukses.
-
-## 3.4 Gotcha Fase 3
-
-- `sqlglot.lineage` butuh arg `schema` (boleh `None`) di versi 30.x; signature `lineage(col, sql, schema=None, dialect=...)`.
-- `python -m metadata_worker` gagal tanpa `src/metadata_worker/__main__.py` (sudah ditambahkan).
-- sqlc tidak bisa parse CTE bersarang di dalam subquery (error `relation "up" does not exist`); solusi: pisahkan query `UpstreamAssetIDs`/`UpstreamColumnPairs` dan rekonsiliasi di Go.
-- `InsertAssetClassification :execrows` (bukan `:one`) agar conflict tidak error.
-- `UpdateColumnDescriptionTags`: `tags = COALESCE(@tags::text[], tags)` supaya tag kolom tidak terhapus saat hanya deskripsi yang diedit.
-- Graph node flags: `ListAssetFlagsForGraph` dieksekusi saat building `graph`.
-- Kolom sumber hasil sqlglot bisa uppercase (mis. `COUNTRY_CODE`); `dbt_parser` menormalkan ke casing kolom upstream (lowercase fallback); edge lama dengan casing berbeda bisa tetap ada di DB karena unique index case-sensitive.
-- `asset_metadata_edit` adalah `request_type` baru yang memakai payload `assetEditReq`; Step 2 memanggil `applyAssetEditBatch`; diff live menangani semua field patch.
-- Sticky save bar butuh padding bawah (`pb-24`) di halaman detail agar tidak menutupi konten.
-
----
-
-# FASE 3+ — Perbaikan: gating per-domain, target approval, search Discover, aturan edit
-
-- **Gating izin frontend**: `useHasPermissionAnywhere(perm)` (hook di `src/hooks/auth.tsx`) dipakai di Discover, Glossary (+detail), Approvals, Quality, Lineage, Home, sidebar; `asset-detail` memakai `useHasPermissionAnywhere('metadata:write')` + `hasRoleBinding(me, roles, domainSlug)` sehingga user domain-scoped (owner@/steward@ mining) melihat aset domainnya.
-- **Detail approval**: `GET /api/v1/approvals/{id}` menambah field `target` (`target_type`, `target_id`, `target_name`, `asset_key`, `asset_type`, `domain_slug`, `slug`, `certification_status`, `tier`); UI `approval-detail.tsx` menampilkan "Mengubah aset: <name> (<asset_key>)" dengan link ke `/discover/assets/:id` (atau glossary term).
-- **Search Discover**: API `ListCatalogAssets`/`CountCatalogAssets` (BM25 & ILIKE) kini mencari `q` di nama, asset_key, description, nama/deskripsi kolom (EXISTS), tags; multi-kata mendukung `%` antar kata (`replace(q,' ','%')`); filter baru `?certification=` & `?pii=true|false`; UI Discover meneruskan filter certification/pii ke API, placeholder "Search name, key, description, column, tag…".
-- **Aturan inline edit (UPDATE)** — hanya untuk `POST /catalog/assets/{id}/edits`:
-  - Boleh edit: role `admin`, `data_owner` (domain aset), `data_steward` (domain aset), `data_engineer` (domain aset), `custodian` (domain aset); `viewer`/`norole` → 403.
-  - **Direct save (`mode: applied`)**: `admin` global ATAU `data_owner` untuk domain aset (`can_direct_save` di GET detail = true; `allocate` → `isGlobalAdmin || hasRoleInDomain(data_owner, domain)`).
-  - **Approval**: `data_steward`, `data_engineer`, `custodian` → tiket `asset_metadata_edit` langsung `status=pending_owner` (Step 1 `data_steward` = `skipped`, `createApprovalInput.SkipSteward=true`), diputuskan `data_owner` domain aset atau admin global; steward tidak bisa approve step owner (403).
-  - Tiket glossary & governance-requests lama tetap 2 tahap seperti sebelumnya.
-- Test `TestFase3_InlineEditsDirectAndApproval` diperbarui: admin direct, owner direct (applied), engineer→pending_owner→owner approve, steward→pending_owner, custodian→pending_owner, target di detail approval, owner bisa baca detail aset.
-
----
-
-# FASE 3.5 — UX Overhaul & Product Polish
-
-- **Bersih-bersih**: hapus `frontend/src/components/lineage-explorer.tsx` (mati); hapus `'use client'` di `lineage-flow.tsx`; teks `Fase 0 · dev mode` → `LensaData · Dev`; `Platform foundation status — Fase 0 Control Plane.` hilang (Home dirombak); seluruh UI Bahasa Inggris (Propose Term, Propose Update, Propose Deprecation, Save Changes, Submit for Approval, Discard, X unsaved changes, Needs My Action / My Requests / All, Change to asset / Glossary term).
-- **Toast**: `frontend/src/components/toast.tsx` (`ToastProvider` di `main.tsx`, `useToast()` → `toast.success/error/info`, auto-dismiss 4s, kanan bawah). Dipakai di asset-detail, glossary, glossary-detail, admin (ping), copy.
-- **Command Palette**: `frontend/src/components/command-palette.tsx`; topbar search button + `Cmd/Ctrl+K` toggle (`layout.tsx`); debounce 250ms paralel `api.catalogAssets({q,limit:6})` + `api.glossaryTerms({q,limit:5})`; ↑/↓/Enter/Esc; Enter tanpa item → `/discover?q=`; item → detail asset/term.
-- **Dashboard `/`** (`home.tsx`): Hero search + quick links (Browse Assets/Glossary/Lineage/Quality); Governance Scorecard dengan progress bar; Needs your approval (actionable approvals); Attention Needed (run status error/fail + DQ fail); Domain cards → `/discover?domain=`; chip aset cepat. Kartu debug (API health, Effective permissions, role bindings, River Ping) pindah ke `admin.tsx` bagian "System & Diagnostics".
-- **Discover** (`discover.tsx`): layout 2 kolom — facet sidebar (~240px, collapsible mobile) Domain/Asset Type/Certification/Run Status/Tag/PII Only + Clear all; main: search bar lebar (debounce 300ms, Enter), sort Relevance/Key | Name | Recently Updated, count, chip filter aktif, Rich Result Cards (baris: type+Nama+cert/tier/PII; asset_key+domain+origin; deskripsi line-clamp-2 "No description yet"; footer: kolom, avatar owner, run status, tags), skeleton loading, empty state dengan Reset filters. `qInput` sinkron saat `?q` berubah dari luar. Filter certification/pii dikirim ke API.
-- **Asset Detail** (`asset-detail.tsx`): breadcrumb Discover/domain/name; layout Main + Right rail; header ringkas + copy asset_key; deskripsi textarea inline; tab **Columns** (search kolom, sort, PII/classification & linked glossary per kolom, inline description/tags kolom), **Lineage** (ImpactCards + LineageFlowExplorer), **SQL** (Compiled/Raw toggle + Copy SQL dari `meta.dbt.compiled_code/raw_code`, empty state source/seed), **Profile** (endpoint baru `GET /api/v1/catalog/assets/{id}/profile`, empty state untuk Snowflake); Right rail Properties (Owner/Steward/Tier/Certification inline + Domain/Platform/Materialization/Last run/Duration), Tags chip, Classifications (asset-level toggle + source manual/propagated), Glossary Terms (link dengan pilihan kolom opsional, unlink). Sticky save bar `sticky bottom-0 z-30` di dalam konten (tidak menutupi sidebar), `Discard`/`Save Changes`/`Submit for Approval`, pending approval badge per field.
-- **Lineage `/lineage`**: 1 searchable AssetCombobox (filter nama/asset_key) menggantikan input+select ganda; dropdown kolom Impact diisi dari kolom aset terpilih + "All columns (table-level)".
-- **Glossary/Approvals/Quality**: Bahasa Inggris, skeleton loading, empty state.
-- **Backend**: `GET /api/v1/catalog/assets/{id}/profile` (scoped `metadata:read`, `has_profile` false bila kosong); `ListCatalogAssets`/`ILike` + `owner_name` (LEFT JOIN users) di list API & `CatalogAssetListItem` (OpenAPI → regenerate). Test `TestFase35_AssetProfileEndpoint`.
-- Verifikasi: lint 0 errors (warnings fast-refresh), tsc bersih, vite build sukses; backend `go vet` + semua test lulus (termasuk profile); worker 21 passed; Playwright smoke: dashboard tanpa debug cards, Command Palette `fct` → Enter buka asset, asset detail tab Columns + right rail + inline edit.
-
-
----
-
-# FASE 3.6 — Dynamic Domains, Role Assignment, Inherited Owner/Steward, Menu Ingestion
-
-## Yang bertambah
-
-- Migrasi `00008_dynamic_domains_and_ingestion_ui.sql`: `domains` + `default_owner_user_id`, `default_steward_user_id`, `is_active`, `updated_at`; `ingestion_runs` + `uploaded_by`, `error_message`; index `ingestion_runs(started_at DESC)` & `(status)`. Status run: `queued`, `running`, `completed`, `failed`.
-- Query `backend/db/queries/admin_domains.sql` (domain CRUD, bindings, ingestion runs). `catalog.sql`: list/detail join domains + users untuk owner/steward efektif (`COALESCE(a.owner_user_id, d.default_owner_user_id)`) + `owner_source`/`steward_source` (`asset|domain|none`) + detail `explicit_*_user_id`; `GetActiveDomainBySlug`; `governance.sql` scorecard pakai `COALESCE(asset, domain)`.
-- Handler `internal/httpapi/admin_domains.go`: domains CRUD (validasi slug, 409 duplikat, domain `default` tidak bisa nonaktif/dihapus, delete 409 jika masih direferensikan), bindings (409 dup/unknown role/domain invalid 422, anti-lockout binding `admin` global terakhir → 409). `admin_users` binding DTO kini menyertakan `id`.
-- Handler `internal/httpapi/ingestion_upload.go`: `POST /ingestion/dbt/upload` (multipart, validasi manifest.nodes|sources, 100 MiB cap, simpan `/data/uploads/<run_id>/`, tx: ingestion_runs queued + audit `ingestion.dbt.uploaded` + River job `dbt_upload_ingest`), `GET /ingestion/runs`. Config baru `INGESTION_WORKER_URL`, `UPLOADS_DIR`.
-- Jobs `internal/jobs/dbt_upload.go`: `DbtUploadIngestArgs{run_id,dir,platform}`, worker update status running → POST worker `/internal/ingest-dbt` → completed/failed + error_message, defer `os.RemoveAll(dir)`. `Enqueuer.EnqueueDbtUploadTx`.
-- Worker Python: `dbt_parser.resolve_domain` tanpa `KNOWN_DOMAIN_SLUGS` (kandidat meta → tag → default; backend resolve ke domains aktif, fallback default); `internal_server.py` (stdlib `ThreadingHTTPServer`, port `INGESTION_WORKER_PORT` default 8090, `POST /internal/ingest-dbt` Bearer auth, `run_id_override` di `run_ingest_dbt`); daemon start server; test `test_internal_server.py`.
-- Compose: named volume `lensadata_uploads` → `/data/uploads` di `api`, `job-worker`, `ingestion-worker`; `INGESTION_WORKER_URL=http://ingestion-worker:8090` di job-worker; `expose: 8090` di ingestion-worker (tidak ke host). Dockerfile backend & worker membuat `/data/uploads` owned appuser (penting: container non-root; tanpa ini upload gagal "Failed to create upload directory").
-- Frontend: `pages/ingestion.tsx` (drop zones manifest/catalog/run_results, platform select, Start dbt Ingestion, run history polling 3s), sidebar `Ingestion` (tampil bila `ingestion:run` atau `admin:manage`), `admin.tsx` tab **Domains** + **Users** (Assign Role + revoke) + System & Diagnostics + RBAC, label `(inherited from <domain>)`/`(override)` di discover & asset-detail (select owner/steward memakai `explicit_*` dan opsi "Inherit from domain" → kirim `owner_user_id: ""` untuk clear).
-- OpenAPI + schema.d.ts: `/admin/domains*`, `/admin/users/{id}/bindings*`, `/ingestion/dbt/upload`, `/ingestion/runs`, `AdminDomain`, `DomainCreate/Patch`, `IngestionRun`, `IngestionUploadAccepted`, `owner_source`/`steward_source`/`explicit_*` di katalog, `RoleBinding.id`.
-
-## Gotcha
-
-- Empty string `owner_user_id: ""` pada `/edits` di-parse `pgFromUUIDPtr` → NULL (clear override). `null` JSON tidak membedakan "tidak dikirim" dari "clear".
-- Docker named volume baru dibuat root-owned; image harus `mkdir -p /data/uploads && chown appuser` sebelum `USER appuser` agar API bisa menulis upload.
-- River job `dbt_upload_ingest` memanggil worker lewat network internal; endpoint worker memakai Bearer token yang sama (`INGESTION_SERVICE_TOKEN`).
-- Event dbt memakai `run_id_override` dari upload sehingga baris ingestion_runs yang sama berubah `queued → running → completed`.
-
-## Verifikasi
-
-- Migrasi goose v8 OK. Backend tests: `TestFase36_DomainCRUD`, `TestFase36_RoleBindingsAndAntiLockout`, `TestFase36_InheritedOwnerSteward`, `TestFase36_DbtUploadEndpointAndRun` + semua test lama lulus. Worker pytest 23 passed (termasuk internal server auth & fixture). Frontend lint 0 errors, tsc bersih, vite build sukses.
-- Smoke: upload manifest lewat `/api/v1/ingestion/dbt/upload` → 202 queued → job worker memanggil ingestion-worker → run `completed`, aset masuk DB; `/ingestion` & `/admin` 200; domains list memuat mining 4 aset 2 binding.
-
-
----
-
-# FASE 3.7 — UI/UX Polish & Upload/Large dbt Ingest Fixes
-
-## Upload 413 (Nginx) & Large dbt artifact chunking
-- **Nginx 413**: `frontend/nginx.conf` added `client_max_body_size 105m` (Nginx default 1 MiB rejected the multipart upload before the Go API's 100 MiB cap). `frontend/src/api/client.ts` now parses responses defensively (`errorEnvelope`) — HTML proxy error pages (e.g. 413) become readable `ApiError` instead of `SyntaxError: Unexpected token '<'`.
-- **Worker quality-assertion chunking**: `worker/src/metadata_worker/dbt_parser.py` `build_events` now splits `quality_assertions` into extra metadata-only batches (same `run_id`, `assets: []`, `is_final` only on the last batch) and moves overflowing `column_edges` into standalone batches so every event stays under the API's 1 MiB cap. Real Amman dbt target (100 assets, 1,250 assertions) now sends 4 events (max 749 KB) and completes.
-- **Job retry fix**: `backend/internal/jobs/dbt_upload.go` now returns `river.JobCancel(...)` on ingestion-worker non-2xx / call errors so failed uploads (already cleaned up) are not retried forever.
-- **Integration test fix**: `TestCatalogRBAC_DomainScoping` now scopes list queries with `q=test.warehouse` so real ingested assets (>100) don't push test assets off the first page.
-
-## Fase 3.7 UI/UX polish (frontend only; no API/DB changes)
-- **Design system**: `components/ui.tsx` — Button default variant `bg-emerald-600 hover:bg-emerald-700` (single accent hierarchy), Input/Card `shadow-xs`, Badge default/status variants emerald/amber soft palette, focus ring emerald. `lib/badges.ts` — `statusBadgeClass`, `requestTypeLabel`, standardized status semantics (pass/approved/success/completed emerald; fail/error/failed/rejected rose; warn/pending/running amber; cancelled/draft/queued/skipped slate). Sidebar active nav = soft `bg-slate-100` + emerald left indicator (`navLinkClass` in `layout.tsx`).
-- **Dashboard (`home.tsx`)**: removed hero search/quick links; compact greeting; scorecard metrics aligned (4 progress + 3 count cards share baseline); Needs your approval & Attention Needed use `divide-y` rows (no per-item borders), fail badge rose; "Recently Updated Assets" card with `View all →`.
-- **Discover (`discover.tsx`)**: Grid/List view toggle persisted (`lensadata-discover-view`), compact `AssetRow` list view, subtle styled facet selects, `OwnerLabel` (no repeated "Unassigned owner" noise).
-- **Lineage (`lineage.tsx`)**: empty state uses `Network` icon (not warning triangle) + Quick pick chips (up to 6 assets).
-- **Approvals (`approvals.tsx` + `approval-detail.tsx`)**: human labels via `requestTypeLabel` (Metadata Edit, Glossary Create, Glossary Update, Glossary Archive, etc.), `Needs My Action (N)` counter badge, relative time (`relativeTime` + `formatDateTime` tooltip), pill tabs softened.
-- **Quality (`quality.tsx`)**: KPI cards clickable to filter status (Total/Pass/Fail/Warn+unknown; active card emerald ring/highlight); compact one-row filter toolbar with count; `formatDateTime` in last run.
-- **Glossary (`glossary.tsx` + `glossary-detail.tsx`)**: hide slug sub-label when identical to name (case-insensitive); table column widths (`w-[28%]`, `w-[12%]`, `w-[16%]`, `w-[9%]`) remove dead whitespace; links/pending approvals use `divide-y` rows + `requestTypeLabel`.
-- **Admin (`admin.tsx`)**: tabs `Overview`, `Domains`, `Users & Roles`, `Audit Logs`, `Diagnostics`; Overview = KPI cards + API health + Your access; Audit Logs with category badges (`auth`, `ingestion`, `governance`, `admin`); River Ping moved to Diagnostics; all list rows `divide-y` (no nested box borders).
-- **Asset detail / Ingestion / Glossary detail**: removed nested item borders (`divide-y` rows), rose error/status palette, relative timestamps with full-time tooltips, `statusBadgeClass` in ingestion runs.
-- **Verification**: `npm run lint` 0 errors (6 expected react-refresh warnings), `npx tsc --noEmit` clean, `npm run build` OK; Docker compose rebuilt `frontend`/`api`/`job-worker`/`ingestion-worker`; real Amman dbt upload through Nginx now returns 202 → run `completed` (100 assets, 1,252 quality assertions total in DB); backend `go vet` + all tests `ok`; worker pytest 24 passed.
-
-
----
-
-# FASE 3.8 — FQN Routing, User Management CRUD, Enriched Data Quality, dbt Ingestion Enrichment
-
-## 1. Asset FQN & routing
-- Migration `00009_fqn_and_quality_enrichment.sql`:
-  - Rewrote existing `catalog_assets.asset_key` `snowflake.<db>.<schema>.<name>` → `amman_snowflake.<db>.<schema>.<name>` (rows that would collide are skipped). `platform` column stays `snowflake`.
-  - Added `catalog_assets.service_name` (backfilled from `split_part(asset_key,'.',1)`) + indexes on service_name/database_name/schema_name, unique index `uq_catalog_assets_asset_key_lower ON lower(asset_key)`, and `idx_catalog_assets_data_product ON (meta->>'data_product')`.
-  - Any other tables storing raw asset_key strings? No — lineage/approvals/glossary/audit reference `asset_id` UUID (or `target_id` UUID) and audit_logs metadata JSON only; only `catalog_assets.asset_key` holds FQN text.
-- FQN format 4 segments `<service>.<database>.<schema>.<name>`; `service` = first segment, `platform` separate. Worker `parse_dbt_target(..., service_name=...)` uses service as segment 1 (defaults to platform); upload multipart adds optional `service_name` (UI prefills `amman_snowflake` when platform=snowflake) → `DbtUploadIngestArgs.ServiceName` → `/internal/ingest-dbt` payload → worker.
-- Backend `GET /api/v1/catalog/assets/by-fqn/{fqn}` (chi param; case-insensitive, validated by `fqnRe`, returns same detail payload). `id` URL mutations remain UUID.
-- Catalog list/detail responses add `fqn` (= asset_key) and `service_name`. Explore filters: `service` (service_name), `database` (database_name), `schema` (schema_name), `data_product` (meta->>'data_product').
-- Frontend routes: `/` + `/dashboard`, `/explore`, `/table/:fqn` → `/table/:fqn/schema` (also `/quality`, `/properties`, `/sql`, `/lineage`), `/domains`, `/settings`, `/settings/users`, `/settings/ingestion`. Legacy: `/discover`→`/explore`, `/discover/assets/:uuid` resolves FQN → `/table/:fqn/schema`, `/ingestion`→`/settings/ingestion`. `/lineage`, `/admin`, `/marketplace` pages removed. Breadcrumb Service > Database > Schema > Table links to `/explore?service=…&database=…&schema=…`.
-- Sidebar: Dashboard, Explore, Domains, Data Quality, Glossary, Approvals, Settings group (Settings, Users [admin], Ingestion [ingestion:run]). Lineage/Marketplace/Admin removed.
-
-## 2. User management CRUD (`/settings/users`)
-- `GET /api/v1/admin/users?q=&role=&status=&limit=&offset=` returns users+bindings with `total/limit/offset`; `POST /admin/users` (201), `PATCH /admin/users/{id}` (200), `DELETE /admin/users/{id}` (204 soft delete). All require `admin:manage`. Existing binding endpoints untouched.
-- Payload: `{email, display_name, is_active, bindings:[{role_name, domain_id?}]}`; bindings replace-on-write when `bindings` present in PATCH; duplicate role+scope → 422, unknown role/domain → 422, duplicate email → 409.
-- DELETE = soft delete: `is_active=false`, all bindings removed, email reserved (duplicate re-create 409); blocks self-delete (409) and deleting/deactivating the last active global admin (anti-lockout, 409 via CountActiveGlobalAdminsExcluding). Audits `user.created/updated/deleted`.
-- UI: search + role/status filter + pagination, New/Edit modal with bindings editor, delete confirmation modal warning about domain/asset owner/steward references.
-
-## 3. dbt ingestion enrichment
-- Manifest → `asset.meta`: custom meta keys at top-level (`data_product`, `data_domain`, `data_owner`, `source_system`, `dq_filter`) + `meta` (full raw meta) + `raw_meta`; `dbt` object holds project metadata (`dbt_version`, `dbt_schema_version`, `project_name`, `adapter_type`, `generated_at`, `invocation_id`), model config (materialized, incremental_strategy, unique_key, on_schema_change, full_refresh, cluster_by, transient, access, persist_docs, contract, post-hook, pre-hook), file info (uid, fqn, relation_name, checksum, refs, sources, patch_path, original_file_path), raw_code/compiled_code. Columns include constraints, quote.
-- catalog.json: physical types/ordinals/comments/stats merged (stats stored in `meta.dbt.catalog_stats`, comment in `meta.dbt.catalog_comment`); backend upserts `asset_profiles` (row_count/size_bytes/column_stats) when stats present.
-- Tests (`nodes[test.*]`): `_extract_quality_assertions` extracts enriched fields (dimension, severity, blocking, threshold_pct, level, dbt_unique_id, attached_node, alias, original_file_path, fail_calc, warn_if, error_if, where, raw_code, compiled_code from run_results/manifest, tags, failures, execution_time, message, kwargs, test_metadata, meta, timing, source=`dbt`). Status: run_results pass/fail/warn/error/skipped; missing → `not_run` (UI "Not Run (Manifest Only)"). Null typed fields omitted from payload (schema rejects null booleans/numbers). Fixture manifest enriched with dq meta/kwargs/config.
-
-## 4. Data Quality (asset tab + global)
-- `quality_assertions` extended with typed columns: dimension, severity, blocking, threshold_pct, level, dbt_unique_id, attached_node, alias, original_file_path, fail_calc, warn_if, error_if, where_clause, raw_code, compiled_code, tags[], failures, execution_time, message, source, kwargs/test_metadata/meta/timing JSONB + indexes. Status allows pass/fail/warn/error/skipped/not_run/unknown.
-- `GET /api/v1/quality/assertions` gains `fqn`, `dimension`, `severity`, `blocking`, `level`, `q`; returns all enriched fields (kwargs, meta, test_metadata, raw_code, compiled_code, filter/where, timing, etc.). `GET /api/v1/quality/summary` adds error, skipped, not_run, blocking_total, by_dimension[]; supports `fqn`.
-- Frontend `components/quality-explorer.tsx` (used by asset Data Quality tab and global `/quality`): summary cards (Total/Passed/Failed/Warn/Error/Skipped/Not Run/Blocking, clickable), dimension distribution chips, filters (dimension/severity/blocking/level/status/search), test table, expandable drawer with condition/filter/source_sql/violation_sql/raw_code/compiled_code + kwargs/test_metadata/meta/timing/all attributes. Table detail tabs: Schema / Data Quality / Properties / SQL (raw default + compiled toggle only when present) / Lineage.
-- Properties tab: grouped Model, dbt config, Custom meta, File & project info, Catalog stats, Profile.
-
-## 5. Gotchas
-- `asset_key` case-insensitive uniqueness enforced by `uq_catalog_assets_asset_key_lower`; existing unique constraint stays on exact value.
-- `GetCatalogAssetIDByKey` compares `lower(asset_key) = lower($1)`.
-- `UpsertCatalogAsset`/`UpsertStubAsset` now take `service_name`.
-- QC: `service` filter compares `service_name = lower(service)`; database/schema filters use stored uppercase names.
-- Legacy routes `/discover`/`/discover/assets/:id` redirect; approval/glossary/quality links use FQN when available.
-- Test cleanup: Fase38 tests clean their `amman_snowflake.test_db.*` assets + `dbt-test-f38-*` runs + `test-f38-%` users.
-
-
----
-
-# FASE 3.9 — dbt meta Governance Sync, Profile Tab, Quality UX/Pagination, Inline Glossary
-
-## 1. dbt meta.data_domain / data_owner → Governance
-- Migration `00010_dbt_meta_governance_sync.sql`: adds `catalog_assets.domain_source` (`default|dbt|manual`); backfills domains from distinct `meta->>'data_domain'` (slug = snake_case of name, e.g. `equipment_haulage_operations`, `name` = original display name); assigns `domain_id` + `domain_source='dbt'` unless manual; creates inactive placeholder users `<slug>@placeholder.local` (`is_active=false`) for unmatched `meta->>'data_owner'`; assigns placeholder owner when asset has none.
-- Migration `00011_dedupe_catalog_columns.sql`: dedupes case-insensitive duplicate `catalog_columns` produced when manifest lowercase names and Snowflake uppercase catalog keys didn't match (keeps the row with data_type / manifest casing). Worker `_build_columns` now matches manifest/catalog keys case-insensitively (manifest name wins) — no more duplicates on ingest.
-- Backend `catalog/ingest.go`: `slugify`, `resolveDbtDomain` (FindDomainBySlugOrName → auto CreateDynamicDomain), `resolveDbtOwner` (FindUserByEmailOrName → auto CreatePlaceholderUser), `syncDbtGovernance` called per asset after upsert. `SyncDbtDomain` only updates when `domain_source <> 'manual'`; `SyncDbtOwner` only updates when `meta.governance.owner_manual` is not true. Manual override set via inline edit (`MarkOwnerManual`) or approval (`asset_ownership` apply); clearing owner (`owner_user_id: ""`) calls `ClearOwnerManual` (removes `meta.governance`).
-- `GET /api/v1/governance/users` now includes inactive placeholder users (`email LIKE '%@placeholder.local'`) with `is_active: false`; owner/steward dropdowns label them `(placeholder)` so current dbt owner displays.
-- Backfill result for existing data: 6 domains auto-created (`equipment_haulage_operations`, `fuel_measurement_refueling`, `order_operations`, `process_smelter_operation`, `tyre_management`, ...), placeholder `data_platform@placeholder.local`; `tbl_dp_f_gps_sensor` now shows domain `equipment_haulage_operations` + owner `data_platform`.
-- Gotcha: seed dev users can be deactivated if admin user PATCH sets the wrong target; when tests fail with 401 on seed users verify `is_active` + bindings in DB (seed migration is idempotent only on INSERT, not UPDATE).
-
-## 2. Profile tab
-- Asset detail tabs order: `Schema | Data Quality | Profile | Properties | SQL | Lineage` (route `/table/:fqn/profile`). `PropertiesTab` now only Model / dbt config / Custom meta / File & project info (Catalog stats & Profile removed).
-- `GET /api/v1/catalog/assets/{id}/profile` enriched: `has_stats`, `last_modified` (from `meta.dbt.catalog_stats.last_modified.value`), `catalog_stats`, `columns[]` (name/data_type/ordinal_position/description), in addition to `row_count/size_bytes/column_stats/profiled_at`. `has_profile:false` still returned when no asset_profiles row (existing test unchanged).
-- `ProfileTab` UI: KPI cards (Row count compact + full tooltip, Table size human bytes, Last modified, Profiled at relative+full, Status `Has Stats` badge), Column Stats table (human-readable, not raw JSON), collapsed `Raw catalog stats JSON` accordion at bottom.
-
-## 3. Data Quality redesign + pagination
-- Backend `parseQualityFilter` shared by list + summary: `domain`, `service`, `asset_id`, `fqn`, `dimension`, `severity`, `blocking`, `level`, `status`, `q` (matches name/column/alias), `page`, `page_size` (alias `limit`, default 25, max 200), `offset`. Responses add `page`, `page_size`. `GET /quality/summary` accepts ALL the same filters and recomputes `total/pass/fail/warn/error/skipped/not_run/unknown/blocking_total/pass_rate_pct/by_dimension[]` from the filtered set (SQL: QualitySummary/QualitySummaryByDimension/QualityBlockingCount now carry all filter args).
-- Frontend `quality-explorer.tsx` redesign: Pass Rate ring card + Total/Passed/Failed/Warn/Error/Skipped/Not Run cards (uniform height, tabular-nums, clickable to filter status) + Blocking card; dimension distribution as clickable pills with mini progress bar; filter toolbar (h-10 controls, Reset filters when active, debounced search); server-side pagination footer (`Showing X–Y of Z assertions`, page-size select 25/50/100, Prev/Next + page numbers); no chevron column — whole row clickable (`cursor-pointer`, active highlight); drawer with `×` close, Esc key, backdrop click.
-- Drawer redesign: header with alias/rule + status + blocking badge, subtitle Column/Table + dimension/severity pills, description paragraph; Execution Summary 2/4-col grid (Rule, Level, Failures, Duration formatted `172 ms`/`1.25 s`, Last Run relative w/ tooltip, Fail calc, Warn/Error if, Threshold, normalized original file `/`, Tags as pills, Unique ID + Attached node full width with copy buttons); tabbed Query/SQL viewer (Compiled default, Raw, Condition, Filter, Source SQL, Violation SQL) with Copy; Timing breakdown list (e.g. `Compile · 13 ms`); single collapsed `Raw metadata (JSON)` accordion (kwargs/test_metadata/meta/config/timing/last_result).
-
-## 4. Toolbar alignment & inline glossary editing
-- Glossary/Explore/Users/Quality toolbars normalized to `h-10` controls, `gap-3`, symmetric `p-4` padding, search icon at `left-3` `pl-9`. Glossary adds `Reset filters` button when search/filter active.
-- Schema table `CLASSIFICATION & GLOSSARY` column now supports inline glossary edits: existing term chips are links with `×` unlink button (adds to `glossary_remove`), plus compact searchable `+ term` dropdown (`ColumnTermPicker`) per column adding to `glossary_add` (saved via sticky save bar). Right-rail `Glossary Terms` card shows asset-level terms only (no column picker).
-- Backend bug fixed: `applyAssetEditBatch` `glossary_remove` previously called `DeleteAssetGlossaryLink` without `TermID` (never deleted); now loads link via `GetAssetGlossaryLink`, checks it belongs to the asset, forwards `TermID`.
-
-## Verifikasi
-- Migrations v10, v11 applied. Worker pytest 28 passed. Backend `go vet` + all tests ok, incl. `TestFase39_DbtMetaGovernanceSyncAndQualityFilters` (auto domain/owner, manual override survives re-ingest, quality pagination, filtered summary, profile enrichment, inline glossary add/remove).
-- Frontend lint 0 errors (10 warnings), tsc clean, build OK.
-- Playwright smoke: `/table/:fqn/schema` (Owner `data_platform (placeholder)`, inline `+ term` add → sticky bar → save), `/profile` (288.6M / 9.59 GB / Has Stats / 28 columns), `/properties` (no catalog stats), `/quality` + asset quality (cards, dimension pill filter, Reset filters, pagination 1–25 → 26–50, drawer open/Esc close), `/glossary` (h-10 aligned controls, Reset filters).
-
-### Fase 3.9 follow-up — fix Explore pagination
-- `frontend/src/pages/discover.tsx`: tombol Previous/Next sebelumnya memanggil `setFilter('offset', …)` tetapi `setFilter` selalu `next.delete('offset')`, sehingga klik tidak berpindah halaman. Ditambahkan `setOffset(value)` yang menyetel/menghapus `offset` tanpa menghapus; dipakai oleh Previous/Next. Verifikasi Playwright: `/explore` 1–25 → `?offset=25` 26–50 → `?offset=100` 101–108 dengan Next disabled.
-
-
-### Fase 3.9 follow-up — Properties rail & DQ score cards polish
-- `frontend/src/pages/asset-detail.tsx`: right-rail uses `domainLabel = asset.domain_name || asset.domain_slug` for Owner/Steward inherit option, `OwnerSourceHint`/`OwnerSourceValue`, and the Domain badge (`title={domainLabel}`, `max-w-full truncate`). Selects (Owner/Steward/Tier/Certification) use new `selectCls` (`appearance-none ... pl-3 pr-8 text-[13px] font-medium shadow-2xs`) wrapped in `relative` with a `ChevronDown` icon; Tier options read `No tier / Tier 1 (Critical) / Tier 2 (Standard) / Tier 3 (Low)` and Certification `None / Verified / Deprecated` (same labels in read-only badges via `tierLabel`/`certLabel`). `RailField` label `text-[11px] font-semibold uppercase tracking-wider text-slate-500`. Domain/Platform/Materialization/Last run/Duration moved from 2-col grid to vertical `<dl>` rows so long domain names never collide.
-- `frontend/src/index.css` + `index.html`: Inter font (Google Fonts link, `--font-sans: "Inter", ui-sans-serif, ...`).
-- `frontend/src/components/ui.tsx`: `Badge` accepts `title`.
-- `frontend/src/components/quality-explorer.tsx`: score cards are one uniform row of 6 (`grid-cols-2 sm:grid-cols-3 lg:grid-cols-6`): Pass Rate ring + Pass / Fail / Warn / Error / Skipped (native dbt statuses; clicking toggles `status=`), dot accent + `tabular-nums`. Blocking card removed; compact strip above toolbar shows `Total: X`, clickable `Blocking: X`, and `Not Run: X` only when `not_run > 0`. Dimension strip is compact pill chips (`name + count badge`) without progress bars.
-
----
-
-# FASE 3.10 — Unified Tags & Tag Groups (OpenMetadata-style)
-
-## Database — `backend/db/migrations/00012_unified_tags_and_groups.sql`
-- New tables: `tag_groups` (id, slug UNIQUE, name, description, mutually_exclusive, is_system, sort_order), `tags` (id, group_id FK, slug, fqn UNIQUE `<group_slug>.<tag_slug>`, name, description, color_key, source manual|dbt, UNIQUE(group_id, slug)), `tag_assignments` (id, asset_id FK, column_name NULL=asset-level, tag_id FK, source manual|dbt|propagated, propagated_from_asset_id, created_by, UNIQUE(asset_id, COALESCE(column_name,''), tag_id, source)).
-- Seeds system groups: `sensitivity` (Exclusive), `pii` (Exclusive), `dbt`, `general`. Seeds tags from `classifications`: sensitivity.public/internal/confidential/restricted + pii.sensitive (red) + pii.non_sensitive (green). Backfills `asset_classifications` → `tag_assignments` and `catalog_assets.tags`/`catalog_columns.tags` → `general.<slug>` (source dbt if 'dbt' in source_origin). Idempotent. Legacy tables `classifications`/`asset_classifications` kept for compatibility.
-- Queries `backend/db/queries/tags.sql` (tag groups CRUD, tags CRUD, assignments, upserts, list in group, etc.) + generated `tags.sql.go`.
-
-## Backend
-- `catalog/tagsync.go`: `TagSlug`, `ClassificationCodeToTagFqn`, `TagFqnToClassificationCode`, `SyncTagForClassification`, `DeleteManualTagForClassification`, `DeletePropagatedTagForClassification`, `HasManualTagForClassification`, `SyncGeneralTags`, `SyncDbtTags`. `propagation.go` and `governance.go` classification add/remove now mirror to `tag_assignments` (incl. propagated). `ingest.go` upserts dbt tags into `dbt` group. `applyAssetEditBatch` syncs legacy `tags` / column tags into `general` group.
-- `httpapi/tags.go`: `GET/POST /api/v1/tag-groups`, `PATCH/DELETE /api/v1/tag-groups/{id}` (system delete → 409), `GET/POST /api/v1/tags`, `PATCH/DELETE /api/v1/tags/{id}`, `POST /api/v1/catalog/assets/{id}/tags` (mutually_exclusive: conflict 409 `code: mutually_exclusive_tag_conflict` + `active_tags`; `replace_in_group: true` replaces), `DELETE /api/v1/catalog/assets/{id}/tags/{tag_id}?column_name=`. Permission: read metadata:read; tag CRUD global metadata:write/admin; assignment metadata:write in domain + edit roles.
-- `catalog.go` detail response: `asset_tags[]` (top-level) + each `columns[].tags` is now structured `TagItem[]` (`id, tag_id, fqn, name, slug, group_id, group_slug, group_name, color_key, mutually_exclusive, source, ...`); `toCatalogAssetItem`/list includes `domain_name`.
-- `domain_name`: added to catalog list rows, lineage nodes, graph nodes, approvals list, role bindings, governance users; `handleListClassifications` now reads sensitivity/pii tags mapped to legacy shape.
-- Test `TestFase310_UnifiedTags` covers group CRUD, system delete 409, tags CRUD/filter, dbt tag sync, exclusive conflict (409) + replace, legacy classification mirror + propagation, inline edits.
-
-## Frontend
-- Installed `@radix-ui/react-popover` + `@radix-ui/react-select`. `frontend/src/components/ui/pickers.tsx` exports `SelectMenu`, `SearchableCombobox`, `MultiTagPicker`, `GlossaryTermPicker`, `TagChip`, `GlossaryChip`, types.
-- All native `<select>` replaced (grep `<select` = 0). SelectMenu maps empty value to sentinel `__empty__` (Radix Select forbids empty string items).
-- New `/tags` page (`pages/tags.tsx`): 2-panel groups/tags CRUD (system groups non-deletable, usage links to `/explore?tag=<fqn>`).
-- Sidebar grouped: main (Dashboard, Explore, Domains, Data Quality), GOVERN (Glossary, Tags, Approvals), SETTINGS (Settings, Users, Ingestion).
-- Asset detail redesign: header governance strip (Domain badge = domain_name; Owner/Steward SearchableCombobox; Tier/Certification SelectMenu; Platform/Materialization/Last run read-only). Right rail only 2 cards: Tags (MultiTagPicker) + Glossary Terms (asset-level only). Schema table has separate TAGS / GLOSSARY TERMS columns (max 3 chips + `+N more` + `+ Tag`/`+ Term`), description line-clamp-3 + Show more. No Asset Health, no Classifications card.
-- Explore: unified grouped Tags filter (`TagFilterPicker`), all filter selects via SelectMenu, domain display names.
-- Added `domain_name` display across approvals, settings, command palette, lineage, glossary pages.
-- OpenAPI updated with tag endpoints/schemas + domain_name fields; `schema.d.ts` regenerated.
-
-
----
-
-# FASE 4A — Service Registry, Enhanced Ingestion UI & Core Snowflake Ingestion
-
-> Ditambahkan 2026-12-29. Live verification against Snowflake trial account `ce72134.ap-southeast-3.aws` (DEV_ENT_AMMAN_DATA: 30 Snowflake objects = 26 base tables + 3 dynamic tables + 4 views? actual: 30 assets: 23 BASE TABLE + 3 DYNAMIC TABLE + 3/4 VIEW; 89 dbt-only assets unchanged; 15 dbt assets enriched, not duplicated).
-
-## Files & migration
-- Migration `backend/db/migrations/00013_services_and_snowflake_ingestion.sql`: `services` table; `ingestion_runs` + `service_id/assets_enriched/assets_stale/warnings/triggered_by`; `catalog_assets` + `service_id/table_type/ddl/last_altered_at/deleted_in_source_at/manual_overrides[]/last_seen_run_id TEXT`; `catalog_columns` + `is_nullable/default_value/is_primary_key/is_foreign_key/foreign_key_ref[]`; seeds `snowflake` tag group; backfills services from existing FQN prefixes; lowercases FQN/columns (deterministic `_dup_<hash>` suffix on lowercase collision); creates `merge_asset_meta(JSONB,JSONB)` SQL function.
-- Queries `backend/db/queries/services.sql` (services CRUD, runs-by-service, `UpsertSnowflakeAsset`, `UpsertSnowflakeStubAsset`, `ListCatalogAssetsByServiceForStale`, `MarkCatalogAssetsStale`, `ResetStaleForSeenRun`, `GetCatalogColumnByLowerName`, `UpdateSnowflakeColumn`, `InsertSnowflakeColumn`, `UpsertSnowflakeTag`, `DeleteSnowflakeTagAssignmentsForAsset`, `UpsertSnowflakeAssetProfile`, `UpdateServiceLastRunStatus`, `SetIngestionRunServiceID`, `ListManualColumnLocks`, `GetCatalogAssetOriginsByID`, `IsStubAsset`, etc.). `catalog.sql` modified: `UpsertCatalogAsset` (service_id, manual_overrides, conditional description, merge_asset_meta, lower()), `UpsertCatalogColumn` (lower(name), locked_columns, merge_asset_meta), `GetCatalogAsset`/`ByFQN` + new columns, `ListCatalogColumns` + PK/FK, `AddManualOverride`/`RemoveManualOverride` + `SyncDbtOwnerGuarded`/`SyncDbtDomainGuarded`, `Updated GROUP BY d.name` in `ImpactDownstreamAssets`. **Run `sqlc generate` from `backend/db` after any query change.**
-- `backend/internal/catalog/snowflake.go`: `SnowflakeFacet`, `IngestSnowflakeBatch` (zero-data-loss merge, PK/FK reset-per-snapshot, snowflake tag group with `TAG=value`, stale marking on finalize, cumulative run counters), `BuildAssetFQN`.
-- `backend/internal/catalog/ingest.go`: `BuildAssetFQN`, `resolveServiceForFQN` (dbt service → target_service FQN prefix), `upsertAsset(explicitService)`, `upsertColumn(assetID, c, lockedCols)` (case-insensitive; UpdateSnowflakeColumn preserving physical type; dbt desc priority; locked columns untouched), `SyncDbtOwnerGuarded`/`SyncDbtDomainGuarded`, enriched asset counter.
-- `backend/internal/httpapi/services.go`: `/services` CRUD, `POST /services/{id}/test` (worker `/internal/test-snowflake`), `POST /services/{id}/run` (River `snowflake_ingest`, initial status `running`), secret masking (`secret_configured`), plaintext secret stripping.
-- `backend/internal/httpapi/ingestion_upload.go`: `service_id` upload field → `resolveUploadService` (target_service FQN prefix), run listing `ListIngestionRunsByService` with `service_id/platform` filters + enriched fields. `audit.go`/`ingestion.go` pass `*catalog.SnowflakeFacet`; `ProcessEvent` returns `stale`.
-- `backend/internal/jobs/snowflake_ingest.go`: `SnowflakeIngestArgs{run_id, service_id, service_name, connection_config}`, `SnowflakeIngestWorker` (calls `/internal/ingest-snowflake`, 45m timeout, sets run/service status completed/partial/failed, `river.JobCancel` on failure).
-- `backend/internal/httpapi/fase3.go` + `governance.go`: inline edit & approval apply now add/remove `manual_overrides` keys (`description`, `tier`, `certification_status`, `owner_user_id`, `steward_user_id`, `column_description:<lower>`); `catalog.go` detail adds `table_type`, `ddl`, `last_altered_at`, `deleted_in_source_at`, `manual_overrides`, `service_id`, columns add `is_nullable/default_value/is_primary_key/is_foreign_key/foreign_key_ref`.
-- `worker/src/metadata_worker/snowflake_extractor.py`: password & key_pair auth via env-var names only (base64 PEM, passphrase), `test_connection`, `extract_metadata` (INFORMATION_SCHEMA TABLES/COLUMNS, SHOW DYNAMIC TABLES for dynamic table detection/stats, SHOW PRIMARY/IMPORTED KEYS, GET_DDL, `TAG_REFERENCES(fqn,'TABLE')` with `ACCOUNT_USAGE` fallback), `build_snowflake_events` (chunking), `run_ingest_snowflake`. `internal_server.py` adds `/internal/test-snowflake` & `/internal/ingest-snowflake`. `dbt_parser.build_events(..., service_id)`.
-- `api/ingestion-schema.json` (+ embed copy): `lensadata_snowflake` defs (`snowflake_scope/fk_ref/column/tag_value/asset`), `lensadata_dbt.service_id`; `api/openapi.yaml` + `frontend/src/api/schema.d.ts` regenerated.
-- Frontend: `pages/ingestion.tsx` rewritten (Services | Runs tabs, Services table, Add/Edit Service modal with Snowflake/dbt forms + Test Connection + env-var badge, Run Now, Delete confirm, dbt upload card with service picker, Runs table with Upserted/Enriched/Stale/Edges/Duration/Triggered By + expandable warnings), `api/client.ts` service methods/types, `asset-detail.tsx` PK/FK badges + Stale badge + SQL modes with `DDL (Snowflake)` default when dbt SQL absent.
-- Compose: `env_file: ../.env` on `ingestion-worker` and `api`; `.env.example` documents `SNOWFLAKE_*` env vars.
-
-## Snowflake live account setup (done during this phase)
-- Trial account `ce72134.ap-southeast-3.aws`, user `siddiqqulhakim` (ACCOUNTADMIN). Executed `prompts/snowflake_enterprise_setup_lensadata (4).sql` (188/192 ok; 3 fixed: child task COMMENT order, `GRANT READ ON ALL TAGS` invalid syntax → per-tag GRANT READ, `SP_RUN_QUICK_DQ_CHECK` VALUES expression → declared variable).
-- Service account `SVC_LENSADATA_INGEST` password reset to a strong dev value (stored in local `.env` as `SNOWFLAKE_AMMAN_PASSWORD`; **rotate before prod / don't commit**), role `RL_INGESTION_LENSADATA`, warehouse `WH_OPS_XS`. Role can read INFORMATION_SCHEMA, GET_DDL (except secure view `VW_SEC_EXECUTIVE_SUMMARY` → warning), SHOW PRIMARY/IMPORTED KEYS, TAG_REFERENCES, ACCOUNT_USAGE.TAG_REFERENCES.
-- Service seeded by migration `amman_snowflake` (id `a2891459-a7c5-4f13-a352-be184371374b`) has connection_config configured; dbt service `dbt_amman_platform` created with target `amman_snowflake`.
-
-## Gotchas
-- `merge_asset_meta` SQL must use `jsonb_each(...) AS e(key, value)` style (not a subquery referencing `k` in WHERE); replace-and-retest via migrations — goose applies statement by statement.
-- SQL function referenced in sqlc-managed upserts (`merge_asset_meta`) must exist BEFORE the queries run (migration creates it).
-- `TAG_REFERENCES('<fqn>', 'TABLE')` object type must be `'TABLE'` for all table-like objects (views/dynamic tables), never `'BASE TABLE'`/'VIEW'.
-- `INSERT ... ON CONFLICT` cannot case-insensitively match a case-sensitive UNIQUE(asset_id, name): Snowflake column upsert looks up `GetCatalogColumnByLowerName` then UPDATE or INSERT (never creates duplicates).
-- Snowflake `INFORMATION_SCHEMA.TABLES` reports dynamic tables as `BASE TABLE`; use `SHOW DYNAMIC TABLES IN DATABASE` to detect them and pull rows/bytes.
-- `UpdateSnowflakeColumnParams` needs explicit casts (`@data_type::text`, `@default_value::text`, `@foreign_key_ref::jsonb`) or sqlc emits `interface{}`.
-- `CatalogAsset.ID` from `UpsertSnowflakeAsset` is `pgtype.UUID` (created row returns id) — don't use `.ID` on CreateService (returns `pgtype.UUID` directly).
-- Nginx proxy caches API container IP: after `docker compose up --force-recreate api`, restart `frontend` (`docker compose restart frontend`) or requests hit 502.
-- `env_file: ../.env` paths in compose are relative to `deploy/`.
-- Integration test cleanup (`cleanupDomains` in fase36) deletes all ingestion_runs with `producer='lensadata-ui'` — wipes manually triggered `sf-...` runs when running the full suite.
-- `TestFase4A_*` cleanup pattern uses `asset_key LIKE 'testf4a%'` (service prefix `testf4a-sf...`).
-- Flask-free participant: `TestSignerRejectsTamperedToken` could tamper to the same char — fixed flip logic.
-
-## Verification
-- Migration 00013 applied (goose v13). Backend `go vet` + all tests ok (incl. `TestFase4A_ServiceCRUDAndSecretMasking`, `TestFase4A_ZeroDataLossMergeContract`, `TestFase4A_ManualOverrideAndStale`). Worker pytest 43 passed (incl. 15 new snowflake extractor tests). Frontend lint 0 errors (10 warnings), tsc clean, vite build OK; `rg "<select"` = 0.
-- Live Snowflake: Test Connection ok (all caps true), Run Now → `ingestion_runs` completed with 30 assets (23 base + 3 dynamic + 4 views), `assets_enriched` 0 on repeat, 1 warning (GET_DDL on secure view). Merged assets had origin `{dbt, snowflake}`, DDL, table_type, meta.dbt preserved, PK/FK set, Snowflake tags in `snowflake` group with `TAG=value` names, `asset_profiles.row_count` set.
-- Playwright smoke: `/settings/ingestion` Services tab, Add Service dbt → target Amman Snowflake (row `→ amman_snowflake`), Edit modal shows `Configured` for `SNOWFLAKE_AMMAN_PASSWORD`, Runs tab with Service/Run, Enriched/Stale, warnings expand, Duration column; `/table/.../schema` PK/FK badges; `/table/.../sql` shows `DDL (Snowflake)` and Copy SQL.
-
----
-
-# FASE 4C — Run Logs, Test Connection Logs & Ingestion UI Polish
-
-- **Migration `00015_ingestion_run_logs.sql`** + queries `run_logs.sql` (`InsertIngestionRunLogs` copyfrom, `InsertIngestionRunLog`, `ListIngestionRunLogs`, `CountIngestionRunLogs`): table `ingestion_run_logs(id BIGSERIAL, run_id TEXT, ts, level, logger, message, extra JSONB)`, index `(run_id, id)`. No FK (worker may log before the `ingestion_runs` row exists for auto-ingested dbt).
-- **Worker `runlog.py`**: run-scoped JSON logging + in-memory buffer; `session(run_id, api_url, token)` ships buffered entries to `POST /api/v1/ingestion/runs/{run_id}/logs` while running and flushes at exit; `log_sql()` emits `sql_query` (normalized SQL + params, no secrets); `JsonLogFormatter` adds extra fields to container logs; `LOG_LEVEL` (via `set_current_logger_levels`) and `INGESTION_DEBUG_SQL=0` toggle. `snowflake_extractor._LoggingCursor` logs `sql_query` / `sql_done` (duration) / `sql_error` + phase logs (`snowflake_connect_start`, `snowflake_connected`, `phase_done` for tables/columns/constraints_ddl/tags/object_dependencies/query_history, `snowflake_extract_done/failed`). `dbt_parser` emits `dbt_artifacts_loaded`, `dbt_parse_done`; `main.run_ingest_dbt` opens the session before parsing. `internal_server._handle_test_snowflake` collects logs per request under a synthetic `test-<uuid>` run id (not persisted) and returns `logs[]`; test start/finish entries are recorded too.
-- **Backend**: `POST /api/v1/ingestion/runs/{run_id}/logs` (Bearer `INGESTION_SERVICE_TOKEN`, normalizes level, max 500 entries/batch) and `GET /api/v1/ingestion/runs/{run_id}/logs?limit=&after_id=` (session + `ingestion:run`/`admin:manage`). `IngestionStore.AppendRunLog` / `AuditWriter.AppendRunLog` writes `api_event_processed` per event; `jobs/snowflake_ingest.go` & `jobs/dbt_upload.go` write `*_job_started/failed/finished`. `/services/test` & `/services/{id}/test` return worker `logs[]` and mirror them into the API log at their real level. `LOG_LEVEL` now honored via `Config.LogLevelValue()` in `cmd/api`, `cmd/worker`.
-- **Compose/.env**: `LOG_LEVEL` + `INGESTION_DEBUG_SQL` passed to `ingestion-worker`; `.env` locally set to `LOG_LEVEL=debug` (note: `snowflake.connector._core` is very noisy at debug — set its logger to WARNING if noise matters).
-- **Query-history origin fix (migration `00016_fix_query_history_dbt_origin.sql`)**: `IngestQueriesBatch` / `UpsertStubAsset` hardcoded `source_origin=['dbt']`; `upsertAsset(..., origin)` now takes an origin argument (dbt ingest → `"dbt"`, query history → platform), `UpsertStubAsset` takes `@source_origin`. Migration removes `'dbt'` from assets without dbt evidence (`dbt_unique_id IS NULL AND NOT (meta ? 'dbt') AND not stub`). Test `TestFase4CFix_QueryHistoryDoesNotSetDbtOrigin`.
-- **Ingestion UI polish (frontend only)**: new `components/ingestion/structured-log-viewer.tsx` (default `INFO+`, level counts, search, copy, download `<run_id>.log`, expand height, click row to expand SQL/JSON, no `break-all`) used in Runs expanded rows and in Test Connection panel; new `components/ingestion/service-editor-drawer.tsx` (wide right drawer `max-w-3xl`, sticky header/footer, 4 section cards, env-var badge beside label, capability checklist + collapsible connection log auto-open on failure); `pages/ingestion.tsx` Runs tab toolbar single row, `N table / N col` edges, Duration before Started, run summary strip + warning card; edit form moved out of `ingestion.tsx`; old `run-log-viewer.tsx` removed.
-- **dbt uploader drawer**: new `components/ingestion/dbt-upload-drawer.tsx` (`max-w-2xl`, read-only target context strip with FQN prefix bound to the dbt service, 3 drop zones, upload via `POST /ingestion/dbt/upload` with `service_id`, closes and switches to Runs tab on 202). Permanent `Upload dbt Artifacts` card removed from Services tab; `ServiceEditorDrawer` has an `Upload Artifacts` shortcut for dbt services; Services `LAST TEST`/`LAST RUN` status cells now `w-fit`.
-- **Verification**: backend `go vet` + all tests pass (incl. `TestFase4C_RunLogsPostAndList`, `TestFase4C_IngestionEventAppendsApiRunLog`, `TestFase4C_TestServiceConfigDoesNotPersist`, `TestFase4CFix_QueryHistoryDoesNotSetDbtOrigin`); worker pytest 58 passed; frontend lint 0 errors / tsc clean / build OK; `rg "<select" frontend/src` = 0.
-
-
----
-
-# FASE 4D — Nuke Assets (Settings → Application)
-
-- **Backend** `backend/internal/httpapi/nuke.go`: `POST /api/v1/admin/nuke` (`admin:manage`, body `{"confirm":"NUKE"}`, 422 otherwise). `NukeAssetsTx(ctx, tx, actorID)` deletes in FK-safe order: approval_steps, approval_requests, asset_glossary_links, business_glossary_terms, asset_classifications, quality_assertions, asset_profiles, tag_assignments, catalog_columns, lineage_column_edges, lineage_edges, catalog_assets, tags, tag_groups, classifications, ingestion_run_logs, ingestion_runs, NULLs services.target_service_id then deletes services, audit_logs, river_job, all `user_role_bindings` except actor's global admin, all users except actor, all roles except `admin`, role_permissions for other roles, permissions not used by admin, all domains. Re-inserts actor global admin binding idempotently. Writes one `admin.nuke_assets` audit row after deletes; returns `{ok, deleted: {table: rows}, kept: {user_id,user_email,role}}`; best-effort `os.RemoveAll` of `UPLOADS_DIR` children. Route registered `r.Post("/admin/nuke", s.requirePermission("admin:manage", s.handleAdminNuke))`.
-- **Auto-recreate default domain**: `catalog.resolveDomainID` and `IngestDbtBatch.resolveDomain` now auto-create the `default` domain (`CreateDynamicDomain`, name "Default Domain") when the domains table is empty (post-nuke), so ingestion works without a seed.
-- **OpenAPI** `/admin/nuke` added + `frontend/src/api/schema.d.ts` regenerated; `client.ts` `api.adminNuke(confirm)`.
-- **Frontend** `pages/settings.tsx`: new tab **Application** → "Danger Zone" card with **Nuke Assets** button → confirmation modal requiring typed `NUKE` (button disabled until match); on success invalidates all queries + toast.
-- **Tests**: `backend/internal/integration/nuke_test.go`: `TestNukeAssetsTx_Rollback` (runs `httpapi.NukeAssetsTx` inside a rolled-back tx and asserts every operational/config table is empty while actor user, admin role, global admin binding and admin permissions survive) and `TestNukeAssets_HTTPGuards` (viewer 403, wrong confirm 422).
-- **Gotcha**: earlier manual UI edit replaced `owner@lensadata.local` bindings to domain `default` (via PUT bindings replace-on-write) which broke governance tests expecting `owner@` scoped to `mining`; restored via SQL (`domain_id = mining`). Seed bindings are `INSERT ... ON CONFLICT DO NOTHING` only, so re-running migrate does not repair mutated bindings.
-- **Verify**: backend `go vet` + all tests pass; frontend lint 0 errors, tsc clean, build OK; smoke `POST /admin/nuke {"confirm":"wrong"}` → 422; api/job-worker/frontend rebuilt and healthy.
-
-
----
-
-# FASE 4B — Encrypted Service Credentials (no more .env references)
-
-- **Migration `00017_service_secrets_enc.sql`**: `services.secrets_enc BYTEA NULL` (AES-256-GCM blob, `nonce||ciphertext`). Queries `services.sql`: `CreateService` / `UpdateService` write `secrets_enc`; `GetServiceSecretsByID`. sqlc regenerated.
-- **`backend/internal/secrets/secrets.go`**: `DeriveKey(SESSION_SECRET)` = SHA-256 of `"lensadata:service-secrets:v1:" + sessionSecret`; `Encrypt(map[string]string)` / `Decrypt`. Unit tests in `secrets_test.go`.
-- **API (`httpapi/services.go`)**: new `credentials` object in `ServiceCreate`/`ServicePatch`/`ServiceTestConfigRequest` (`password`, `private_key`, `private_key_passphrase`). Inline credential fields inside `connection_config` are still accepted for backward compat and stripped. `validateSnowflakeConfig` no longer requires `*_env`; `validateCredentialsForAuth` requires `password` (password auth) or `private_key` (key_pair). On PATCH blank credential fields keep stored values (merge into `secrets_enc`). DTO now has `credentials_configured: {password, private_key, private_key_passphrase}` instead of `secret_configured`; secrets never returned. `Test Connection` decrypts stored credentials (or accepts form credentials; `service_id` enables using stored creds when fields left blank). `Run Now` puts base64 `secrets_enc` in `SnowflakeIngestArgs.SecretsEnc`; job-worker (`jobs/snowflake_ingest.go`, `SecretsKey: secrets.DeriveKey(SESSION_SECRET)`) decrypts and merges into worker `connection_config`.
-- **Worker (`snowflake_extractor.py`)**: `build_connection_params` now reads typed `cfg["password"]` / `cfg["private_key"]` (+ optional `cfg["private_key_passphrase"]`); `_env_ref`/`_env_value`/`*_env` keys and `private_key_path_env` removed. `private_key` accepts raw PEM or base64 PEM (passphrase optional). Worker tests updated (58 passed).
-- **Frontend (`components/ingestion/service-editor-drawer.tsx`)**: Auth Type `Password` / `Key-Pair RSA`; password input `type=password` (placeholder `(unchanged)` + `Saved` badge on edit); key-pair = file upload `.p8/.pem/.key/.txt` (read as text) + optional passphrase; `buildCredentials()` sends `credentials` separately; Test Connection sends `credentials` + `service_id`; stored credential flags from `credentials_configured`.
-- **OpenAPI**: `credentials_configured`, `ServiceCredentials` schema, `credentials` on ServiceCreate/ServicePatch/ServiceTestConfigRequest, `service_id` on ServiceTestConfigRequest; `schema.d.ts` regenerated.
-- **Gotcha**: the dev DB had been nuked via the Nuke button (admin.nuke_assets at 2026-12-29 17:23), deleting seed users/roles/domains/tag_groups/classifications — restored by running the `-- +goose Up` SQL of `00003_seed_rbac`, `00006_governance_core`, `00012_unified_tags_and_groups`, `00013_services_and_snowflake_ingestion` directly via psql (seed inserts are ON CONFLICT DO NOTHING). Also removed a duplicate global admin binding created by re-running seed SQL.
-- **Verify**: backend `go vet` + all tests pass (incl. `secrets` pkg, updated `TestFase4A_ServiceCRUDAndSecretMasking` asserting `secrets_enc` is encrypted and `credentials_configured.password=true`, missing-credential 422s); worker pytest 58 passed; frontend eslint 0 errors / tsc clean.
-
-
-### Fase 4B fix — Snowflake ingestion `context deadline exceeded` on large accounts
-- Root cause: River `JobTimeoutDefault = 1 * time.Minute` applied to every job `ctx`; `SnowflakeIngestWorker.Work` uses that ctx for `http.NewRequestWithContext` to `ingestion-worker:8090/internal/ingest-snowflake`. A company account (585 objects, 28k columns; tables 1.8s, columns 3.6s, constraints+DDL 63s, tags 163s, plus query history) exceeds 60s → ctx cancelled → `Post ...: context deadline exceeded`; run marked `failed` with 0 assets while the Python worker thread keeps running orphaned.
-- Fix: `SnowflakeIngestWorker.Timeout()` = 50m (HTTP client 45m) and `DbtUploadIngestWorker.Timeout()` = 10m (client 5m) in `backend/internal/jobs`. Unit test `internal/jobs/timeout_test.go`. `job-worker` rebuilt; backend tests pass.
-- Note: the dev DB was nuked again via the UI button (18:12) before this fix; seed data restored again via the goose Up SQL (`00003/00006/00012/00013`), duplicate admin global binding + leftover `testf4c-sf` removed.
-- Second bug in the same run: `extract_query_history_lineage` built SQL containing literal `%` (`ILIKE 'SHOW %'`) and passed `%s` params to snowflake-connector → `sql_error: not enough arguments for format string`. Fixed by inlining the escaped database list (no `%s` params); regression test `test_query_history_sql_is_executed_without_percent_params`.
-- After the failed job, the Python extraction thread kept running orphaned (CPU 100%); restarting `ingestion-worker` clears it.
-
-
----
-
-# FASE 4F — Query History / ACCESS_HISTORY Parity (schema-aware, dedupe, watermark)
-
-Ditambahkan 2026-12-30. Menjawab pertanyaan "kenapa lineage query history LensaData tidak selengkap OpenMetadata/DataHub".
-
-## Garis besar implementasi
-- **Migration `00020_lineage_history_watermarks.sql`**: `services.query_history_watermark TIMESTAMPTZ NULL`, `services.access_history_watermark TIMESTAMPTZ NULL`; sqlc regen (`GetServiceLineageWatermarks`, `UpdateServiceQueryHistoryWatermark`, `UpdateServiceAccessHistoryWatermark`).
-- **API**:
-  - `POST /ingestion/runs/{run_id}/progress` menerima `query_history_watermark` / `access_history_watermark` (RFC3339) dan menulisnya ke baris `services` milik run.
-  - `services.attachLineageWatermarks(ctx, serviceID, cfg)` menyuntikkan watermark ke `connection_config` worker saat `Run Now` / `retry` (`handleRunService`, `handleRetryRun`).
-  - `catalog/snowflake.go`: `processSnowflakeEdges` menerima `edge_source=snowflake_access_history` / `query_history` dan `transform=Native`; `httpapi/catalog.go` prioritas graph: `dbt 5 > snowflake_ddl 4 > snowflake_dependency 3 > query_history 2 = snowflake_access_history 2 > snowflake_get_lineage 1`.
-  - `api/ingestion-schema.json` (+ embed copy): enum `snowflake_edge.edge_source` dan `snowflake_column_edge.edge_source` + `snowflake_access_history`, `snowflake_column_edge.transform` + `Native`.
-- **Worker `sql_lineage.py`**: schema-aware via `sqlglot.optimizer.qualify` + `sqlglot.lineage(..., schema=...)`; `expand_target_columns()` mengekspansi `SELECT *`; dukungan `CREATE VIEW`, `UPDATE ... SET ... FROM` (`_update_column_edges`), `MERGE` (`_merge_column_edges` untuk SET/INSERT).
-- **Worker `query_history_parser.py`**: `parse_query_record(record, schema=None)`; casing kolom dinormalkan lowercase; target columns diekspansi via schema; `UPDATE`/`MERGE` path khusus.
-- **Worker `snowflake_extractor.py`**:
-  - `_schema_map_from_objects()` membangun schema `{DB:{SCH:{TABLE:{COL:TYPE}}}}` dari objects.
-  - `parse_query_history_rows(..., schema=None)` dedupe by `QUERY_PARAMETERIZED_HASH` (fallback hash teks) lalu `QUERY_ID`.
-  - **Prefilter SQL** (`query_history_prefilter`, default true): buang `INSERT`/`UPDATE` tanpa `SELECT`; `MERGE` dan view/CTAS selalu diambil; `COPY`/`UNLOAD` default OFF (`query_history_include_copy_unload`).
-  - **Dedupe shape di Snowflake** (`query_history_dedupe_sql`, default true): `QUALIFY ROW_NUMBER() OVER (PARTITION BY COALESCE(QUERY_PARAMETERIZED_HASH, QUERY_ID) ORDER BY START_TIME DESC, QUERY_ID DESC) = 1`.
-  - **`query_history_limit` menghitung shape unik** (default 1000, max **100000**); cross-window `seen_shapes` di state.
-  - **Watermark parsial**: run terpotong → `completed_through = last_seen_ts`; run selesai → `now`. `effective_history_start(now, lookback, incremental, watermark)`: incremental on → `min(wm, now)` (backlog resume); off → `max(wm, lookback_start)` sehingga klik Run berikutnya melanjutkan.
-  - **ACCESS_HISTORY** (opt-in `include_access_history`): fase `access_history` stateful dengan cursor `(query_start_time, query_id)`; `fetch_access_history_rows` / `parse_access_history_rows` menghasilkan table + native column edges (`transform=Native`, `edge_source=snowflake_access_history`), filter scope db + tmp + `***`; graceful warning jika edition/privilege tidak mendukung.
-  - **QUERY_HISTORY + GET_LINEAGE berjalan bersamaan** (guard skip dihapus; test `test_get_lineage_phase_checkpointed_in_stateful_run` diubah).
-  - Progress `query_history` kini memuat `distinct_shapes` dan `incremental`.
-- **Frontend** `service-editor-drawer.tsx`: field Lookback (hours, default 24), Shape limit (default 1000, max 100000), toggle Incremental, toggle Include COPY/UNLOAD, toggle Include ACCESS_HISTORY; `badges.ts` label/colour `snowflake_access_history`; `ingestion.tsx` progress menampilkan shapes & fase access_history.
-- **Tests**: worker 80 passed (schema-aware star/join, hash dedupe, UPDATE, watermark, ACCESS_HISTORY, prefilter+QUALIFY SQL); backend integration `TestFase4F_HistoryWatermarks` + full suite on scratch DB ok; frontend lint/tsc/build ok.
-
-## Data produksi AMMAN (2026-12-30, DEV_ENT_AMMAN_DATA, 30 hari)
-- Total 3.962.357 baris cocok, 16.859 MB QUERY_TEXT, 348.590 shape unik, 6 tipe.
-- 68,3% baris = `INSERT` tanpa `SELECT` (2,7 juta, hanya 6.201 shape) → dibuang prefilter.
-- `COPY` = 97.047 baris = 97.047 shape unik (sumber `@stage`/`write_pandas`, lineage ~nol) → default OFF.
-- `UPDATE` tanpa `SELECT` 106.426 baris (18.028 shape) → dibuang prefilter.
-- Volume 24 jam: 127.239 baris / 15.773 shape / 637 MB → setelah filter+dedupe SQL ≈ 7–10k shape, ~50–80 MB.
-- Rekomendasi config: backfill 30 hari bertahap (lookback 168h, shape limit 100000, 8–16 worker, incremental ON) lalu operasional harian (lookback 24h, limit 1000–5000, incremental ON).
-
-### Fase 4F+ — `ACCESS_HISTORY` SQL Pushdown & `sqlglot` / `ProcessPoolExecutor` Memory Fix
-- **Root cause hang/OOM (run `sf-4a1dee5a` — 11.83 GiB RAM, 402% CPU, stuck >72m on Window 0):**
-  1. `sql_lineage.py`: `lineage(col_name, sql, schema=schema)` re-parsed and re-qualified the full 585-table / 28,406-column schema dict on **every column**. Fixed by slicing `schema` via `_subset_schema(parsed, schema)` to only tables referenced in the query, calling `qualify(..., quote_identifiers=False, validate_qualify_columns=False)` + `build_scope()` **once per query**, reusing `scope=root_scope, copy=False` across columns, and adding guards `MAX_SQL_CHARS_FOR_COLUMN_LINEAGE = 65_536` and `MAX_TARGET_COLS_FOR_LINEAGE = 150`.
-  2. `snowflake_extractor.py`: `ProcessPoolExecutor` previously pickled the 28k-column `schema` into every task tuple. Fixed with `initializer=_init_qh_worker`, `initargs=(svc, schema)`, and `max_tasks_per_child=200`. `fetch_query_history_rows` prefilter also drops `%__dbt_tmp%` and `LENGTH(QUERY_TEXT) > 65536` in SQL.
-  3. **ACCESS_HISTORY SQL Pushdown** (`fetch_access_history_edges_pushdown`): replaces row-by-row JSON scanning with a single Snowflake SQL query doing `LATERAL FLATTEN` over both `directSources` and `baseSources` + `SELECT DISTINCT` + `INNER JOIN "<DB>".INFORMATION_SCHEMA.TABLES`. On live AMMAN 30d data (`14.49M` rows), returns **~708 table edges & ~18,188 column edges** across 230 targets / 377 sources in **~11–30s** (<100 MiB RAM).
-  4. **Bug fix**: stateful Phase 2b (`access_history`) previously appended edges to `gl_table_edges`/`gl_column_edges` *after* Phase `extract`, so they were never merged into `edges`/`column_edges` nor checkpointed. Now persisted to `access_history.json` (cleaned in `snowflake_checkpoint.clear_run()`), merged (deduped) before Phase `send`, and `_chunk_summary_edges` / `build_snowflake_events` enforce `maxItems` caps (`2000` edges, `5000` col edges) alongside byte budget.
-
----
-
-# MILESTONE 0 (AMMAN) — Semantic Views, Security Information & Policy Applied
-
-Ditambahkan 2026-12-30.
-- **Migration `00021_semantic_views_and_security.sql`**: tabel `asset_policies`, `asset_grants`; kolom `catalog_assets.is_secure`, `catalog_assets.snowflake_owner_role`, `catalog_columns.is_masked`. Ditambahkan ke `NukeAssetsTx` & `nuke_test.go`.
-- **Ingestion contract (`api/ingestion-schema.json` + embed copy)**: enum `snowflake_edge.edge_source` ditambah `snowflake_semantic_view` (mempertahankan `snowflake_get_lineage`, `snowflake_access_history`); `snowflake_asset` ditambah `is_secure`, `snowflake_owner_role`, `semantic_view`, `policies`, `grants`, `policies_included`, `grants_included`, `security_only`; `lensadata_snowflake` ditambah `policies_included`, `grants_included`.
-- **Worker (`snowflake_extractor.py`, `snowflake_checkpoint.py`)**: fase stateful `semantic_views` (`SHOW`/`DESCRIBE SEMANTIC VIEW` + `sv_edges.json` + lineage `snowflake_semantic_view`), `policies` (`ACCOUNT_USAGE.POLICY_REFERENCES` + `INFORMATION_SCHEMA` fallback), `grants` (`GRANTS_TO_ROLES` + bounded `SHOW GRANTS`), `SHOW VIEWS` untuk `is_secure`, graceful warning `SECURE VIEW` DDL, chunk splitting `security_only: true`, capability probe baru (`semantic_views_accessible`, `policy_references_accessible`, `grants_accessible`).
-- **Backend (`catalog/snowflake.go`, `httpapi/catalog.go`, `routes.go`)**: upsert idempotent & stale cleanup lintas batch untuk policies/grants + `is_masked` recompute; `GET /api/v1/catalog/assets/{id}/security`; filter list `has_policy`, `policy_kind`, `is_secure`, `asset_type=semantic_view`; prioritas `snowflake_semantic_view: 4`; detail aset memuat `security`, `semantic_view`, `is_secure`, `snowflake_owner_role`, dan `columns[].is_masked`.
-- **Frontend**: tab `Security` (`/table/:fqn/security`), panel struktur Semantic View & badge `Masked` di tab `Schema`, notice ramah `Secure View` di tab `SQL`, filter `Semantic View` & `Security / Policy` di Explore, toggle + capability checklist di `ServiceEditorDrawer`.
-- **Verify**: worker pytest 92 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM0_SemanticViewSecurityAndPolicies`) ok; frontend lint (0 errors) + tsc + vite build ok.
-
----
-
-# MILESTONE 1 (AMMAN) — Sample Data, Sample Queries & Safe Preview Controls
-
-Ditambahkan 2026-12-30.
-- **Migration `00022_sample_data_and_queries.sql`**: tabel `asset_sample_data` (PK `asset_id`, JSONB `columns`/`rows`, `redacted_columns[]`, `warnings[]`, `sampled_at`) dan `asset_sample_queries` (`source` IN `manual|query_history|auto_template`, `is_public`, `sql_hash` unique per `(asset_id, source, sql_hash)`). Ditambahkan ke `NukeAssetsTx` & `nuke_test.go`.
-- **Ingestion contract (`api/ingestion-schema.json` + embed copy)**: `snowflake_asset` ditambah `sample_data`, `sample_queries`, `sample_data_included`, `sample_queries_included`, `$defs.snowflake_sample_data` & `$defs.snowflake_sample_query`.
-- **Worker (`snowflake_extractor.py`)**: fase stateful `sample_data` (opt-in `include_sample_data=False`, default `sample_rows=10`, `sample_include_views=False`, `sample_max_assets=100`, `sample_skip_pii_columns=True`, `sample_timeout_seconds=15`, sanitasi Decimal/datetime/binary/str/variant, cap 512 KB, tidak pernah log isi baris) dan `sample_queries` (SQL pushdown `GROUP BY` + `QUALIFY` + `LIMIT` di `ACCOUNT_USAGE.QUERY_HISTORY` tanpa `%s` params, filter secret/tmp, fallback `auto_template`).
-- **Backend (`catalog/snowflake.go`, `httpapi/sample_data.go`, `routes.go`)**: `GET /api/v1/catalog/assets/{id}/sample-data` (defense-in-depth redaction kolom `is_masked` + tag/klasifikasi `pii.sensitive`/`sensitivity.restricted` manual maupun propagated + audit `asset.sample_data_viewed`), `GET/POST/PATCH/DELETE /api/v1/catalog/assets/{id}/sample-queries` (re-ingest auto tidak pernah menghapus `source='manual'`).
-- **Frontend**: tab `Sample Data` (`/table/:fqn/sample-data`), sub-tab `Sample Queries` di tab `SQL` (dengan inline CRUD + `Show in Marketplace` toggle), dan kontrol opt-in Sample Data & Sample Queries di `ServiceEditorDrawer`.
-- **Verify**: worker pytest 95 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM1_SampleDataAndSampleQueries`) ok; frontend lint (0 errors) + tsc + vite build ok.
-
----
-
-# MILESTONE 2 (AMMAN) — `DQ_CURRENT_SCORE` (dbt Materialized) & Multi-Source Lineage Provenance
-
-Ditambahkan 2026-12-30.
-- **Migration `00023_dq_current_score.sql`**: tabel `dq_current_score` (`asset_id`, `asset_fqn`, `data_product_code`, `dimension`, `score_pct`, `status`, counters `tests_total/passed/failed/warned/error/skipped/not_run`, `run_id`, `source_system` IN `dbt|manual|snowflake_dq_table`, `computed_at`, `synced_at`) + backfill idempotent dari `quality_assertions` existing (`unknown` setara `not_run` tidak menurunkan pembagi `score_pct`). Skrip referensi opsional di `prompts/snowflake_dq_current_score.sql` (tidak dieksekusi). Ditambahkan ke `NukeAssetsTx` & `nuke_test.go`.
-- **Ingestion contract (`api/ingestion-schema.json` + embed copy)**: opsional `dq_scores[]` (`$defs.snowflake_dq_score`) pada `lensadata_snowflake` (tetap menjaga `snowflake_get_lineage`, `snowflake_access_history`, `snowflake_semantic_view`).
-- **Backend (`catalog/dq_score.go`, `catalog/ingest.go`, `catalog/snowflake.go`, `httpapi/dq_scores.go`, `httpapi/fase3.go`, `httpapi/catalog.go`, `routes.go`)**:
-  - `RecomputeDqCurrentScores` dipanggil otomatis di setiap batch `IngestDbtBatch` (aman untuk multi-batch chunking `assets: []`) dan pada `POST /api/v1/quality/assertions` (`source_system='manual'`), sekaligus membersihkan dimensi lama.
-  - `UpsertExternalDqScores` untuk `snowflake_dq_table` tidak pernah menimpa baris `source_system='dbt'`.
-  - Endpoint baru: `GET /api/v1/quality/scores` (paginated, domain-scoped, filter domain/service/asset_id/fqn/data_product_code/dimension/status/source_system/q) dan `GET /api/v1/catalog/assets/{id}/dq-score`.
-  - `GET /api/v1/quality/summary` diperkaya dengan `dq_score_avg_pct` dan `scored_assets_total`.
-  - `buildLineageGraph` kini mengembalikan `edge_sources[]` terurut prioritas (`dbt > snowflake_ddl / snowflake_semantic_view > snowflake_dependency > query_history / snowflake_access_history > snowflake_get_lineage`) pada table & column edges, plus `lineage_meta{sources_available, account_usage_latency_note}`.
-- **Worker (`snowflake_extractor.py`, `snowflake_checkpoint.py`)**: fase opt-in `dq_scores` (`include_dq_scores=False` default, `dq_score_table=""`) dengan `dq_scores.json` di `clear_run()`. Seluruh implementasi Fase 4E–4F (`ACCESS_HISTORY`, `GET_LINEAGE`, watermarks) utuh tanpa regresi.
-- **Frontend**: `quality.tsx` tab switcher `Current Scores (DQ_CURRENT_SCORE)` & `Assertions` dengan KPI strip, `SelectMenu` filters, dan server-side pagination; `asset-detail.tsx` badge & kartu `DQ_CURRENT_SCORE` per dimensi; `lineage-flow.tsx` provenance badges `edge_sources[]`, filter toolbar `All`/`dbt`/`Snowflake`, dan banner info latency `ACCOUNT_USAGE`; `home.tsx` `Avg DQ Score` di Governance Scorecard; `service-editor-drawer.tsx` toggle opt-in `include_dq_scores` + `dq_score_table`.
-- **Verify**: worker pytest 97 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM2_DqCurrentScoreAndLineageProvenance`) ok; frontend lint (0 errors) + tsc + vite build ok.
-
----
-
-# MILESTONE 3 (AMMAN) — Snowflake Internal Marketplace (Data Products)
-
-Ditambahkan 2026-12-30.
-- **Keputusan terkunci terpenuhi:** Marketplace 100% read-only bersumber dari ingestion **Snowflake Internal Marketplace / Organizational Listings** (tanpa manual CRUD `/api/v1/data-products` dan tanpa auto-product dari dbt `meta.data_product`).
-- **Migration `00024_data_products_marketplace.sql`**: tabel `data_products` (termasuk indeks trgm & ParadeDB BM25), `data_product_assets`, dan `data_product_queries`. Ditambahkan ke `NukeAssetsTx` & `nuke_test.go`.
-- **Ingestion contract (`api/ingestion-schema.json` + embed copy)**: `marketplace_listings_included` dan `marketplace_listings[]` (`$defs.snowflake_marketplace_listing`) pada `lensadata_snowflake`.
-- **Worker (`snowflake_extractor.py`, `snowflake_checkpoint.py`)**:
-  - Capability probe baru `internal_marketplace_accessible` (`SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE` / `INFORMATION_SCHEMA.LISTINGS`).
-  - Fase stateful `marketplace_listings` (`marketplace_listings.json` di `clear_run()`): consumer `SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE` + `DESCRIBE AVAILABLE LISTING`, provider `SHOW LISTINGS` + `DESCRIBE LISTING`, enrichment `INFORMATION_SCHEMA.LISTINGS` & opsional `SNOWFLAKE.ORGANIZATION_USAGE.LISTINGS`, parser YAML/JSON manifest tanpa dependensi eksternal (`parse_listing_manifest`), resolusi member via `SHOW GRANTS TO SHARE` (provider) / `imported_database` & `DESC SHARE` (consumer), dan fallback opsional `fallback_tag_data_product=False` (hanya tag Snowflake `TAG_DATA_PRODUCT`).
-  - Batch dedicated `marketplace_listings` + `marketplace_listings_included: true` pada trailing `finalize: true` event.
-- **Backend (`catalog/marketplace.go`, `catalog/snowflake.go`, `httpapi/marketplace.go`, `routes.go`)**:
-  - Upsert idempotent listing + resolusi `member_asset_keys` + auto-derive `domain_id` mayoritas + upsert `usage_examples` + soft-stale `MarkStaleDataProductsForService` saat finalize.
-  - 4 endpoint read-only di bawah `authMW.Require` (terbuka untuk seluruh user login termasuk `norole@`/`viewer@` untuk produk `PUBLISHED` + `public`/`internal`, menolak `403` untuk `DRAFT`/`restricted` tanpa izin catalog): `GET /api/v1/marketplace/products`, `GET /api/v1/marketplace/products/{slug}` (DTO terpisah `MarketplaceProductDetail` dengan 6 komponen tanpa `ddl`/`raw_code`/`compiled_code`/`grants`), `GET /api/v1/marketplace/products/{slug}/lineage`, dan `GET /api/v1/marketplace/products/{slug}/sample-data` (redaction PII ganda via `loadRedactedSampleData`).
-- **Frontend**: `/marketplace` storefront read-only (tanpa tombol Create, filter `SelectMenu`, Grid/List, empty state informatif), `/marketplace/:slug/:tab` dengan 7 tab (`Overview` via `SafeMarkdown` tanpa `dangerouslySetInnerHTML`, `Assets`, `Data Dictionary`, `Sample Queries`, `Sample Data` redacted, `DQ Metrics`, `Lineage` dengan `consumerMode={!canAccessCatalog}`), menu sidebar `Marketplace` untuk semua user login, pencarian Data Products di `CommandPalette`, dan toggle + capability `INTERNAL MARKETPLACE` di `ServiceEditorDrawer`.
-- **Verify**: worker pytest 100 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM3_SnowflakeMarketplaceDataProducts`) ok; frontend lint (0 errors) + tsc + vite build ok.
+## 6. Key Gotchas
+
+1. **Embedded schema copy**: `api/ingestion-schema.json` and `backend/internal/httpapi/schema/ingestion-schema.json` MUST remain byte-identical (enforced in `.github/workflows/ci.yml`).
+2. **`sqlc` rules**: run from `backend/db`; avoid SQL keywords (`limit`/`offset` → use `sqlc.arg(lim)`/`off`); cast `array_agg(...)::text[]`; `INSERT ... ON CONFLICT DO NOTHING` queries must use `:execrows` (not `:one`); ParadeDB V2 uses `USING paradedb (...)` and `col ||| sqlc.narg(q)::text`.
+3. **Worker monkeypatch compatibility**: `snowflake_extractor.py` is a facade over `metadata_worker/snowflake/*`. Submodules resolve `build_connection` and `_fetch_presigned_json` via `_resolve_facade_attr` so tests monkeypatching `snowflake_extractor` continue to work. Keep `_init_qh_worker` and `_parse_query_record_pool_task` top-level importable for `ProcessPoolExecutor` pickling on Windows.
+4. **Snowflake SQL strings**: never mix literal `%` (`ILIKE 'SHOW %'`) with `%s` driver parameters in `snowflake-connector-python` (causes `not enough arguments for format string`).
+5. **Uploads volume permissions**: Dockerfiles create `/data/uploads` owned by uid `10001` (`appuser`) before `USER appuser` so non-root containers can write uploads/checkpoints.
+6. **Frontend ESLint & performance**: keep `npm run lint` at **0 errors, 0 warnings** (keep non-component helpers/hooks out of `.tsx` component files); never add `key={location.pathname}` to `<main>` (breaks tab state on `/table/:fqn/:tab` and `/marketplace/:slug/:tab`); keep heavy views (`LineageFlowExplorer`, `QualityExplorer`, drawers, routes) lazy-loaded.
+7. **Nuke cleanup**: `NukeAssetsTx` (`backend/internal/httpapi/nuke.go`) must be updated whenever a new operational table is added in a migration.
+8. **Remaining roadmap items**: Real OIDC/SSO (M4, `/auth/callback`) and fine-grained RBAC segregation (M5) — see `AMMAN_REQUIREMENTS/`.

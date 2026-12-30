@@ -9,7 +9,7 @@ import { SearchableCombobox, SelectMenu } from '@/components/ui/pickers'
 import { domainBadgeClass, glossaryStatusBadgeClass, requestTypeLabel, typeBadgeClass } from '@/lib/badges'
 import { formatDateTime, relativeTime } from '@/lib/utils'
 import Modal from '@/components/modal'
-import { useToast } from '@/components/toast'
+import { useToast } from '@/hooks/use-toast'
 import { ForbiddenPage } from '@/pages/errors'
 
 export default function GlossaryDetailPage() {
@@ -41,6 +41,7 @@ export default function GlossaryDetailPage() {
     queryKey: ['governance-users'],
     queryFn: api.governanceUsers,
     enabled: canWrite,
+    staleTime: 5 * 60_000,
     retry: false,
   })
   const assets = useQuery({

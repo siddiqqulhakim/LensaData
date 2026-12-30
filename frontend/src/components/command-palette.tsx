@@ -5,6 +5,7 @@ import { BookOpen, CornerDownLeft, Search, Store, X } from 'lucide-react'
 import { api } from '@/api/client'
 import type { CatalogAssetListItem, GlossaryTerm, MarketplaceProductCard } from '@/api/client'
 import { Badge } from '@/components/ui'
+import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { certificationBadgeClass, domainBadgeClass, glossaryStatusBadgeClass, piiBadgeClass, qualityStatusBadgeClass, typeBadgeClass } from '@/lib/badges'
 
 interface PaletteItem {
@@ -16,21 +17,12 @@ interface PaletteItem {
   render: () => React.ReactNode
 }
 
-function useDebounced(value: string, delay = 250): string {
-  const [v, setV] = useState(value)
-  useEffect(() => {
-    const t = window.setTimeout(() => setV(value), delay)
-    return () => window.clearTimeout(t)
-  }, [value, delay])
-  return v
-}
-
 export function CommandPalette({ open, onClose }: { open: boolean; onClose: () => void }) {
   const navigate = useNavigate()
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const inputRef = useRef<HTMLInputElement | null>(null)
-  const debounced = useDebounced(query.trim(), 250)
+  const debounced = useDebouncedValue(query.trim(), 250)
   const enabled = open && debounced.length > 0
 
   const products = useQuery({

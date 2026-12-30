@@ -28,9 +28,6 @@ LEFT JOIN users ou ON ou.id = d.default_owner_user_id
 LEFT JOIN users su ON su.id = d.default_steward_user_id
 WHERE d.id = $1;
 
--- name: GetDomainBySlugForUpdate :one
-SELECT id, slug, name, description, is_active FROM domains WHERE slug = $1 FOR UPDATE;
-
 -- name: CreateDomain :one
 INSERT INTO domains (slug, name, description, default_owner_user_id, default_steward_user_id)
 VALUES (@slug, @name, @description, @default_owner_user_id, @default_steward_user_id)
@@ -113,10 +110,6 @@ INSERT INTO ingestion_runs (source_type, run_id, producer, status, uploaded_by, 
 VALUES (@source_type, @run_id, @producer, @status, @uploaded_by, @summary, now())
 RETURNING id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at, uploaded_by, error_message;
 
--- name: GetIngestionRunByRunID :one
-SELECT id, source_type, run_id, producer, status, assets_upserted, edges_upserted, summary, started_at, finished_at, uploaded_by, error_message
-FROM ingestion_runs WHERE run_id = $1;
-
 -- name: UpdateIngestionRunState :one
 UPDATE ingestion_runs
 SET status = @status,
@@ -124,23 +117,6 @@ SET status = @status,
     finished_at = COALESCE(@finished_at, finished_at)
 WHERE run_id = @run_id
 RETURNING id, status;
-
--- name: ListIngestionRunsAdmin :many
-SELECT r.id, r.source_type, r.run_id, r.producer, r.status, r.assets_upserted, r.edges_upserted,
-       r.summary, r.started_at, r.finished_at, r.uploaded_by, u.display_name AS uploaded_by_name,
-       r.error_message, count(*) OVER()::int AS total
-FROM ingestion_runs r
-LEFT JOIN users u ON u.id = r.uploaded_by
-WHERE (sqlc.narg(source_type)::text IS NULL OR r.source_type = sqlc.narg(source_type)::text)
-  AND (sqlc.narg(status)::text IS NULL OR r.status = sqlc.narg(status)::text)
-ORDER BY r.started_at DESC
-LIMIT sqlc.arg(lim)::int OFFSET sqlc.arg(off)::int;
-
--- name: CountIngestionRuns :one
-SELECT count(*)::int AS total
-FROM ingestion_runs r
-WHERE (sqlc.narg(source_type)::text IS NULL OR r.source_type = sqlc.narg(source_type)::text)
-  AND (sqlc.narg(status)::text IS NULL OR r.status = sqlc.narg(status)::text);
 -- ============================================================
 -- User management (admin CRUD)
 -- ============================================================
@@ -203,12 +179,6 @@ JOIN roles r ON r.id = b.role_id
 JOIN users u ON u.id = b.user_id
 WHERE r.name = 'admin' AND b.domain_id IS NULL AND u.is_active = TRUE AND b.user_id <> $1;
 
--- name: UserReferences :one
-SELECT
-    (SELECT count(*) FROM domains d WHERE d.default_owner_user_id = @user_id::uuid OR d.default_steward_user_id = @user_id::uuid)::int AS domains_count,
-    (SELECT count(*) FROM catalog_assets a WHERE a.owner_user_id = @user_id::uuid OR a.steward_user_id = @user_id::uuid)::int AS assets_count,
-    (SELECT count(*) FROM business_glossary_terms t WHERE t.owner_user_id = @user_id::uuid OR t.steward_user_id = @user_id::uuid)::int AS terms_count;
-
 
 -- ============================================================
 -- Fase 3.9: dbt meta governance sync helpers
@@ -237,6 +207,3 @@ INSERT INTO users (email, display_name, is_active)
 VALUES (@email, @display_name, FALSE)
 ON CONFLICT (email) DO UPDATE SET display_name = users.display_name
 RETURNING id, email, display_name, is_active;
-
--- name: DeletePlaceholderUsersByEmailPrefix :execrows
-DELETE FROM users WHERE email LIKE @pattern::text AND is_active = FALSE AND NOT EXISTS (SELECT 1 FROM user_role_bindings b WHERE b.user_id = users.id) AND NOT EXISTS (SELECT 1 FROM catalog_assets a WHERE a.owner_user_id = users.id OR a.steward_user_id = users.id);

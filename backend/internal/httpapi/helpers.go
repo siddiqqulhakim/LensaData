@@ -1,0 +1,275 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"net/http"
+	"regexp"
+	"strings"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
+
+	"lensadata/backend/internal/auth"
+	"lensadata/backend/internal/authz"
+	sqlcdb "lensadata/backend/internal/db"
+)
+
+var serviceNameRe = regexp.MustCompile(`^[a-z0-9_$-]+$`)
+
+// verifyServiceToken validates an Authorization: Bearer <token> header in constant time.
+func verifyServiceToken(r *http.Request, expected string) bool {
+	if expected == "" {
+		return false
+	}
+	provided := auth.BearerToken(r)
+	if provided == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
+}
+
+func (s *Server) requireIngestionRun(w http.ResponseWriter, r *http.Request) (*auth.DBUser, bool) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
+		return nil, false
+	}
+	if !authz.Can(user.Subject, "ingestion:run", nil) && !authz.Can(user.Subject, "admin:manage", nil) {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: ingestion:run")
+		return nil, false
+	}
+	return user, true
+}
+
+func (s *Server) requireMetadataRead(w http.ResponseWriter, r *http.Request) (*auth.DBUser, bool) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
+		return nil, false
+	}
+	if !authz.Can(user.Subject, "metadata:read", nil) && !authz.Can(user.Subject, "ingestion:run", nil) && !authz.Can(user.Subject, "admin:manage", nil) {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: metadata:read")
+		return nil, false
+	}
+	return user, true
+}
+
+// hasRoleInDomain reports whether user has a binding for roleName that applies
+// to domainID (global binding or binding scoped to that domain).
+func hasRoleInDomain(user *auth.DBUser, roleName string, domainID uuid.UUID) bool {
+	for _, b := range user.Subject.Bindings {
+		if b.Role != roleName {
+			continue
+		}
+		if b.DomainID == nil || *b.DomainID == domainID {
+			return true
+		}
+	}
+	return false
+}
+
+func isGlobalAdmin(user *auth.DBUser) bool {
+	for _, b := range user.Subject.Bindings {
+		if b.Role == "admin" && b.DomainID == nil {
+			return true
+		}
+	}
+	return false
+}
+
+func canEditAssetRole(user *auth.DBUser, domainID uuid.UUID) bool {
+	return isGlobalAdmin(user) ||
+		hasRoleInDomain(user, "data_owner", domainID) ||
+		hasRoleInDomain(user, "data_steward", domainID) ||
+		hasRoleInDomain(user, "data_engineer", domainID) ||
+		hasRoleInDomain(user, "custodian", domainID)
+}
+
+func (s *Server) canInDomain(user *auth.DBUser, perm string, domainID uuid.UUID) bool {
+	return authz.Can(user.Subject, perm, &domainID)
+}
+
+func (s *Server) domainBySlug(ctx context.Context, slug string) (pgtype.UUID, error) {
+	dom, err := s.pool.Queries.GetActiveDomainBySlug(ctx, strings.ToLower(strings.TrimSpace(slug)))
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	return dom.ID, nil
+}
+
+func (s *Server) readableDomains(user *auth.DBUser) []uuid.UUID {
+	seen := map[uuid.UUID]struct{}{}
+	var out []uuid.UUID
+	for _, b := range user.Subject.Bindings {
+		if b.DomainID == nil {
+			continue
+		}
+		for _, p := range user.Subject.RolePermissions[b.Role] {
+			if p == "metadata:read" {
+				if _, ok := seen[*b.DomainID]; !ok {
+					seen[*b.DomainID] = struct{}{}
+					out = append(out, *b.DomainID)
+				}
+				break
+			}
+		}
+	}
+	return out
+}
+
+func pgUUID(id uuid.UUID) pgtype.UUID {
+	return pgtype.UUID{Bytes: id, Valid: true}
+}
+
+func uuidString(id pgtype.UUID) string {
+	if !id.Valid {
+		return ""
+	}
+	return uuid.UUID(id.Bytes).String()
+}
+
+func uuidPtrFromPg(id pgtype.UUID) *string {
+	if !id.Valid {
+		return nil
+	}
+	v := uuid.UUID(id.Bytes).String()
+	return &v
+}
+
+func pgFromUUIDPtr(p *string) (pgtype.UUID, error) {
+	if p == nil || strings.TrimSpace(*p) == "" {
+		return pgtype.UUID{}, nil
+	}
+	id, err := uuid.Parse(*p)
+	if err != nil {
+		return pgtype.UUID{}, err
+	}
+	return pgUUID(id), nil
+}
+
+func textOrNull(sv string) pgtype.Text {
+	v := strings.TrimSpace(sv)
+	return pgtype.Text{String: v, Valid: v != ""}
+}
+
+func nullableText(t pgtype.Text) *string {
+	if !t.Valid {
+		return nil
+	}
+	s := t.String
+	return &s
+}
+
+func nullableFloat(f pgtype.Float8) *float64 {
+	if !f.Valid {
+		return nil
+	}
+	v := f.Float64
+	return &v
+}
+
+func nullableTime(t pgtype.Timestamptz) *string {
+	if !t.Valid {
+		return nil
+	}
+	s := t.Time.UTC().Format(time.RFC3339)
+	return &s
+}
+
+func nullableBool(b pgtype.Bool) *bool {
+	if !b.Valid {
+		return nil
+	}
+	v := b.Bool
+	return &v
+}
+
+func nullableInt(v pgtype.Int4) *int {
+	if !v.Valid {
+		return nil
+	}
+	n := int(v.Int32)
+	return &n
+}
+
+func nonNilStrings(in []string) []string {
+	if in == nil {
+		return []string{}
+	}
+	return in
+}
+
+func nonNilMap(in map[string]any) map[string]any {
+	if in == nil {
+		return map[string]any{}
+	}
+	return in
+}
+
+func rawOrEmptyObject(b []byte) json.RawMessage {
+	if len(b) == 0 {
+		return json.RawMessage("{}")
+	}
+	return json.RawMessage(b)
+}
+
+func rawOrEmptyArray(b []byte) json.RawMessage {
+	if len(b) == 0 || string(b) == "null" {
+		return json.RawMessage("[]")
+	}
+	return json.RawMessage(b)
+}
+
+func rawOrNullJSON(b []byte) json.RawMessage {
+	if len(bytes.TrimSpace(b)) == 0 || string(bytes.TrimSpace(b)) == "null" {
+		return nil
+	}
+	return json.RawMessage(b)
+}
+
+func insertAuditParams(actor *uuid.UUID, action, resourceType, resourceID string, metadata map[string]any) sqlcdb.InsertAuditLogParams {
+	var actorPg pgtype.UUID
+	if actor != nil {
+		actorPg = pgtype.UUID{Bytes: *actor, Valid: true}
+	}
+	resID := pgtype.Text{String: resourceID, Valid: resourceID != ""}
+	meta := []byte("{}")
+	if metadata != nil {
+		if b, err := json.Marshal(metadata); err == nil {
+			meta = b
+		}
+	}
+	return sqlcdb.InsertAuditLogParams{
+		ActorUserID:  actorPg,
+		Action:       action,
+		ResourceType: resourceType,
+		ResourceID:   resID,
+		Metadata:     meta,
+	}
+}
+
+func toAuditDTO(l sqlcdb.AuditLog) auditLogDTO {
+	dto := auditLogDTO{
+		ID:           uuid.UUID(l.ID.Bytes).String(),
+		Action:       l.Action,
+		ResourceType: l.ResourceType,
+		Metadata:     json.RawMessage(l.Metadata),
+		CreatedAt:    l.CreatedAt.Time,
+	}
+	if l.ActorUserID.Valid {
+		s := uuid.UUID(l.ActorUserID.Bytes).String()
+		dto.ActorUserID = &s
+	}
+	if l.ResourceID.Valid {
+		s := l.ResourceID.String
+		dto.ResourceID = &s
+	}
+	if len(dto.Metadata) == 0 {
+		dto.Metadata = json.RawMessage("{}")
+	}
+	return dto
+}

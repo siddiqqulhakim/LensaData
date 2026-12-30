@@ -221,15 +221,23 @@ func UpsertExternalDqScores(ctx context.Context, tx pgx.Tx, runID string, scores
 		return 0, nil
 	}
 	q := sqlcdb.New(tx)
+	assetCache := map[string]pgtype.UUID{}
+	missingCache := map[string]bool{}
 	count := 0
 	for _, sc := range scores {
 		fqn := strings.ToLower(strings.TrimSpace(sc.AssetFQN))
-		if fqn == "" {
+		if fqn == "" || missingCache[fqn] {
 			continue
 		}
-		assetID, err := q.GetCatalogAssetIDByKeyLower(ctx, fqn)
-		if err != nil {
-			continue // asset not registered in catalog
+		assetID, cached := assetCache[fqn]
+		if !cached {
+			id, err := q.GetCatalogAssetIDByKey(ctx, fqn)
+			if err != nil {
+				missingCache[fqn] = true
+				continue // asset not registered in catalog
+			}
+			assetID = id
+			assetCache[fqn] = id
 		}
 		dim := strings.ToLower(strings.TrimSpace(sc.Dimension))
 		if dim == "" {
