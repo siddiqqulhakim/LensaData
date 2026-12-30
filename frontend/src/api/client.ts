@@ -127,6 +127,20 @@ export interface QualityListParams {
   offset?: number
 }
 
+export interface DqScoreListParams {
+  domain?: string
+  service?: string
+  asset_id?: string
+  fqn?: string
+  data_product_code?: string
+  dimension?: string
+  status?: string
+  source_system?: string
+  q?: string
+  page?: number
+  page_size?: number
+}
+
 export interface AdminUsersParams {
   q?: string
   role?: string
@@ -322,6 +336,10 @@ export const api = {
     request<QualityAssertionList>(`/quality/assertions${toQuery({ ...p })}`),
   qualitySummary: (p: QualityListParams = {}) =>
     request<QualitySummary>(`/quality/summary${toQuery({ ...p })}`),
+  qualityScores: (p: DqScoreListParams = {}) =>
+    request<DqScoreListResponse>(`/quality/scores${toQuery({ ...p })}`),
+  assetDqScore: (id: string) =>
+    request<AssetDqScoreResponse>(`/catalog/assets/${id}/dq-score`),
   qualityCreate: (body: Record<string, unknown>) =>
     request<QualityAssertion>('/quality/assertions', { method: 'POST', body: JSON.stringify(body) }),
   // Unified tags (Fase 3.10)
@@ -365,6 +383,9 @@ export type AssetEditRequest = Schema['AssetEditRequest']
 export type QualityAssertion = Schema['QualityAssertion']
 export type QualityAssertionList = Schema['QualityAssertionList']
 export type QualitySummary = Schema['QualitySummary']
+export type DqCurrentScore = Schema['DqCurrentScore']
+export type DqScoreListResponse = Schema['DqScoreListResponse']
+export type AssetDqScoreResponse = Schema['AssetDqScoreResponse']
 export type AssetProfile = Schema['AssetProfile']
 export type AssetSecurityDetail = Schema['AssetSecurityDetail']
 export type AssetSecuritySummary = Schema['AssetSecuritySummary']

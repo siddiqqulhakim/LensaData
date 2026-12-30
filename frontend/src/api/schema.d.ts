@@ -1969,6 +1969,56 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/quality/scores": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Materialized current data quality scores (DQ_CURRENT_SCORE) */
+        get: {
+            parameters: {
+                query?: {
+                    domain?: string;
+                    service?: string;
+                    asset_id?: string;
+                    fqn?: string;
+                    data_product_code?: string;
+                    dimension?: string;
+                    status?: "pass" | "warn" | "fail" | "error" | "not_run";
+                    source_system?: "dbt" | "manual" | "snowflake_dq_table";
+                    q?: string;
+                    page?: number;
+                    page_size?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated DQ current scores */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DqScoreListResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalog/assets/{id}/quality-summary": {
         parameters: {
             query?: never;
@@ -1999,6 +2049,55 @@ export interface paths {
                 };
                 401: components["responses"]["Unauthorized"];
                 403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalog/assets/{id}/dq-score": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Materialized DQ_CURRENT_SCORE detail for one asset (overall + by dimension) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Asset DQ score */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AssetDqScoreResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
             };
         };
         put?: never;
@@ -3951,8 +4050,10 @@ export interface components {
                 from: string;
                 /** Format: uuid */
                 to: string;
-                /** @description Winning edge source after dedupe (dbt > snowflake_ddl > snowflake_dependency > query_history) */
+                /** @description Winning edge source after dedupe (dbt > snowflake_ddl / snowflake_semantic_view > snowflake_dependency > query_history / snowflake_access_history > snowflake_get_lineage) */
                 edge_source?: string;
+                /** @description All distinct provenance sources supporting this edge, ordered by priority */
+                edge_sources?: string[];
             }[];
             column_edges: {
                 /** Format: uuid */
@@ -3963,8 +4064,13 @@ export interface components {
                 to_column: string;
                 transform: string;
                 edge_source?: string;
+                edge_sources?: string[];
             }[];
             truncated: boolean;
+            lineage_meta?: {
+                sources_available?: string[];
+                account_usage_latency_note?: string;
+            };
         };
         GraphNode: {
             /** Format: uuid */
@@ -4428,10 +4534,56 @@ export interface components {
             unknown: number;
             pass_rate_pct?: number;
             blocking_total?: number;
+            dq_score_avg_pct?: number | null;
+            scored_assets_total?: number;
             by_dimension?: {
                 dimension?: string;
                 count?: number;
             }[];
+        };
+        DqCurrentScore: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            asset_id: string;
+            asset_fqn: string;
+            asset_name?: string;
+            service_name?: string;
+            domain_slug?: string | null;
+            domain_name?: string | null;
+            data_product_code?: string | null;
+            dimension: string;
+            score_pct?: number | null;
+            /** @enum {string} */
+            status: "pass" | "warn" | "fail" | "error" | "not_run";
+            tests_total: number;
+            tests_passed: number;
+            tests_failed: number;
+            tests_warned: number;
+            tests_error: number;
+            tests_skipped: number;
+            tests_not_run: number;
+            run_id?: string | null;
+            /** @enum {string} */
+            source_system: "dbt" | "manual" | "snowflake_dq_table";
+            /** Format: date-time */
+            computed_at: string;
+            /** Format: date-time */
+            synced_at: string;
+        };
+        DqScoreListResponse: {
+            items: components["schemas"]["DqCurrentScore"][];
+            total: number;
+            page: number;
+            page_size: number;
+        };
+        AssetDqScoreResponse: {
+            /** Format: uuid */
+            asset_id: string;
+            fqn: string;
+            overall?: components["schemas"]["DqCurrentScore"];
+            by_dimension: components["schemas"]["DqCurrentScore"][];
+            source_system_priority: string;
         };
         AssetProfile: {
             /** Format: uuid */

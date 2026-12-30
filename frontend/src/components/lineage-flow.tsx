@@ -17,7 +17,7 @@ import {
 } from '@xyflow/react'
 import '@xyflow/react/dist/style.css'
 import dagre from '@dagrejs/dagre'
-import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, GitBranch, Search, X } from 'lucide-react'
+import { ArrowLeft, ArrowRight, ChevronDown, ChevronUp, GitBranch, Info, Search, X } from 'lucide-react'
 import { Link } from 'react-router-dom'
 import type { ImpactSummary, LineageGraph, GraphNode, ImpactedAsset } from '@/api/client'
 import { SelectMenu } from '@/components/ui/pickers'
@@ -202,6 +202,27 @@ const DIRS = [
 
 type Dir = (typeof DIRS)[number]['id']
 
+const SOURCE_FILTERS = [
+  { id: 'all', label: 'All' },
+  { id: 'dbt', label: 'dbt' },
+  { id: 'snowflake', label: 'Snowflake' },
+] as const
+
+type SourceFilter = (typeof SOURCE_FILTERS)[number]['id']
+
+const ACCOUNT_USAGE_SOURCES = new Set(['snowflake_dependency', 'query_history', 'snowflake_access_history'])
+
+function sourcesOf(edge: { edge_source?: string; edge_sources?: string[] }): string[] {
+  if (edge.edge_sources && edge.edge_sources.length > 0) return edge.edge_sources
+  return edge.edge_source ? [edge.edge_source] : []
+}
+
+function matchesSourceFilter(sources: string[], filter: SourceFilter): boolean {
+  if (filter === 'all') return true
+  if (filter === 'dbt') return sources.some((s) => s.toLowerCase() === 'dbt')
+  return sources.some((s) => s.toLowerCase() !== 'dbt')
+}
+
 function layoutGraph(nodes: FlowNode[], edges: Edge[]): Map<string, { x: number; y: number }> {
   const g = new dagre.graphlib.Graph()
   g.setDefaultEdgeLabel(() => ({}))
@@ -223,13 +244,14 @@ function layoutGraph(nodes: FlowNode[], edges: Edge[]): Map<string, { x: number;
 
 function buildFlowGraph(
   graph: LineageGraph,
-  opts: { focusId: string; direction: Dir; columnMode: boolean; expanded: Set<string>; selected: { node: string; col?: string } | null; searchQuery: string },
+  opts: { focusId: string; direction: Dir; sourceFilter: SourceFilter; columnMode: boolean; expanded: Set<string>; selected: { node: string; col?: string } | null; searchQuery: string },
 ) {
   const focusId = opts.focusId
+  const filteredGraphEdges = graph.edges.filter((e) => matchesSourceFilter(sourcesOf(e), opts.sourceFilter))
   // adjacency
   const down = new Map<string, string[]>()
   const up = new Map<string, string[]>()
-  for (const e of graph.edges) {
+  for (const e of filteredGraphEdges) {
     if (!down.has(e.from)) down.set(e.from, [])
     if (!up.has(e.to)) up.set(e.to, [])
     down.get(e.from)!.push(e.to)
@@ -247,10 +269,11 @@ function buildFlowGraph(
   }
   const upstream = reach(focusId, up)
   const downstream = reach(focusId, down)
-  const keep = opts.direction === 'upstream' ? upstream : opts.direction === 'downstream' ? downstream : null
+  const connected = opts.sourceFilter === 'all' ? null : new Set([...upstream, ...downstream])
+  const keep = opts.direction === 'upstream' ? upstream : opts.direction === 'downstream' ? downstream : connected
   const visibleNodes = graph.nodes.filter((n) => !keep || keep.has(n.id))
   const visibleIds = new Set(visibleNodes.map((n) => n.id))
-  const visibleEdges = graph.edges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to))
+  const visibleEdges = filteredGraphEdges.filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to))
   const colLookup = new Map<string, string>()
   for (const n of graph.nodes) {
     for (const c of n.columns) colLookup.set(`${n.id}::${c.name.toLowerCase()}`, c.name)
@@ -258,7 +281,7 @@ function buildFlowGraph(
   const resolveCol = (nodeId: string, col: string): string | null => colLookup.get(`${nodeId}::${col.toLowerCase()}`) ?? null
   const seenColEdge = new Set<string>()
   const resolvedColEdges = graph.column_edges
-    .filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to))
+    .filter((e) => visibleIds.has(e.from) && visibleIds.has(e.to) && matchesSourceFilter(sourcesOf(e), opts.sourceFilter))
     .map((e) => {
       const fromCol = resolveCol(e.from, e.from_column)
       const toCol = resolveCol(e.to, e.to_column)
@@ -266,7 +289,7 @@ function buildFlowGraph(
       const dedupeKey = `${e.from}::${fromCol}>${e.to}::${toCol}`
       if (seenColEdge.has(dedupeKey)) return null
       seenColEdge.add(dedupeKey)
-      return { from: e.from, from_column: fromCol, to: e.to, to_column: toCol, transform: e.transform, edge_source: e.edge_source }
+      return { from: e.from, from_column: fromCol, to: e.to, to_column: toCol, transform: e.transform, edge_source: e.edge_source, edge_sources: e.edge_sources }
     })
     .filter((e): e is NonNullable<typeof e> => e !== null)
   const visibleColEdges = resolvedColEdges
@@ -371,6 +394,7 @@ function buildFlowGraph(
 
 function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCard, depth, onDepthChange }: Props) {
   const [direction, setDirection] = useState<Dir>('all')
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
   const [columnMode, setColumnMode] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [selected, setSelected] = useState<{ node: string; col?: string } | null>(null)
@@ -382,9 +406,15 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
 
   const focusId = focusAssetId
   const built = useMemo(
-    () => buildFlowGraph(graph, { focusId, direction, columnMode, expanded, selected, searchQuery: search }),
-    [graph, focusId, direction, columnMode, expanded, selected, search],
+    () => buildFlowGraph(graph, { focusId, direction, sourceFilter, columnMode, expanded, selected, searchQuery: search }),
+    [graph, focusId, direction, sourceFilter, columnMode, expanded, selected, search],
   )
+
+  const hasAccountUsageSource = useMemo(() => {
+    const avail = graph.lineage_meta?.sources_available ?? []
+    if (avail.some((s) => ACCOUNT_USAGE_SOURCES.has(s))) return true
+    return graph.edges.some((e) => sourcesOf(e).some((s) => ACCOUNT_USAGE_SOURCES.has(s)))
+  }, [graph])
 
   // Apply dagre layout and stable callbacks.
   const withHandlers = useCallback(
@@ -462,6 +492,20 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
               </button>
             ))}
           </div>
+          <div className="inline-flex rounded-full bg-slate-100 p-1 dark:bg-slate-800" role="group" aria-label="Lineage source">
+            {SOURCE_FILTERS.map((sf) => (
+              <button
+                key={sf.id}
+                type="button"
+                onClick={() => setSourceFilter(sf.id)}
+                className={`h-8 rounded-full px-3 text-xs font-medium transition-colors ${
+                  sourceFilter === sf.id ? 'bg-emerald-600 text-white' : 'text-slate-600 hover:bg-white dark:text-slate-300 dark:hover:bg-slate-700'
+                }`}
+              >
+                {sf.label}
+              </button>
+            ))}
+          </div>
           <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-md border border-slate-200 bg-white px-3 text-sm dark:border-slate-700 dark:bg-slate-900">
             <input type="checkbox" checked={columnMode} onChange={(e) => { setColumnMode(e.target.checked); setSelected(null) }} />
             Column lineage
@@ -480,6 +524,24 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
           </Button>
         </div>
       </div>
+
+      {hasAccountUsageSource && graph.lineage_meta?.account_usage_latency_note && (
+        <div className="flex items-start gap-2 rounded-lg border border-sky-200 bg-sky-50/70 px-3 py-2 text-xs text-sky-900 dark:border-sky-800 dark:bg-sky-950/30 dark:text-sky-200">
+          <Info className="mt-0.5 h-3.5 w-3.5 shrink-0 text-sky-600 dark:text-sky-400" />
+          <div className="min-w-0 flex-1">
+            <span>{graph.lineage_meta.account_usage_latency_note}</span>
+            {graph.lineage_meta.sources_available && graph.lineage_meta.sources_available.length > 0 && (
+              <div className="mt-1.5 flex flex-wrap items-center gap-1">
+                {graph.lineage_meta.sources_available.map((s) => (
+                  <Badge key={s} variant="palette" className={`${edgeSourceBadgeClass(s)} !px-1.5 !py-0 !text-[10px]`}>
+                    {edgeSourceLabel(s)}
+                  </Badge>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {showImpactCard && impact && (
         <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
@@ -553,17 +615,29 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
                   <div className="text-xs font-medium text-slate-500">Column edges</div>
                   {graph.column_edges
                     .filter((ce) => (ce.from === selNode.id && ce.from_column === selected.col) || (ce.to === selNode.id && ce.to_column === selected.col))
-                    .map((ce, i) => (
-                      <div key={i} className="rounded-md border p-2 font-mono text-[11px] dark:border-slate-700">
-                        <div className="flex items-center gap-1">
-                          <span>{ce.from_column}</span>
-                          <ArrowRight className="h-3 w-3" />
-                          <span>{ce.to_column}</span>
-                          <Badge variant="outline" className="ml-auto !text-[9px]">{ce.transform}</Badge>
+                    .map((ce, i) => {
+                      const ceSources = sourcesOf(ce)
+                      return (
+                        <div key={i} className="rounded-md border p-2 font-mono text-[11px] dark:border-slate-700">
+                          <div className="flex items-center gap-1">
+                            <span>{ce.from_column}</span>
+                            <ArrowRight className="h-3 w-3" />
+                            <span>{ce.to_column}</span>
+                            <Badge variant="outline" className="ml-auto !text-[9px]">{ce.transform}</Badge>
+                          </div>
+                          <div className="mt-1 text-slate-500">{nameOf(ce.from)} → {nameOf(ce.to)}</div>
+                          {ceSources.length > 0 && (
+                            <div className="mt-1 flex flex-wrap gap-1 font-sans">
+                              {ceSources.map((s) => (
+                                <Badge key={s} variant="palette" className={`${edgeSourceBadgeClass(s)} !px-1 !py-0 !text-[9px]`}>
+                                  {edgeSourceLabel(s)}
+                                </Badge>
+                              ))}
+                            </div>
+                          )}
                         </div>
-                        <div className="mt-1 text-slate-500">{nameOf(ce.from)} → {nameOf(ce.to)}</div>
-                      </div>
-                    ))}
+                      )
+                    })}
                   {graph.column_edges.filter((ce) => (ce.from === selNode.id && ce.from_column === selected.col) || (ce.to === selNode.id && ce.to_column === selected.col)).length === 0 && (
                     <p className="text-xs text-slate-500">No column lineage recorded.</p>
                   )}
@@ -585,11 +659,20 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
                     {upstreamNeighbors.length === 0 && <p className="text-xs text-slate-500">Nothing upstream.</p>}
                     <div className="space-y-1">
                       {upstreamNeighbors.map((id) => {
-                        const src = graph.edges.find((e) => e.from === id && e.to === selNode.id)?.edge_source
+                        const edge = graph.edges.find((e) => e.from === id && e.to === selNode.id)
+                        const srcs = edge ? sourcesOf(edge) : []
                         return (
-                          <button key={id} type="button" onClick={() => setSelected({ node: id })} title={src ? `Source: ${edgeSourceLabel(src)}` : undefined} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
-                            <ArrowLeft className="h-3.5 w-3.5 text-slate-400" /> <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
-                            {src && <Badge variant="palette" className={`${edgeSourceBadgeClass(src)} !px-1 !py-0 !text-[9px]`}>{edgeSourceLabel(src)}</Badge>}
+                          <button key={id} type="button" onClick={() => setSelected({ node: id })} title={srcs.length ? `Sources: ${srcs.map(edgeSourceLabel).join(', ')}` : undefined} className="flex w-full flex-col gap-1 rounded-md px-2 py-1.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
+                            <div className="flex w-full items-center gap-2">
+                              <ArrowLeft className="h-3.5 w-3.5 shrink-0 text-slate-400" /> <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
+                            </div>
+                            {srcs.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pl-5">
+                                {srcs.map((s) => (
+                                  <Badge key={s} variant="palette" className={`${edgeSourceBadgeClass(s)} !px-1 !py-0 !text-[9px]`}>{edgeSourceLabel(s)}</Badge>
+                                ))}
+                              </div>
+                            )}
                           </button>
                         )
                       })}
@@ -600,11 +683,20 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
                     {downstreamNeighbors.length === 0 && <p className="text-xs text-slate-500">Nothing downstream.</p>}
                     <div className="space-y-1">
                       {downstreamNeighbors.map((id) => {
-                        const src = graph.edges.find((e) => e.from === selNode.id && e.to === id)?.edge_source
+                        const edge = graph.edges.find((e) => e.from === selNode.id && e.to === id)
+                        const srcs = edge ? sourcesOf(edge) : []
                         return (
-                          <button key={id} type="button" onClick={() => setSelected({ node: id })} title={src ? `Source: ${edgeSourceLabel(src)}` : undefined} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
-                            <ArrowRight className="h-3.5 w-3.5 text-slate-400" /> <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
-                            {src && <Badge variant="palette" className={`${edgeSourceBadgeClass(src)} !px-1 !py-0 !text-[9px]`}>{edgeSourceLabel(src)}</Badge>}
+                          <button key={id} type="button" onClick={() => setSelected({ node: id })} title={srcs.length ? `Sources: ${srcs.map(edgeSourceLabel).join(', ')}` : undefined} className="flex w-full flex-col gap-1 rounded-md px-2 py-1.5 text-left text-xs hover:bg-slate-50 dark:hover:bg-slate-800">
+                            <div className="flex w-full items-center gap-2">
+                              <ArrowRight className="h-3.5 w-3.5 shrink-0 text-slate-400" /> <span className="min-w-0 flex-1 truncate">{nameOf(id)}</span>
+                            </div>
+                            {srcs.length > 0 && (
+                              <div className="flex flex-wrap gap-1 pl-5">
+                                {srcs.map((s) => (
+                                  <Badge key={s} variant="palette" className={`${edgeSourceBadgeClass(s)} !px-1 !py-0 !text-[9px]`}>{edgeSourceLabel(s)}</Badge>
+                                ))}
+                              </div>
+                            )}
                           </button>
                         )
                       })}

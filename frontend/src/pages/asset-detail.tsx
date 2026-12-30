@@ -152,6 +152,7 @@ export default function AssetDetailPage() {
   const governanceUsers = useQuery({ queryKey: ['governance-users'], queryFn: api.governanceUsers, enabled: canWrite, retry: false })
   const tagGroups = useQuery({ queryKey: ['tag-groups'], queryFn: api.tagGroups, enabled: Boolean(id), retry: false })
   const qualitySummary = useQuery({ queryKey: ['asset-quality-summary', id], queryFn: () => api.assetQualitySummary(id!), enabled: Boolean(id), retry: false })
+  const assetDqScore = useQuery({ queryKey: ['asset-dq-score', id], queryFn: () => api.assetDqScore(id!), enabled: Boolean(id), retry: false })
   const allApprovals = useQuery({ queryKey: ['approvals-for-asset', id], queryFn: () => api.approvals({ limit: 100 }), retry: false })
   const glossaryTerms = useQuery({ queryKey: ['glossary-terms-picker'], queryFn: () => api.glossaryTerms({ limit: 100 }), enabled: Boolean(id), retry: false })
   const profile = useQuery({ queryKey: ['asset-profile', id], queryFn: () => api.assetProfile(id!), enabled: Boolean(id) && tab === 'profile', retry: false })
@@ -423,11 +424,17 @@ export default function AssetDetailPage() {
                       <span className="inline-flex items-center gap-1"><PlatformIcon platform={o} className="h-3 w-3" />{o}</span>
                     </Badge>
                   ))}
-                  {qualitySummary.data && qualitySummary.data.total > 0 && (
+                  {assetDqScore.data?.overall ? (
+                    <button type="button" onClick={() => setTab('quality')} className="focus:outline-none">
+                      <Badge variant="palette" className={qualityStatusBadgeClass(assetDqScore.data.overall.status)} title={`DQ_CURRENT_SCORE (${assetDqScore.data.overall.source_system})`}>
+                        DQ {assetDqScore.data.overall.score_pct != null ? `${assetDqScore.data.overall.score_pct.toFixed(1)}%` : assetDqScore.data.overall.status}
+                      </Badge>
+                    </button>
+                  ) : qualitySummary.data && qualitySummary.data.total > 0 ? (
                     <Badge variant="palette" className={qualityStatusBadgeClass(qualitySummary.data.fail > 0 ? 'fail' : 'pass')}>
                       DQ {qualitySummary.data.pass}/{qualitySummary.data.total} pass
                     </Badge>
-                  )}
+                  ) : null}
                   {asset.latest_run_status && (
                     <Badge variant="palette" className={runStatusBadgeClass(asset.latest_run_status)}>{asset.latest_run_status}</Badge>
                   )}
@@ -857,20 +864,70 @@ export default function AssetDetailPage() {
           )}
 
           {tab === 'quality' && (
-            <QualityExplorer
-              fqn={asset.fqn || asset.asset_key}
-              assetId={asset.id}
-              extraHeader={
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
-                  <span>Attached dbt tests and manual assertions for this asset.</span>
-                  {qualitySummary.data && (
-                    <span className="ml-auto rounded-full bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
-                      {qualitySummary.data.pass}/{qualitySummary.data.total} passing
-                    </span>
-                  )}
-                </div>
-              }
-            />
+            <div className="space-y-4">
+              {assetDqScore.data?.overall && (
+                <Card>
+                  <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                    <CardTitle className="flex items-center gap-2 text-sm font-semibold">
+                      <BarChart3 className="h-4 w-4 text-emerald-600" /> Current Data Quality Score (DQ_CURRENT_SCORE)
+                    </CardTitle>
+                    <div className="flex items-center gap-1.5">
+                      <Badge variant="palette" className={sourceOriginBadgeClass(assetDqScore.data.overall.source_system)}>
+                        {assetDqScore.data.overall.source_system === 'dbt' ? 'dbt' : assetDqScore.data.overall.source_system === 'manual' ? 'Manual' : 'Snowflake DQ'}
+                      </Badge>
+                      <Badge variant="palette" className={qualityStatusBadgeClass(assetDqScore.data.overall.status)}>
+                        {assetDqScore.data.overall.status}
+                      </Badge>
+                    </div>
+                  </CardHeader>
+                  <CardContent className="space-y-3 pt-1">
+                    <div className="flex flex-wrap items-baseline gap-4">
+                      <div className="text-2xl font-bold tabular-nums">
+                        {assetDqScore.data.overall.score_pct != null ? `${assetDqScore.data.overall.score_pct.toFixed(1)}%` : '—'}
+                      </div>
+                      <div className="text-xs text-slate-500">
+                        {assetDqScore.data.overall.tests_passed} passed · {assetDqScore.data.overall.tests_failed} failed · {assetDqScore.data.overall.tests_warned} warned · {assetDqScore.data.overall.tests_error} error · {assetDqScore.data.overall.tests_not_run + assetDqScore.data.overall.tests_skipped} not run/skipped
+                      </div>
+                      <div className="ml-auto text-[11px] text-slate-400">
+                        Computed {formatDateTime(assetDqScore.data.overall.computed_at)}
+                      </div>
+                    </div>
+                    {assetDqScore.data.by_dimension.length > 0 && (
+                      <div className="flex flex-wrap gap-2 border-t border-slate-100 pt-2.5 dark:border-slate-800">
+                        {assetDqScore.data.by_dimension.map((d) => (
+                          <div
+                            key={`${d.dimension}-${d.source_system}`}
+                            className="inline-flex items-center gap-1.5 rounded-full border border-slate-200 bg-slate-50 px-2.5 py-1 text-xs dark:border-slate-700 dark:bg-slate-900"
+                          >
+                            <span className="font-medium capitalize">{d.dimension}</span>
+                            <span className="font-mono font-semibold tabular-nums">
+                              {d.score_pct != null ? `${d.score_pct.toFixed(1)}%` : '—'}
+                            </span>
+                            <Badge variant="palette" className={`${qualityStatusBadgeClass(d.status)} !px-1.5 !py-0 !text-[10px]`}>
+                              {d.status}
+                            </Badge>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </CardContent>
+                </Card>
+              )}
+              <QualityExplorer
+                fqn={asset.fqn || asset.asset_key}
+                assetId={asset.id}
+                extraHeader={
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500">
+                    <span>Attached dbt tests and manual assertions for this asset.</span>
+                    {qualitySummary.data && (
+                      <span className="ml-auto rounded-full bg-slate-100 px-2 py-0.5 dark:bg-slate-800">
+                        {qualitySummary.data.pass}/{qualitySummary.data.total} passing
+                      </span>
+                    )}
+                  </div>
+                }
+              />
+            </div>
           )}
 
           {tab === 'profile' && <ProfileTab profile={profile} dbtMeta={dbtMeta} />}

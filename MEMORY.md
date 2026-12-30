@@ -886,3 +886,20 @@ Ditambahkan 2026-12-30.
 - **Backend (`catalog/snowflake.go`, `httpapi/sample_data.go`, `routes.go`)**: `GET /api/v1/catalog/assets/{id}/sample-data` (defense-in-depth redaction kolom `is_masked` + tag/klasifikasi `pii.sensitive`/`sensitivity.restricted` manual maupun propagated + audit `asset.sample_data_viewed`), `GET/POST/PATCH/DELETE /api/v1/catalog/assets/{id}/sample-queries` (re-ingest auto tidak pernah menghapus `source='manual'`).
 - **Frontend**: tab `Sample Data` (`/table/:fqn/sample-data`), sub-tab `Sample Queries` di tab `SQL` (dengan inline CRUD + `Show in Marketplace` toggle), dan kontrol opt-in Sample Data & Sample Queries di `ServiceEditorDrawer`.
 - **Verify**: worker pytest 95 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM1_SampleDataAndSampleQueries`) ok; frontend lint (0 errors) + tsc + vite build ok.
+
+---
+
+# MILESTONE 2 (AMMAN) — `DQ_CURRENT_SCORE` (dbt Materialized) & Multi-Source Lineage Provenance
+
+Ditambahkan 2026-12-30.
+- **Migration `00023_dq_current_score.sql`**: tabel `dq_current_score` (`asset_id`, `asset_fqn`, `data_product_code`, `dimension`, `score_pct`, `status`, counters `tests_total/passed/failed/warned/error/skipped/not_run`, `run_id`, `source_system` IN `dbt|manual|snowflake_dq_table`, `computed_at`, `synced_at`) + backfill idempotent dari `quality_assertions` existing (`unknown` setara `not_run` tidak menurunkan pembagi `score_pct`). Skrip referensi opsional di `prompts/snowflake_dq_current_score.sql` (tidak dieksekusi). Ditambahkan ke `NukeAssetsTx` & `nuke_test.go`.
+- **Ingestion contract (`api/ingestion-schema.json` + embed copy)**: opsional `dq_scores[]` (`$defs.snowflake_dq_score`) pada `lensadata_snowflake` (tetap menjaga `snowflake_get_lineage`, `snowflake_access_history`, `snowflake_semantic_view`).
+- **Backend (`catalog/dq_score.go`, `catalog/ingest.go`, `catalog/snowflake.go`, `httpapi/dq_scores.go`, `httpapi/fase3.go`, `httpapi/catalog.go`, `routes.go`)**:
+  - `RecomputeDqCurrentScores` dipanggil otomatis di setiap batch `IngestDbtBatch` (aman untuk multi-batch chunking `assets: []`) dan pada `POST /api/v1/quality/assertions` (`source_system='manual'`), sekaligus membersihkan dimensi lama.
+  - `UpsertExternalDqScores` untuk `snowflake_dq_table` tidak pernah menimpa baris `source_system='dbt'`.
+  - Endpoint baru: `GET /api/v1/quality/scores` (paginated, domain-scoped, filter domain/service/asset_id/fqn/data_product_code/dimension/status/source_system/q) dan `GET /api/v1/catalog/assets/{id}/dq-score`.
+  - `GET /api/v1/quality/summary` diperkaya dengan `dq_score_avg_pct` dan `scored_assets_total`.
+  - `buildLineageGraph` kini mengembalikan `edge_sources[]` terurut prioritas (`dbt > snowflake_ddl / snowflake_semantic_view > snowflake_dependency > query_history / snowflake_access_history > snowflake_get_lineage`) pada table & column edges, plus `lineage_meta{sources_available, account_usage_latency_note}`.
+- **Worker (`snowflake_extractor.py`, `snowflake_checkpoint.py`)**: fase opt-in `dq_scores` (`include_dq_scores=False` default, `dq_score_table=""`) dengan `dq_scores.json` di `clear_run()`. Seluruh implementasi Fase 4E–4F (`ACCESS_HISTORY`, `GET_LINEAGE`, watermarks) utuh tanpa regresi.
+- **Frontend**: `quality.tsx` tab switcher `Current Scores (DQ_CURRENT_SCORE)` & `Assertions` dengan KPI strip, `SelectMenu` filters, dan server-side pagination; `asset-detail.tsx` badge & kartu `DQ_CURRENT_SCORE` per dimensi; `lineage-flow.tsx` provenance badges `edge_sources[]`, filter toolbar `All`/`dbt`/`Snowflake`, dan banner info latency `ACCOUNT_USAGE`; `home.tsx` `Avg DQ Score` di Governance Scorecard; `service-editor-drawer.tsx` toggle opt-in `include_dq_scores` + `dq_score_table`.
+- **Verify**: worker pytest 97 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM2_DqCurrentScoreAndLineageProvenance`) ok; frontend lint (0 errors) + tsc + vite build ok.

@@ -882,18 +882,25 @@ type graphColumnDTO struct {
 }
 
 type graphEdgeDTO struct {
-	From       string `json:"from"`
-	To         string `json:"to"`
-	EdgeSource string `json:"edge_source,omitempty"`
+	From        string   `json:"from"`
+	To          string   `json:"to"`
+	EdgeSource  string   `json:"edge_source,omitempty"`
+	EdgeSources []string `json:"edge_sources,omitempty"`
 }
 
 type graphColumnEdgeDTO struct {
-	From       string `json:"from"`
-	FromCol    string `json:"from_column"`
-	To         string `json:"to"`
-	ToCol      string `json:"to_column"`
-	Transform  string `json:"transform"`
-	EdgeSource string `json:"edge_source,omitempty"`
+	From        string   `json:"from"`
+	FromCol     string   `json:"from_column"`
+	To          string   `json:"to"`
+	ToCol       string   `json:"to_column"`
+	Transform   string   `json:"transform"`
+	EdgeSource  string   `json:"edge_source,omitempty"`
+	EdgeSources []string `json:"edge_sources,omitempty"`
+}
+
+type lineageMetaDTO struct {
+	SourcesAvailable        []string `json:"sources_available"`
+	AccountUsageLatencyNote string   `json:"account_usage_latency_note"`
 }
 
 type lineageGraphDTO struct {
@@ -901,6 +908,7 @@ type lineageGraphDTO struct {
 	Edges       []graphEdgeDTO       `json:"edges"`
 	ColumnEdges []graphColumnEdgeDTO `json:"column_edges"`
 	Truncated   bool                 `json:"truncated"`
+	LineageMeta *lineageMetaDTO      `json:"lineage_meta,omitempty"`
 }
 
 const maxGraphNodes = 200
@@ -1050,35 +1058,73 @@ func (s *Server) buildLineageGraph(
 
 	edges := make([]graphEdgeDTO, 0)
 	colEdges := make([]graphColumnEdgeDTO, 0)
+	priority := map[string]int{
+		"dbt":                      5,
+		"snowflake_ddl":            4,
+		"snowflake_semantic_view":  4,
+		"snowflake_dependency":     3,
+		"query_history":            2,
+		"snowflake_access_history": 2,
+		"snowflake_get_lineage":    1,
+	}
+	appendUniqueSource := func(list []string, src string) []string {
+		if src == "" {
+			return list
+		}
+		for _, x := range list {
+			if x == src {
+				return list
+			}
+		}
+		list = append(list, src)
+		// Keep sorted by priority descending, then alphabetically for determinism.
+		for i := len(list) - 1; i > 0; i-- {
+			pi, pj := priority[list[i]], priority[list[i-1]]
+			if pi > pj || (pi == pj && list[i] < list[i-1]) {
+				list[i], list[i-1] = list[i-1], list[i]
+			} else {
+				break
+			}
+		}
+		return list
+	}
+	allSources := make([]string, 0)
 	if len(ids) > 0 {
 		if rows, err := s.pool.Queries.ListLineageEdgesAmongAssets(ctx, ids); err == nil {
 			// Dedupe parallel edges per (from,to): keep the highest-priority source
-			// so the graph never draws duplicate lines.
-			priority := map[string]int{"dbt": 5, "snowflake_ddl": 4, "snowflake_semantic_view": 4, "snowflake_dependency": 3, "query_history": 2, "snowflake_access_history": 2, "snowflake_get_lineage": 1}
+			// as EdgeSource and retain all unique sources in EdgeSources[].
 			idxByPair := map[string]int{}
 			for _, e := range rows {
 				from := uuid.UUID(e.SourceAssetID.Bytes).String()
 				to := uuid.UUID(e.TargetAssetID.Bytes).String()
 				pair := from + ">" + to
 				rank := priority[e.EdgeSource]
+				allSources = appendUniqueSource(allSources, e.EdgeSource)
 				if idx, ok := idxByPair[pair]; ok {
+					edges[idx].EdgeSources = appendUniqueSource(edges[idx].EdgeSources, e.EdgeSource)
 					if rank > priority[edges[idx].EdgeSource] {
 						edges[idx].EdgeSource = e.EdgeSource
 					}
 					continue
 				}
 				idxByPair[pair] = len(edges)
-				edges = append(edges, graphEdgeDTO{From: from, To: to, EdgeSource: e.EdgeSource})
+				edges = append(edges, graphEdgeDTO{
+					From:        from,
+					To:          to,
+					EdgeSource:  e.EdgeSource,
+					EdgeSources: appendUniqueSource(nil, e.EdgeSource),
+				})
 			}
 		}
 		if rows, err := s.pool.Queries.ListLineageColumnEdgesInGraph(ctx, ids); err == nil {
-			priority := map[string]int{"dbt": 5, "snowflake_ddl": 4, "snowflake_semantic_view": 4, "snowflake_dependency": 3, "query_history": 2, "snowflake_access_history": 2, "snowflake_get_lineage": 1}
 			idxByKey := map[string]int{}
 			for _, e := range rows {
 				from := uuid.UUID(e.FromAssetID.Bytes).String()
 				to := uuid.UUID(e.ToAssetID.Bytes).String()
 				key := from + "::" + e.FromColumn + ">" + to + "::" + e.ToColumn
+				allSources = appendUniqueSource(allSources, e.EdgeSource)
 				if idx, ok := idxByKey[key]; ok {
+					colEdges[idx].EdgeSources = appendUniqueSource(colEdges[idx].EdgeSources, e.EdgeSource)
 					if priority[e.EdgeSource] > priority[colEdges[idx].EdgeSource] {
 						colEdges[idx].EdgeSource = e.EdgeSource
 						colEdges[idx].Transform = e.Transform
@@ -1087,18 +1133,23 @@ func (s *Server) buildLineageGraph(
 				}
 				idxByKey[key] = len(colEdges)
 				colEdges = append(colEdges, graphColumnEdgeDTO{
-					From:       from,
-					FromCol:    e.FromColumn,
-					To:         to,
-					ToCol:      e.ToColumn,
-					Transform:  e.Transform,
-					EdgeSource: e.EdgeSource,
+					From:        from,
+					FromCol:     e.FromColumn,
+					To:          to,
+					ToCol:       e.ToColumn,
+					Transform:   e.Transform,
+					EdgeSource:  e.EdgeSource,
+					EdgeSources: appendUniqueSource(nil, e.EdgeSource),
 				})
 			}
 		}
 	}
 
-	return lineageGraphDTO{Nodes: nodes, Edges: edges, ColumnEdges: colEdges, Truncated: truncated}
+	meta := &lineageMetaDTO{
+		SourcesAvailable:        allSources,
+		AccountUsageLatencyNote: "Snowflake ACCOUNT_USAGE views (OBJECT_DEPENDENCIES, QUERY_HISTORY, ACCESS_HISTORY) have typical latency of 45 minutes to 3 hours.",
+	}
+	return lineageGraphDTO{Nodes: nodes, Edges: edges, ColumnEdges: colEdges, Truncated: truncated, LineageMeta: meta}
 }
 
 func lineageDTO(id pgtype.UUID, assetKey, name, assetType string, domainID pgtype.UUID, domainSlug pgtype.Text, domainName pgtype.Text, level int32, scope catalogScope) (lineageNodeDTO, bool) {

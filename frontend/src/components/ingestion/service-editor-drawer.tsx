@@ -43,6 +43,8 @@ type ServiceFormState = {
   sample_timeout_seconds: string
   include_sample_queries: boolean
   sample_queries_per_asset: string
+  include_dq_scores: boolean
+  dq_score_table: string
   include_query_history: boolean
   include_access_history: boolean
   include_get_lineage: boolean
@@ -88,6 +90,8 @@ const emptyForm: ServiceFormState = {
   sample_timeout_seconds: '15',
   include_sample_queries: true,
   sample_queries_per_asset: '5',
+  include_dq_scores: false,
+  dq_score_table: '',
   include_query_history: false,
   include_access_history: false,
   include_get_lineage: false,
@@ -141,6 +145,8 @@ function formFromService(s: Service): ServiceFormState {
     sample_timeout_seconds: num('sample_timeout_seconds', 15),
     include_sample_queries: bool('include_sample_queries', true),
     sample_queries_per_asset: num('sample_queries_per_asset', 5),
+    include_dq_scores: bool('include_dq_scores', false),
+    dq_score_table: str('dq_score_table'),
     include_query_history: bool('include_query_history', false),
     include_access_history: bool('include_access_history', false),
     include_get_lineage: bool('include_get_lineage', false),
@@ -185,6 +191,8 @@ function buildConnectionConfig(f: ServiceFormState): Record<string, unknown> {
     sample_timeout_seconds: Number(f.sample_timeout_seconds) || 15,
     include_sample_queries: f.include_sample_queries,
     sample_queries_per_asset: Number(f.sample_queries_per_asset) || 5,
+    include_dq_scores: f.include_dq_scores,
+    dq_score_table: f.dq_score_table.trim(),
     include_query_history: f.include_query_history,
     include_access_history: f.include_access_history,
     include_get_lineage: f.include_get_lineage,
@@ -875,6 +883,24 @@ export function ServiceEditorDrawer({
                               onChange={(e) => set('sample_queries_per_asset', e.target.value)}
                               inputMode="numeric"
                               className="h-9 w-28"
+                            />
+                          </Field>
+                        </div>
+                      )}
+                      <ToggleRow
+                        label="Include External Snowflake DQ Scores (Opt-in)"
+                        description="Optional supplemental DQ scores from a Snowflake table (dbt remains the primary source of truth and is never overwritten)."
+                        checked={form.include_dq_scores}
+                        onChange={(v) => set('include_dq_scores', v)}
+                      />
+                      {form.include_dq_scores && (
+                        <div className="py-2.5 pl-3">
+                          <Field label="DQ Score Table (DB.SCHEMA.TABLE)" hint="e.g. DEV_ENT_AMMAN_DATA.DBT_TEST__AUDIT.DQ_CURRENT_SCORE">
+                            <Input
+                              value={form.dq_score_table}
+                              onChange={(e) => set('dq_score_table', e.target.value)}
+                              placeholder="DB.SCHEMA.DQ_CURRENT_SCORE"
+                              className="h-9 font-mono text-xs"
                             />
                           </Field>
                         </div>

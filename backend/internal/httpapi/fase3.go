@@ -847,11 +847,28 @@ func (s *Server) qualitySummaryResponse(r *http.Request, w http.ResponseWriter, 
 		byDimension = append(byDimension, map[string]any{"dimension": d.Dimension, "count": d.Count})
 	}
 	blocking, _ := s.pool.Queries.QualityBlockingCount(ctx, f.blockingParams(scope))
+	avgRow, avgErr := s.pool.Queries.GetDqScoreAverageSummary(ctx, sqlcdb.GetDqScoreAverageSummaryParams{
+		IncludeAll: scope.includeAll,
+		DomainIds:  scope.domainIDs,
+		DomainSlug: f.DomainSlug,
+		Service:    f.Service,
+		AssetID:    f.AssetID,
+	})
+	var dqScoreAvgPct *float64
+	scoredAssetsTotal := 0
+	if avgErr == nil {
+		scoredAssetsTotal = int(avgRow.ScoredAssetsTotal)
+		if avgRow.HasAvg {
+			v := avgRow.AvgScorePct
+			dqScoreAvgPct = &v
+		}
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"total": total, "pass": counts["pass"], "fail": counts["fail"], "warn": counts["warn"],
 		"error": counts["error"], "skipped": counts["skipped"], "not_run": counts["not_run"],
 		"unknown": counts["unknown"], "pass_rate_pct": passRate,
 		"blocking_total": int(blocking), "by_dimension": byDimension,
+		"dq_score_avg_pct": dqScoreAvgPct, "scored_assets_total": scoredAssetsTotal,
 	})
 }
 
@@ -1016,6 +1033,10 @@ func (s *Server) handleQualityAssertionCreate(w http.ResponseWriter, r *http.Req
 	})
 	if err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to save assertion")
+		return
+	}
+	if _, dqErr := catalog.RecomputeDqCurrentScores(ctx, tx, []pgtype.UUID{pgUUID(assetID)}, "", "manual"); dqErr != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to recompute DQ score")
 		return
 	}
 	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "quality.assertion.created", "catalog_asset", assetID.String(), map[string]any{"assertion_id": uuidString(row.ID), "name": req.Name}))

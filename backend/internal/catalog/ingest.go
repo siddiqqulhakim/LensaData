@@ -126,13 +126,15 @@ type DbtEdge struct {
 }
 
 type batchSummary struct {
-	Assets int `json:"assets"`
-	Edges  int `json:"edges"`
+	Assets   int `json:"assets"`
+	Edges    int `json:"edges"`
+	DqScores int `json:"dq_scores,omitempty"`
 }
 
 type runSummary struct {
-	Batches    map[string]batchSummary `json:"batches"`
-	BatchTotal int                     `json:"batch_total"`
+	Batches          map[string]batchSummary `json:"batches"`
+	BatchTotal       int                     `json:"batch_total"`
+	DqScoresUpserted int                     `json:"dq_scores_upserted,omitempty"`
 }
 
 // IngestResult counts what was processed in a single batch.
@@ -141,6 +143,7 @@ type IngestResult struct {
 	EdgesUpserted       int
 	ColumnEdgesUpserted int
 	AssertionsUpserted  int
+	DqScoresUpserted    int
 }
 
 
@@ -375,11 +378,13 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 
 	assetsProcessed := 0
 	enrichedApplied := 0
+	touchedAssetIDs := make([]pgtype.UUID, 0, len(facet.Assets)+len(facet.QualityAssertions))
 	for _, a := range facet.Assets {
 		id, err := upsertAsset(ctx, q, a, explicitService, resolveDomain, "dbt")
 		if err != nil {
 			return IngestResult{}, fmt.Errorf("upsert asset %q: %w", a.AssetKey, err)
 		}
+		touchedAssetIDs = append(touchedAssetIDs, id)
 		// Count enriched assets: a dbt asset that existed with a Snowflake origin
 		// (or already had Snowflake structural metadata) is enriched by this ingest.
 		if existingOrigin, oerr := q.GetCatalogAssetOriginsByID(ctx, id); oerr == nil {
@@ -581,16 +586,29 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 		}); aerr != nil {
 			return IngestResult{}, fmt.Errorf("upsert quality assertion: %w", aerr)
 		}
+		touchedAssetIDs = append(touchedAssetIDs, assetID)
 		assertionsProcessed++
 	}
 
+	// --- materialize DQ_CURRENT_SCORE (idempotent across chunked dbt batches) ---
+	dqScoresUpserted := 0
+	if len(touchedAssetIDs) > 0 {
+		n, dqErr := RecomputeDqCurrentScores(ctx, tx, touchedAssetIDs, runID, "dbt")
+		if dqErr != nil {
+			return IngestResult{}, fmt.Errorf("recompute dq_current_score: %w", dqErr)
+		}
+		dqScoresUpserted = n
+	}
+
 	// --- finalize run summary ---
-	summary.Batches[strconv.Itoa(facet.BatchIndex)] = batchSummary{Assets: assetsProcessed, Edges: edgesProcessed}
-	totalAssets, totalEdges := 0, 0
+	summary.Batches[strconv.Itoa(facet.BatchIndex)] = batchSummary{Assets: assetsProcessed, Edges: edgesProcessed, DqScores: dqScoresUpserted}
+	totalAssets, totalEdges, totalDqScores := 0, 0, 0
 	for _, b := range summary.Batches {
 		totalAssets += b.Assets
 		totalEdges += b.Edges
+		totalDqScores += b.DqScores
 	}
+	summary.DqScoresUpserted = totalDqScores
 
 	status := "running"
 	var finishedAt pgtype.Timestamptz
@@ -613,7 +631,7 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 		return IngestResult{}, fmt.Errorf("update ingestion run: %w", err)
 	}
 
-	return IngestResult{AssetsUpserted: assetsProcessed, EdgesUpserted: edgesProcessed, ColumnEdgesUpserted: columnEdgesProcessed, AssertionsUpserted: assertionsProcessed}, nil
+	return IngestResult{AssetsUpserted: assetsProcessed, EdgesUpserted: edgesProcessed, ColumnEdgesUpserted: columnEdgesProcessed, AssertionsUpserted: assertionsProcessed, DqScoresUpserted: dqScoresUpserted}, nil
 }
 
 func normalizeKey(key string) (string, error) {

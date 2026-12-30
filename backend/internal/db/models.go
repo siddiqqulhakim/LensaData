@@ -236,6 +236,27 @@ type Domain struct {
 	UpdatedAt            pgtype.Timestamptz `json:"updated_at"`
 }
 
+type DqCurrentScore struct {
+	ID              pgtype.UUID        `json:"id"`
+	AssetID         pgtype.UUID        `json:"asset_id"`
+	AssetFqn        string             `json:"asset_fqn"`
+	DataProductCode pgtype.Text        `json:"data_product_code"`
+	Dimension       string             `json:"dimension"`
+	ScorePct        pgtype.Numeric     `json:"score_pct"`
+	Status          string             `json:"status"`
+	TestsTotal      int32              `json:"tests_total"`
+	TestsPassed     int32              `json:"tests_passed"`
+	TestsFailed     int32              `json:"tests_failed"`
+	TestsWarned     int32              `json:"tests_warned"`
+	TestsError      int32              `json:"tests_error"`
+	TestsSkipped    int32              `json:"tests_skipped"`
+	TestsNotRun     int32              `json:"tests_not_run"`
+	RunID           pgtype.Text        `json:"run_id"`
+	SourceSystem    string             `json:"source_system"`
+	ComputedAt      pgtype.Timestamptz `json:"computed_at"`
+	SyncedAt        pgtype.Timestamptz `json:"synced_at"`
+}
+
 type IngestionRun struct {
 	ID                  pgtype.UUID        `json:"id"`
 	SourceType          string             `json:"source_type"`

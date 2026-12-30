@@ -1243,6 +1243,94 @@
           "items": {
             "$ref": "#/$defs/snowflake_column_edge"
           }
+        },
+        "dq_scores": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "$ref": "#/$defs/snowflake_dq_score"
+          }
+        }
+      }
+    },
+    "snowflake_dq_score": {
+      "type": "object",
+      "required": [
+        "asset_fqn",
+        "dimension",
+        "status"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asset_fqn": {
+          "type": "string",
+          "minLength": 1
+        },
+        "data_product_code": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "dimension": {
+          "type": "string",
+          "minLength": 1
+        },
+        "score_pct": {
+          "type": [
+            "number",
+            "null"
+          ]
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "pass",
+            "warn",
+            "fail",
+            "error",
+            "not_run"
+          ]
+        },
+        "tests_total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tests_passed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tests_failed": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tests_warned": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tests_error": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tests_skipped": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "tests_not_run": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "run_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "computed_at": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },

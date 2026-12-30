@@ -1035,6 +1035,31 @@ paths:
                 $ref: '#/components/schemas/QualitySummary'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /quality/scores:
+    get:
+      tags: [Quality]
+      summary: Materialized current data quality scores (DQ_CURRENT_SCORE)
+      parameters:
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: service, in: query, schema: { type: string } }
+        - { name: asset_id, in: query, schema: { type: string, format: uuid } }
+        - { name: fqn, in: query, schema: { type: string } }
+        - { name: data_product_code, in: query, schema: { type: string } }
+        - { name: dimension, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [pass, warn, fail, error, not_run] } }
+        - { name: source_system, in: query, schema: { type: string, enum: [dbt, manual, snowflake_dq_table] } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200':
+          description: Paginated DQ current scores
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DqScoreListResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /catalog/assets/{id}/quality-summary:
     get:
       tags: [Quality]
@@ -1050,6 +1075,22 @@ paths:
                 $ref: '#/components/schemas/QualitySummary'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
+  /catalog/assets/{id}/dq-score:
+    get:
+      tags: [Quality]
+      summary: Materialized DQ_CURRENT_SCORE detail for one asset (overall + by dimension)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Asset DQ score
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetDqScoreResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
 
   /catalog/assets/{id}/profile:
     get:
@@ -2523,7 +2564,12 @@ components:
                 format: uuid
               edge_source:
                 type: string
-                description: Winning edge source after dedupe (dbt > snowflake_ddl > snowflake_dependency > query_history)
+                description: Winning edge source after dedupe (dbt > snowflake_ddl / snowflake_semantic_view > snowflake_dependency > query_history / snowflake_access_history > snowflake_get_lineage)
+              edge_sources:
+                type: array
+                items:
+                  type: string
+                description: All distinct provenance sources supporting this edge, ordered by priority
         column_edges:
           type: array
           items:
@@ -2544,8 +2590,21 @@ components:
                 type: string
               edge_source:
                 type: string
+              edge_sources:
+                type: array
+                items:
+                  type: string
         truncated:
           type: boolean
+        lineage_meta:
+          type: object
+          properties:
+            sources_available:
+              type: array
+              items:
+                type: string
+            account_usage_latency_note:
+              type: string
     GraphNode:
       type: object
       required: [id, asset_key, name, asset_type, level, columns]
@@ -3067,6 +3126,8 @@ components:
         unknown: { type: integer }
         pass_rate_pct: { type: number }
         blocking_total: { type: integer }
+        dq_score_avg_pct: { type: number, nullable: true }
+        scored_assets_total: { type: integer }
         by_dimension:
           type: array
           items:
@@ -3074,6 +3135,57 @@ components:
             properties:
               dimension: { type: string }
               count: { type: integer }
+    DqCurrentScore:
+      type: object
+      required: [id, asset_id, asset_fqn, dimension, status, tests_total, tests_passed, tests_failed, tests_warned, tests_error, tests_skipped, tests_not_run, source_system, computed_at, synced_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        asset_fqn: { type: string }
+        asset_name: { type: string }
+        service_name: { type: string }
+        domain_slug: { type: string, nullable: true }
+        domain_name: { type: string, nullable: true }
+        data_product_code: { type: string, nullable: true }
+        dimension: { type: string }
+        score_pct: { type: number, nullable: true }
+        status: { type: string, enum: [pass, warn, fail, error, not_run] }
+        tests_total: { type: integer }
+        tests_passed: { type: integer }
+        tests_failed: { type: integer }
+        tests_warned: { type: integer }
+        tests_error: { type: integer }
+        tests_skipped: { type: integer }
+        tests_not_run: { type: integer }
+        run_id: { type: string, nullable: true }
+        source_system: { type: string, enum: [dbt, manual, snowflake_dq_table] }
+        computed_at: { type: string, format: date-time }
+        synced_at: { type: string, format: date-time }
+    DqScoreListResponse:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DqCurrentScore'
+        total: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
+    AssetDqScoreResponse:
+      type: object
+      required: [asset_id, fqn, by_dimension, source_system_priority]
+      properties:
+        asset_id: { type: string, format: uuid }
+        fqn: { type: string }
+        overall:
+          $ref: '#/components/schemas/DqCurrentScore'
+          nullable: true
+        by_dimension:
+          type: array
+          items:
+            $ref: '#/components/schemas/DqCurrentScore'
+        source_system_priority: { type: string }
 
     AssetProfile:
       type: object

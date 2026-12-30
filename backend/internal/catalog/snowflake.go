@@ -32,6 +32,7 @@ type SnowflakeFacet struct {
 	Assets           []SnowflakeAsset      `json:"assets"`
 	Edges            []SnowflakeEdge       `json:"edges"`
 	ColumnEdges      []SnowflakeColumnEdge `json:"column_edges"`
+	DqScores         []SnowflakeDqScore    `json:"dq_scores"`
 	Warnings         []string              `json:"warnings"`
 }
 
@@ -194,6 +195,7 @@ type SnowflakeIngestResult struct {
 	GrantsUpserted        int
 	SampledAssets         int
 	SampleQueriesUpserted int
+	DqScoresUpserted      int
 	EdgesUpserted         int
 	ColumnEdgesUpserted   int
 	Warnings              []string
@@ -275,6 +277,15 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 	}
 	res.Warnings = append(res.Warnings, facet.Warnings...)
 	_ = prevWarnings
+
+	// --- optional external Snowflake DQ scores (opt-in default OFF; never overwrites dbt) ---
+	if len(facet.DqScores) > 0 {
+		dqN, dqErr := UpsertExternalDqScores(ctx, tx, runID, facet.DqScores)
+		if dqErr != nil {
+			return SnowflakeIngestResult{}, fmt.Errorf("upsert snowflake dq scores: %w", dqErr)
+		}
+		res.DqScoresUpserted += dqN
+	}
 
 	// --- lineage edges (snowflake_ddl / snowflake_dependency; never touches dbt edges) ---
 	var propagateTargets []pgtype.UUID

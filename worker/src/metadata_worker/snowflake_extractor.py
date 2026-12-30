@@ -1896,6 +1896,70 @@ def _extract_sample_data(
     return sampled, skipped
 
 
+def extract_dq_current_scores(
+    cur,
+    cfg: dict[str, Any],
+    service_name: str,
+    warnings: list[str],
+) -> list[dict[str, Any]]:
+    """Optional opt-in reader (include_dq_scores=False default) for an external Snowflake DQ score table."""
+    if not _as_bool(cfg.get("include_dq_scores"), False):
+        return []
+    table_ref = _norm(cfg.get("dq_score_table"))
+    if not table_ref:
+        return []
+    parts = _unquote_fqn_parts(table_ref)
+    if len(parts) < 3:
+        warnings.append(f"dq_score_table {table_ref!r} must be DB.SCHEMA.TABLE; skipped")
+        return []
+    quoted_table = ".".join(f'"{_quote_ident(p)}"' for p in parts[-3:])
+    svc = (service_name or "snowflake").strip().lower()
+    try:
+        cur.execute(f"SELECT * FROM {quoted_table} LIMIT 2000")
+        rows = _rows_as_dicts(cur)
+    except Exception as exc:  # noqa: BLE001 - optional
+        warnings.append(f"DQ score table {table_ref} unavailable: {_sanitize_error(str(exc))}")
+        return []
+
+    out: list[dict[str, Any]] = []
+    for r in rows:
+        raw_fqn = _norm(r.get("asset_fqn") or r.get("model_fqn") or r.get("fqn"))
+        if not raw_fqn:
+            continue
+        fqn_parts = _unquote_fqn_parts(raw_fqn)
+        if len(fqn_parts) == 3:
+            asset_fqn = build_fqn(svc, fqn_parts[0], fqn_parts[1], fqn_parts[2])
+        elif len(fqn_parts) == 4:
+            asset_fqn = ".".join(p.lower() for p in fqn_parts)
+        else:
+            continue
+        dim = _norm(r.get("dimension")).lower() or "overall"
+        st = _norm(r.get("status")).lower()
+        if st not in ("pass", "warn", "fail", "error", "not_run"):
+            st = "not_run"
+        raw_score = r.get("score_pct")
+        score_val = round(float(raw_score), 2) if isinstance(raw_score, (int, float, Decimal)) else None
+        out.append(
+            {
+                "asset_fqn": asset_fqn,
+                "data_product_code": _norm(r.get("data_product_code")) or None,
+                "dimension": dim,
+                "score_pct": score_val,
+                "status": st,
+                "tests_total": int(r.get("tests_total") or 0),
+                "tests_passed": int(r.get("tests_passed") or 0),
+                "tests_failed": int(r.get("tests_failed") or 0),
+                "tests_warned": int(r.get("tests_warned") or 0),
+                "tests_error": int(r.get("tests_error") or 0),
+                "tests_skipped": int(r.get("tests_skipped") or 0),
+                "tests_not_run": int(r.get("tests_not_run") or 0),
+                "run_id": _norm(r.get("run_id")) or None,
+                "computed_at": _iso(r.get("computed_at")) or None,
+            }
+        )
+    return out
+
+
 def _extract_sample_queries(
     cur,
     cfg: dict[str, Any],
@@ -3417,6 +3481,7 @@ def build_snowflake_events(
     finalize: bool = True,
     policies_included: bool = False,
     grants_included: bool = False,
+    dq_scores: list[dict[str, Any]] | None = None,
     batch_offset: int = 0,
     batch_total: int | None = None,
 ) -> list[dict[str, Any]]:
@@ -3539,6 +3604,7 @@ def build_snowflake_events(
                         "assets": facet["assets"],
                         "edges": facet["edges"],
                         "column_edges": facet["column_edges"],
+                        "dq_scores": list(dq_scores or []) if is_last else [],
                         "warnings": warns if is_last else [],
                     }
                 },
@@ -3826,6 +3892,7 @@ def _run_ingest_snowflake_stateful(
         objects: list[dict[str, Any]] = ckpt.load_json(run_id, "objects.json", []) or []
         sv_edges: list[dict[str, Any]] = ckpt.load_json(run_id, "sv_edges.json", []) or []
         dep_edges: list[dict[str, Any]] = ckpt.load_json(run_id, "deps.json", []) or []
+        dq_scores: list[dict[str, Any]] = ckpt.load_json(run_id, "dq_scores.json", []) or []
         policies_ok: bool = bool(progress.get("policies_ok", False))
         grants_ok: bool = bool(progress.get("grants_ok", False))
         gl_cached = ckpt.load_json(run_id, "get_lineage.json", {}) or {}
@@ -3976,6 +4043,14 @@ def _run_ingest_snowflake_stateful(
                     _mark("object_dependencies", dependencies_total=len(dep_edges))
                 else:
                     log_event("phase_resumed", "info", phase="object_dependencies", edges=len(dep_edges))
+
+                if _as_bool(cfg.get("include_dq_scores"), False) and "dq_scores" not in phases:
+                    t0 = time.monotonic()
+                    dq_scores = extract_dq_current_scores(cur, cfg, prefix, warnings)
+                    log_event("phase_done", "info", phase="dq_scores", count=len(dq_scores),
+                              duration_ms=round((time.monotonic() - t0) * 1000, 1))
+                    ckpt.save_json(run_id, "dq_scores.json", dq_scores)
+                    _mark("dq_scores", dq_scores_total=len(dq_scores))
             finally:
                 try:
                     conn.close()
@@ -4322,6 +4397,7 @@ def _run_ingest_snowflake_stateful(
                 finalize=total_qh_batches == 0,
                 policies_included=policies_ok,
                 grants_included=grants_ok,
+                dq_scores=dq_scores if total_qh_batches == 0 else None,
             )
             all_events = list(snow_events)
             if total_qh_batches > 0:
@@ -4350,6 +4426,7 @@ def _run_ingest_snowflake_stateful(
                             "assets": [],
                             "edges": [],
                             "column_edges": [],
+                            "dq_scores": dq_scores,
                             "warnings": warnings,
                         }
                     },

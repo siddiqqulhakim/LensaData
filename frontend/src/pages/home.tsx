@@ -51,6 +51,12 @@ export default function HomePage() {
     enabled: canRead,
     retry: false,
   })
+  const qualitySummary = useQuery({
+    queryKey: ['dashboard-quality-summary'],
+    queryFn: () => api.qualitySummary(),
+    enabled: canRead,
+    retry: false,
+  })
 
   const domainCounts = useMemo(() => {
     const counts: Record<string, number> = {}
@@ -74,6 +80,12 @@ export default function HomePage() {
         { label: 'With Owner', value: `${scorecard.data.with_owner_pct}%`, pct: scorecard.data.with_owner_pct, note: 'Effective owner' },
         { label: 'With Steward', value: `${scorecard.data.with_steward_pct}%`, pct: scorecard.data.with_steward_pct, note: 'Effective steward' },
         { label: 'Verified', value: `${scorecard.data.verified_pct}%`, pct: scorecard.data.verified_pct, note: 'Certified assets' },
+        {
+          label: 'Avg DQ Score',
+          value: qualitySummary.data?.dq_score_avg_pct != null ? `${Math.round(qualitySummary.data.dq_score_avg_pct)}%` : '—',
+          pct: qualitySummary.data?.dq_score_avg_pct ?? null,
+          note: `${qualitySummary.data?.scored_assets_total ?? 0} scored assets`,
+        },
         { label: 'PII Assets', value: String(scorecard.data.pii_assets_count), pct: null, note: 'PII tagged assets' },
         { label: 'Approved Terms', value: String(scorecard.data.approved_terms_count), pct: null, note: 'Active glossary' },
         { label: 'Pending Approvals', value: String(scorecard.data.pending_approvals_count), pct: null, note: 'Awaiting review' },
@@ -97,7 +109,7 @@ export default function HomePage() {
             <CardTitle className="text-base">Governance Scorecard</CardTitle>
           </CardHeader>
           <CardContent>
-            <div className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4 lg:grid-cols-7">
+            <div className="grid grid-cols-2 gap-x-4 gap-y-5 sm:grid-cols-4 lg:grid-cols-8">
               {scoreMetrics.map((m) => (
                 <div key={m.label} className="flex flex-col">
                   <div className="text-xs text-slate-500">{m.label}</div>
