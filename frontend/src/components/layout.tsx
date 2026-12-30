@@ -30,13 +30,13 @@ import { cn } from '@/lib/utils'
 
 const navItems = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/marketplace', label: 'Marketplace', icon: Store },
   { to: '/explore', label: 'Explore', icon: Compass },
-  { to: '/domains', label: 'Domains', icon: Database },
   { to: '/quality', label: 'Data Quality', icon: BarChart3 },
+  { to: '/marketplace', label: 'Marketplace', icon: Store },
 ]
 
 const governItems = [
+  { to: '/domains', label: 'Domains', icon: Database },
   { to: '/glossary', label: 'Glossary', icon: BookOpen },
   { to: '/tags', label: 'Tags', icon: Tags },
   { to: '/approvals', label: 'Approvals', icon: GitPullRequest },
