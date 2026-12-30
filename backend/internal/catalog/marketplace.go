@@ -251,6 +251,22 @@ func UpsertSnowflakeMarketplaceListings(
 			}
 			seenAssets[key] = struct{}{}
 			assetID, aerr := q.GetCatalogAssetIDByKeyLower(ctx, key)
+			resolvedFQN := key
+			if aerr != nil && errors.Is(aerr, pgx.ErrNoRows) {
+				// Fallback: match by (database, schema, name) in case the listing references an asset under another service prefix.
+				parts := strings.Split(key, ".")
+				if len(parts) >= 3 {
+					if hit, ferr := q.FindCatalogAssetIDByDbSchemaName(ctx, sqlcdb.FindCatalogAssetIDByDbSchemaNameParams{
+						DatabaseName: parts[len(parts)-3],
+						SchemaName:   parts[len(parts)-2],
+						Name:         parts[len(parts)-1],
+					}); ferr == nil {
+						assetID = hit.ID
+						resolvedFQN = hit.AssetKey
+						aerr = nil
+					}
+				}
+			}
 			if aerr != nil {
 				if errors.Is(aerr, pgx.ErrNoRows) {
 					warnings = append(warnings, fmt.Sprintf("marketplace listing %s: member asset %s not found in catalog yet", globalName, key))
@@ -261,7 +277,7 @@ func UpsertSnowflakeMarketplaceListings(
 			if _, uerr := q.UpsertDataProductAsset(ctx, sqlcdb.UpsertDataProductAssetParams{
 				ProductID:     row.ID,
 				AssetID:       assetID,
-				AssetFqn:      key,
+				AssetFqn:      resolvedFQN,
 				Role:          "primary",
 				LastSeenRunID: runID,
 			}); uerr != nil {

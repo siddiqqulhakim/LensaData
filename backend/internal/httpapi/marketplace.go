@@ -493,6 +493,14 @@ func (s *Server) handleGetMarketplaceProduct(w http.ResponseWriter, r *http.Requ
 	}
 	dictIdx := map[string]int{}
 	dictionary := make([]MarketplaceDictionaryAsset, 0)
+	knownAssetKeys := map[string]bool{}
+	for _, a := range assets {
+		knownAssetKeys[strings.ToLower(a.FQN)] = true
+		parts := strings.Split(strings.ToLower(a.FQN), ".")
+		if len(parts) >= 3 {
+			knownAssetKeys[strings.Join(parts[len(parts)-3:], ".")] = true
+		}
+	}
 	for _, c := range colRows {
 		aid := uuid.UUID(c.AssetID.Bytes).String()
 		idx, exists := dictIdx[aid]
@@ -519,6 +527,9 @@ func (s *Server) handleGetMarketplaceProduct(w http.ResponseWriter, r *http.Requ
 			GlossaryTerms: terms,
 		})
 	}
+
+	// Merge safe Snowflake listing manifest.data_dictionary objects/columns when not yet resolved in catalog_assets.
+	mergeManifestDataDictionary(prod.Manifest, knownAssetKeys, &assets, &dictionary)
 
 	// 3. DQ Metrics (from dq_current_score; deduplicate source_system per asset+dimension by dbt > manual > snowflake_dq_table)
 	dqRows, _ := s.pool.Queries.ListMarketplaceProductDqScores(ctx, prod.ID)
@@ -1025,4 +1036,155 @@ func (s *Server) handleGetMarketplaceProductSampleData(w http.ResponseWriter, r 
 		"product_slug": prod.Slug,
 		"assets":       out,
 	})
+}
+
+// mergeManifestDataDictionary extracts consumer-safe object & column metadata from
+// Snowflake's listing data_dictionary (stored inside data_products.manifest) when
+// featured objects are not yet mounted/scanned in catalog_assets. Never exposes
+// raw DDL, code, or grants.
+func mergeManifestDataDictionary(
+	rawManifest []byte,
+	knownAssetKeys map[string]bool,
+	assets *[]MarketplaceProductAsset,
+	dictionary *[]MarketplaceDictionaryAsset,
+) {
+	if len(rawManifest) == 0 {
+		return
+	}
+	var manifest map[string]any
+	if err := json.Unmarshal(rawManifest, &manifest); err != nil {
+		return
+	}
+	dd, ok := manifest["data_dictionary"].(map[string]any)
+	if !ok || len(dd) == 0 {
+		return
+	}
+
+	strVal := func(m map[string]any, keys ...string) string {
+		for _, k := range keys {
+			if v, exists := m[k]; exists && v != nil {
+				if s, ok := v.(string); ok && strings.TrimSpace(s) != "" {
+					return strings.TrimSpace(s)
+				}
+			}
+		}
+		return ""
+	}
+
+	var objLists []struct {
+		defaultDB string
+		list      []any
+	}
+	if featured, ok := dd["featured"].(map[string]any); ok {
+		if objs, ok := featured["objects"].([]any); ok {
+			objLists = append(objLists, struct {
+				defaultDB string
+				list      []any
+			}{defaultDB: strVal(featured, "database", "database_name"), list: objs})
+		}
+	}
+	if objs, ok := dd["objects"].([]any); ok {
+		objLists = append(objLists, struct {
+			defaultDB string
+			list      []any
+		}{defaultDB: strVal(dd, "database", "database_name"), list: objs})
+	}
+
+	seenDict := map[string]bool{}
+	for _, d := range *dictionary {
+		seenDict[strings.ToLower(d.AssetFQN)] = true
+		parts := strings.Split(strings.ToLower(d.AssetFQN), ".")
+		if len(parts) >= 3 {
+			seenDict[strings.Join(parts[len(parts)-3:], ".")] = true
+		}
+	}
+
+	for _, group := range objLists {
+		for _, rawObj := range group.list {
+			obj, ok := rawObj.(map[string]any)
+			if !ok {
+				continue
+			}
+			db := strVal(obj, "database", "database_name")
+			if db == "" {
+				db = group.defaultDB
+			}
+			sch := strVal(obj, "schema", "schema_name")
+			name := strVal(obj, "name", "object_name", "table_name")
+			if name == "" {
+				continue
+			}
+			parts := make([]string, 0, 3)
+			if db != "" {
+				parts = append(parts, strings.ToLower(db))
+			}
+			if sch != "" {
+				parts = append(parts, strings.ToLower(sch))
+			}
+			parts = append(parts, strings.ToLower(name))
+			fqn := strings.Join(parts, ".")
+			if seenDict[fqn] {
+				continue
+			}
+			seenDict[fqn] = true
+
+			domainType := strings.ToLower(strVal(obj, "domain", "type", "object_type"))
+			switch domainType {
+			case "semantic view", "semantic_view":
+				domainType = "semantic_view"
+			case "view", "materialized view":
+				domainType = "view"
+			default:
+				domainType = "table"
+			}
+			desc := strVal(obj, "description", "comment")
+
+			if !knownAssetKeys[fqn] {
+				knownAssetKeys[fqn] = true
+				*assets = append(*assets, MarketplaceProductAsset{
+					ID:          "",
+					FQN:         fqn,
+					Name:        name,
+					AssetType:   domainType,
+					Platform:    "snowflake",
+					Role:        "reference",
+					Description: desc,
+					DqStatus:    "not_run",
+				})
+			}
+
+			cols := make([]marketplaceDictionaryColumn, 0)
+			if rawCols, ok := obj["columns"].([]any); ok {
+				for _, rc := range rawCols {
+					cm, ok := rc.(map[string]any)
+					if !ok {
+						continue
+					}
+					cname := strVal(cm, "name", "column_name")
+					if cname == "" {
+						continue
+					}
+					var dt *string
+					if dts := strVal(cm, "data_type", "type"); dts != "" {
+						dt = &dts
+					}
+					cols = append(cols, marketplaceDictionaryColumn{
+						Name:          cname,
+						DataType:      dt,
+						Description:   strVal(cm, "description", "comment"),
+						IsPrimaryKey:  false,
+						IsMasked:      false,
+						GlossaryTerms: []marketplaceGlossaryTermRef{},
+					})
+				}
+			}
+
+			*dictionary = append(*dictionary, MarketplaceDictionaryAsset{
+				AssetID:   "",
+				AssetFQN:  fqn,
+				AssetName: name,
+				Columns:   cols,
+			})
+		}
+	}
 }

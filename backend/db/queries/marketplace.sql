@@ -117,7 +117,16 @@ WHERE product_id = @product_id::uuid
 WITH product_stats AS (
     SELECT
         dp.id AS product_id,
-        COUNT(DISTINCT dpa.asset_id)::int AS asset_count,
+        GREATEST(
+            COUNT(DISTINCT dpa.asset_id)::int,
+            CASE
+                WHEN jsonb_typeof(dp.manifest->'data_dictionary'->'featured'->'objects') = 'array'
+                    THEN jsonb_array_length(dp.manifest->'data_dictionary'->'featured'->'objects')
+                WHEN jsonb_typeof(dp.manifest->'data_dictionary'->'objects') = 'array'
+                    THEN jsonb_array_length(dp.manifest->'data_dictionary'->'objects')
+                ELSE 0
+            END::int
+        )::int AS asset_count,
         COALESCE(ROUND(AVG(best_dq.score_pct)::numeric, 2), 0)::float8 AS dq_overall_score_pct,
         (COUNT(best_dq.score_pct) > 0)::bool AS has_dq_score,
         CASE
@@ -226,13 +235,22 @@ WHERE (@include_stale::bool OR dp.deleted_in_source_at IS NULL)
       OR dp.global_name ILIKE '%' || sqlc.narg(q)::text || '%'
   );
 
+-- name: FindCatalogAssetIDByDbSchemaName :one
+SELECT id, asset_key
+FROM catalog_assets
+WHERE lower(database_name) = lower(@database_name::text)
+  AND lower(schema_name) = lower(@schema_name::text)
+  AND lower(name) = lower(@name::text)
+ORDER BY updated_at DESC
+LIMIT 1;
+
 -- name: GetMarketplaceProductBySlug :one
 SELECT
     dp.id, dp.service_id, dp.source_system, dp.global_name, dp.listing_name, dp.slug,
     dp.title, dp.subtitle, dp.description, dp.state, dp.distribution,
     dp.owner_name, dp.approver_contact, dp.support_contact, dp.share_name,
     dp.domain_id, d.slug AS domain_slug, d.name AS domain_name,
-    dp.categories, dp.business_needs, dp.data_attributes, dp.target_accounts,
+    dp.categories, dp.business_needs, dp.data_attributes, dp.target_accounts, dp.manifest,
     dp.visibility, dp.published_on, dp.source_updated_at, dp.deleted_in_source_at,
     dp.created_at, dp.updated_at
 FROM data_products dp

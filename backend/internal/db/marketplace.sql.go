@@ -154,13 +154,41 @@ func (q *Queries) DeriveDataProductDomain(ctx context.Context, productID pgtype.
 	return domain_id, err
 }
 
+const findCatalogAssetIDByDbSchemaName = `-- name: FindCatalogAssetIDByDbSchemaName :one
+SELECT id, asset_key
+FROM catalog_assets
+WHERE lower(database_name) = lower($1::text)
+  AND lower(schema_name) = lower($2::text)
+  AND lower(name) = lower($3::text)
+ORDER BY updated_at DESC
+LIMIT 1
+`
+
+type FindCatalogAssetIDByDbSchemaNameParams struct {
+	DatabaseName string `json:"database_name"`
+	SchemaName   string `json:"schema_name"`
+	Name         string `json:"name"`
+}
+
+type FindCatalogAssetIDByDbSchemaNameRow struct {
+	ID       pgtype.UUID `json:"id"`
+	AssetKey string      `json:"asset_key"`
+}
+
+func (q *Queries) FindCatalogAssetIDByDbSchemaName(ctx context.Context, arg FindCatalogAssetIDByDbSchemaNameParams) (FindCatalogAssetIDByDbSchemaNameRow, error) {
+	row := q.db.QueryRow(ctx, findCatalogAssetIDByDbSchemaName, arg.DatabaseName, arg.SchemaName, arg.Name)
+	var i FindCatalogAssetIDByDbSchemaNameRow
+	err := row.Scan(&i.ID, &i.AssetKey)
+	return i, err
+}
+
 const getMarketplaceProductBySlug = `-- name: GetMarketplaceProductBySlug :one
 SELECT
     dp.id, dp.service_id, dp.source_system, dp.global_name, dp.listing_name, dp.slug,
     dp.title, dp.subtitle, dp.description, dp.state, dp.distribution,
     dp.owner_name, dp.approver_contact, dp.support_contact, dp.share_name,
     dp.domain_id, d.slug AS domain_slug, d.name AS domain_name,
-    dp.categories, dp.business_needs, dp.data_attributes, dp.target_accounts,
+    dp.categories, dp.business_needs, dp.data_attributes, dp.target_accounts, dp.manifest,
     dp.visibility, dp.published_on, dp.source_updated_at, dp.deleted_in_source_at,
     dp.created_at, dp.updated_at
 FROM data_products dp
@@ -192,6 +220,7 @@ type GetMarketplaceProductBySlugRow struct {
 	BusinessNeeds     []string           `json:"business_needs"`
 	DataAttributes    []byte             `json:"data_attributes"`
 	TargetAccounts    []byte             `json:"target_accounts"`
+	Manifest          []byte             `json:"manifest"`
 	Visibility        string             `json:"visibility"`
 	PublishedOn       pgtype.Timestamptz `json:"published_on"`
 	SourceUpdatedAt   pgtype.Timestamptz `json:"source_updated_at"`
@@ -226,6 +255,7 @@ func (q *Queries) GetMarketplaceProductBySlug(ctx context.Context, slug string) 
 		&i.BusinessNeeds,
 		&i.DataAttributes,
 		&i.TargetAccounts,
+		&i.Manifest,
 		&i.Visibility,
 		&i.PublishedOn,
 		&i.SourceUpdatedAt,
@@ -602,7 +632,16 @@ const listMarketplaceProducts = `-- name: ListMarketplaceProducts :many
 WITH product_stats AS (
     SELECT
         dp.id AS product_id,
-        COUNT(DISTINCT dpa.asset_id)::int AS asset_count,
+        GREATEST(
+            COUNT(DISTINCT dpa.asset_id)::int,
+            CASE
+                WHEN jsonb_typeof(dp.manifest->'data_dictionary'->'featured'->'objects') = 'array'
+                    THEN jsonb_array_length(dp.manifest->'data_dictionary'->'featured'->'objects')
+                WHEN jsonb_typeof(dp.manifest->'data_dictionary'->'objects') = 'array'
+                    THEN jsonb_array_length(dp.manifest->'data_dictionary'->'objects')
+                ELSE 0
+            END::int
+        )::int AS asset_count,
         COALESCE(ROUND(AVG(best_dq.score_pct)::numeric, 2), 0)::float8 AS dq_overall_score_pct,
         (COUNT(best_dq.score_pct) > 0)::bool AS has_dq_score,
         CASE

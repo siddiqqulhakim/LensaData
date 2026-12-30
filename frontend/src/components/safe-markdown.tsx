@@ -50,7 +50,18 @@ function renderInline(text: string): ReactNode[] {
 }
 
 export function SafeMarkdown({ content, className }: { content: string; className?: string }) {
-  const raw = (content || '').replace(/\r\n/g, '\n').trim()
+  // Normalize common Snowsight rich-text HTML breaks (<br/>, <p>) into plain Markdown newlines safely.
+  const raw = (content || '')
+    .replace(/\r\n/g, '\n')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/p>/gi, '\n\n')
+    .replace(/<p[^>]*>/gi, '')
+    .replace(/<\/?(?:div|span|ul|ol)[^>]*>/gi, '\n')
+    .replace(/<li[^>]*>/gi, '- ')
+    .replace(/<\/li>/gi, '\n')
+    .replace(/<[^>]+>/g, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
   if (!raw) return null
 
   const lines = raw.split('\n')

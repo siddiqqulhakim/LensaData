@@ -391,16 +391,27 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
             cur.execute("SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE")
             cur.fetchall()
             caps["internal_marketplace_accessible"] = True
-        except Exception:  # noqa: BLE001 - try INFORMATION_SCHEMA.LISTINGS fallback
+        except Exception:  # noqa: BLE001 - try ACCOUNT_USAGE / INFORMATION_SCHEMA fallbacks
             try:
-                cur.execute("SELECT COUNT(*) FROM INFORMATION_SCHEMA.LISTINGS WHERE 1=0")
+                cur.execute("SELECT COUNT(*) FROM SNOWFLAKE.ACCOUNT_USAGE.LISTINGS WHERE 1=0")
                 cur.fetchone()
                 caps["internal_marketplace_accessible"] = True
-            except Exception as exc2:  # noqa: BLE001
-                caps["internal_marketplace_accessible"] = False
-                caps.setdefault("warnings", []).append(
-                    f"Snowflake Internal Marketplace listings unavailable (Organizational Listings / privileges?): {_sanitize_error(str(exc2))}"
-                )
+            except Exception:  # noqa: BLE001
+                try:
+                    cur.execute("SELECT COUNT(*) FROM INFORMATION_SCHEMA.LISTINGS WHERE 1=0")
+                    cur.fetchone()
+                    caps["internal_marketplace_accessible"] = True
+                except Exception as exc2:  # noqa: BLE001
+                    caps["internal_marketplace_accessible"] = False
+                    caps.setdefault("warnings", []).append(
+                        f"Snowflake Internal Marketplace listings unavailable (Organizational Listings / privileges?): {_sanitize_error(str(exc2))}"
+                    )
+        try:
+            cur.execute("SELECT COUNT(*) FROM SNOWFLAKE.ACCOUNT_USAGE.LISTINGS WHERE 1=0")
+            cur.fetchone()
+            caps["marketplace_account_usage_accessible"] = True
+        except Exception:  # noqa: BLE001
+            caps["marketplace_account_usage_accessible"] = False
 
         result["ok"] = True
         if not result["message"]:
@@ -2122,20 +2133,34 @@ def parse_listing_manifest(raw: Any) -> dict[str, Any]:
 def _to_str_list(val: Any) -> list[str]:
     if val is None:
         return []
-    if isinstance(val, list):
-        return [str(x).strip() for x in val if str(x).strip()]
     if isinstance(val, str):
         raw = val.strip()
         if not raw:
             return []
         if raw.startswith("["):
             try:
-                parsed = json.loads(raw)
-                if isinstance(parsed, list):
-                    return [str(x).strip() for x in parsed if str(x).strip()]
+                val = json.loads(raw)
             except ValueError:
-                pass
-        return [p.strip() for p in raw.split(",") if p.strip()]
+                return [p.strip() for p in raw.split(",") if p.strip()]
+        else:
+            return [p.strip() for p in raw.split(",") if p.strip()]
+    if isinstance(val, list):
+        out: list[str] = []
+        for x in val:
+            if isinstance(x, dict):
+                name = _norm(x.get("name") or x.get("title") or x.get("label"))
+                desc = _norm(x.get("description") or x.get("value"))
+                if name and desc and desc.lower() != name.lower():
+                    out.append(f"{name}: {desc}")
+                elif name:
+                    out.append(name)
+                elif desc:
+                    out.append(desc)
+            else:
+                s = str(x).strip()
+                if s:
+                    out.append(s)
+        return out
     return []
 
 
@@ -2165,21 +2190,278 @@ def _to_json_arr(val: Any) -> list[Any]:
     return []
 
 
-def _extract_usage_examples(manifest: dict[str, Any]) -> list[dict[str, str]]:
-    raw = manifest.get("usage_examples") or []
+def _extract_usage_examples(raw_source: Any) -> list[dict[str, str]]:
+    """Extract usage examples / quick start queries from a manifest dict, JSON string, or list."""
+    raw: Any = raw_source
+    if isinstance(raw_source, dict):
+        raw = raw_source.get("usage_examples") or raw_source.get("quick_start_examples") or []
+    elif isinstance(raw_source, str):
+        text = raw_source.strip()
+        if not text:
+            return []
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            return []
     if not isinstance(raw, list):
         return []
     out: list[dict[str, str]] = []
+    seen_sql: set[str] = set()
     for idx, item in enumerate(raw):
         if not isinstance(item, dict):
             continue
-        title = _norm(item.get("title")) or f"Usage Example #{idx + 1}"
-        sql_text = _norm(item.get("query") or item.get("sql") or item.get("sql_text"))
+        title = _norm(item.get("title") or item.get("name")) or f"Quick Start Example #{idx + 1}"
+        sql_text = _norm(item.get("query") or item.get("sql") or item.get("sql_text") or item.get("code"))
         if not sql_text:
             continue
+        norm_key = " ".join(sql_text.split()).lower()
+        if norm_key in seen_sql:
+            continue
+        seen_sql.add(norm_key)
         desc = _norm(item.get("description"))
         out.append({"title": title, "description": desc, "sql_text": sql_text})
     return out
+
+
+def _parse_data_dictionary(raw: Any) -> dict[str, Any]:
+    """Parse Snowflake listing data_dictionary (JSON string, dict, or list) into normalized dict."""
+    if raw is None:
+        return {}
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            return {}
+    if isinstance(raw, dict):
+        return dict(raw)
+    if isinstance(raw, list):
+        return {"objects": raw}
+    return {}
+
+
+_DD_FETCH_MAX_BYTES = 6_000_000
+_DD_EMBED_MAX_CHARS = 150_000
+_DD_EMBED_MAX_OBJECTS = 300
+
+
+def _fetch_presigned_json(url: str, timeout: float = 15.0, max_bytes: int = _DD_FETCH_MAX_BYTES) -> Any:
+    """Best-effort GET of a presigned Snowflake JSON document (data dictionary files)."""
+    import urllib.request
+
+    if not isinstance(url, str) or not url.lower().startswith(("https://", "http://")):
+        return None
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "LensaData-DictionaryFetcher"})
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read(max_bytes + 1)
+        if len(raw) > max_bytes:
+            return None
+        return json.loads(raw.decode("utf-8", "replace"))
+    except Exception:  # noqa: BLE001 - best-effort external fetch
+        return None
+
+
+def _normalize_dictionary_object(db: str, schema: str, kind: str, obj: dict[str, Any]) -> dict[str, Any]:
+    """Normalize one Snowflake data-dictionary object into the manifest shape consumed by the API."""
+    cols: list[dict[str, Any]] = []
+    for c in obj.get("columns") or []:
+        if not isinstance(c, dict):
+            continue
+        name = _norm(c.get("name"))
+        if not name:
+            continue
+        entry: dict[str, Any] = {"name": name}
+        dtype = _norm(c.get("type") or c.get("data_type"))
+        if dtype:
+            entry["data_type"] = dtype
+        cdesc = _norm(c.get("comment") or c.get("description"))
+        if cdesc:
+            entry["description"] = cdesc
+        cols.append(entry)
+    out: dict[str, Any] = {
+        "database": db,
+        "schema": schema,
+        "name": _norm(obj.get("name")),
+        "domain": kind,
+        "columns": cols,
+    }
+    desc = _norm(obj.get("comment") or obj.get("description"))
+    if desc:
+        out["description"] = desc
+    return out
+
+
+def _load_data_dictionary_from_url(raw: Any) -> dict[str, Any]:
+    """Resolve Snowflake's presigned ``data_dictionary_url`` into ``manifest.data_dictionary``.
+
+    DESCRIBE AVAILABLE LISTING exposes a ``data_dictionary_url`` JSON (presigned S3 URLs
+    for featured/dictionary/objects JSON files) instead of a ``data_dictionary`` column.
+    Fetch the documents best-effort and normalize to::
+
+        {"database": "...",
+         "featured": {"database": "...", "objects": [{database, schema, name, domain, description, columns}]},
+         "objects": [...]}
+
+    Embedded size is capped so a single listing never exceeds the API body limit.
+    """
+    if raw is None:
+        return {}
+    if isinstance(raw, str):
+        text = raw.strip()
+        if not text:
+            return {}
+        try:
+            raw = json.loads(text)
+        except ValueError:
+            return {}
+    if not isinstance(raw, dict):
+        return {}
+    url_map = raw.get("presigned_url_map")
+    if not isinstance(url_map, dict) or not url_map:
+        return {}
+
+    db_name = ""
+    featured_objs: list[dict[str, Any]] = []
+    other_objs: list[dict[str, Any]] = []
+    seen_f: set[str] = set()
+    seen_o: set[str] = set()
+
+    def _collect(doc: Any, into: list[dict[str, Any]], seen: set[str]) -> None:
+        nonlocal db_name
+        if not isinstance(doc, dict):
+            return
+        ddoc = doc.get("dataDictionaryObjects")
+        if not isinstance(ddoc, dict):
+            return
+        doc_db = _norm(doc.get("database"))
+        if doc_db and not db_name:
+            db_name = doc_db
+        for schema, kinds in ddoc.items():
+            if not isinstance(kinds, dict):
+                continue
+            for kind, arr in kinds.items():
+                if not isinstance(arr, list):
+                    continue
+                for obj in arr:
+                    if not isinstance(obj, dict) or not _norm(obj.get("name")):
+                        continue
+                    key = f"{doc_db}|{schema}|{_norm(obj.get('name'))}".lower()
+                    if key in seen or key in seen_o or key in seen_f:
+                        continue
+                    seen.add(key)
+                    into.append(_normalize_dictionary_object(doc_db, _norm(schema), _norm(kind).replace("_", " ").upper(), obj))
+
+    keys = sorted(str(k) for k in url_map.keys())
+
+    def _fetch_key(key: str) -> Any:
+        url = url_map.get(key)
+        return _fetch_presigned_json(url) if isinstance(url, str) else None
+
+    # Featured dictionary objects first (small file, always injected).
+    for k in keys:
+        if k.lower().endswith("featured.json"):
+            _collect(_fetch_key(k), featured_objs, seen_f)
+
+    # Prefer file order declared by the objects.json index, then remaining dictionary files.
+    ordered_other: list[str] = []
+    for k in keys:
+        if not k.lower().endswith("objects.json"):
+            continue
+        idx_doc = _fetch_key(k)
+        names = idx_doc.get("objectNames") if isinstance(idx_doc, dict) else None
+        if isinstance(names, dict):
+            for kinds in names.values():
+                if not isinstance(kinds, dict):
+                    continue
+                for arr in kinds.values():
+                    if not isinstance(arr, list):
+                        continue
+                    for o in arr:
+                        fn = _norm(o.get("fileName")) if isinstance(o, dict) else ""
+                        if not fn:
+                            continue
+                        for dk in keys:
+                            if dk.split("/")[-1] == fn and dk not in ordered_other:
+                                ordered_other.append(dk)
+    for k in keys:
+        low = k.lower()
+        if low.endswith("dictionary") or "dictionary_" in low or "dictionary" in low.split("/")[-1]:
+            if not low.endswith("featured.json") and not low.endswith("objects.json") and k not in ordered_other:
+                ordered_other.append(k)
+
+    for k in ordered_other:
+        if len(other_objs) >= _DD_EMBED_MAX_OBJECTS:
+            break
+        _collect(_fetch_key(k), other_objs, seen_o)
+        if len(other_objs) > _DD_EMBED_MAX_OBJECTS:
+            del other_objs[_DD_EMBED_MAX_OBJECTS:]
+
+    result: dict[str, Any] = {}
+    if db_name:
+        result["database"] = db_name
+    if featured_objs:
+        result["featured"] = {"database": db_name, "objects": featured_objs}
+    if other_objs:
+        result["objects"] = other_objs
+    if not result:
+        return {}
+
+    # Enforce serialized size budget so a single listing never blows the API body limit.
+    while len(json.dumps(result, ensure_ascii=False)) > _DD_EMBED_MAX_CHARS:
+        if other_objs:
+            del other_objs[-max(1, len(other_objs) // 4):]
+            if other_objs:
+                result["objects"] = other_objs
+            else:
+                result.pop("objects", None)
+        elif featured_objs:
+            del featured_objs[-max(1, len(featured_objs) // 4):]
+            if featured_objs:
+                result["featured"] = {"database": db_name, "objects": featured_objs}
+            else:
+                result.pop("featured", None)
+        else:
+            break
+    return result
+
+
+def _extract_dd_member_keys(data_dict: dict[str, Any], service_name: str) -> list[str]:
+    """Extract 4-segment lowercase FQNs declared inside Snowflake listing data_dictionary."""
+    from .query_history_parser import _is_tmp_name
+
+    if not isinstance(data_dict, dict) or not data_dict:
+        return []
+    svc = (service_name or "snowflake").strip().lower()
+    keys: list[str] = []
+    seen: set[str] = set()
+
+    def _collect(objs: Any, default_db: str) -> None:
+        if not isinstance(objs, list):
+            return
+        for obj in objs:
+            if not isinstance(obj, dict):
+                continue
+            db = _norm(obj.get("database") or obj.get("database_name") or default_db)
+            sch = _norm(obj.get("schema") or obj.get("schema_name"))
+            name = _norm(obj.get("name") or obj.get("object_name") or obj.get("table_name"))
+            if not (db and sch and name):
+                parts = _unquote_fqn_parts(_norm(obj.get("fqn") or obj.get("full_name") or obj.get("name")))
+                if len(parts) >= 3:
+                    db, sch, name = parts[-3], parts[-2], parts[-1]
+            if db and sch and name and not _is_tmp_name(name):
+                fqn = build_fqn(svc, db, sch, name)
+                if fqn not in seen:
+                    seen.add(fqn)
+                    keys.append(fqn)
+
+    featured = data_dict.get("featured")
+    if isinstance(featured, dict):
+        _collect(featured.get("objects"), _norm(featured.get("database") or featured.get("database_name")))
+    _collect(data_dict.get("objects"), _norm(data_dict.get("database") or data_dict.get("database_name")))
+    return keys
 
 
 def _resolve_share_member_keys(
@@ -2208,13 +2490,38 @@ def _resolve_share_member_keys(
             seen.add(fqn)
             keys.append(fqn)
 
+    def _add_from_account_usage_share_grants() -> None:
+        """Fallback when SHOW GRANTS TO SHARE / DESC SHARE is not authorized for this role.
+
+        SNOWFLAKE.ACCOUNT_USAGE.GRANTS_TO_SHARES exposes the objects granted to a share
+        for the whole account (requires IMPORTED PRIVILEGES on SNOWFLAKE).
+        """
+        if not share_name:
+            return
+        safe_share = share_name.replace("'", "''")
+        try:
+            cur.execute(
+                "SELECT GRANTED_ON, OBJECT_NAME, OBJECT_DATABASE, OBJECT_SCHEMA "
+                "FROM SNOWFLAKE.ACCOUNT_USAGE.GRANTS_TO_SHARES "
+                f"WHERE SHARE_NAME = '{safe_share}' AND DELETED_ON IS NULL"
+            )
+            for r in _rows_as_dicts(cur):
+                kind = _norm(r.get("granted_on")).upper().replace("_", " ")
+                if kind not in allowed_kinds:
+                    continue
+                _add_fqn(
+                    _norm(r.get("object_database")),
+                    _norm(r.get("object_schema")),
+                    _norm(r.get("object_name")),
+                )
+        except Exception:  # noqa: BLE001 - best-effort fallback
+            pass
+
     if is_consumer:
-        imp_db = _norm(imported_database).upper()
-        if imp_db:
-            for o in objects:
-                if _norm(o.get("database")).upper() == imp_db:
-                    _add_fqn(o["database"], o["schema"], o["name"])
-        if not keys and share_name:
+        # Prefer the share's granted objects: for intra-account internal listings the
+        # provider database is also the local catalog database, so matching every
+        # object in ``imported_database`` would over-capture unrelated assets.
+        if share_name:
             target = f"{provider_account}.{share_name}" if provider_account and "." not in share_name else share_name
             try:
                 cur.execute(f"DESC SHARE {target}")
@@ -2227,6 +2534,14 @@ def _resolve_share_member_keys(
                         _add_fqn(parts[-3], parts[-2], parts[-1])
             except Exception:  # noqa: BLE001
                 pass
+            if not keys:
+                _add_from_account_usage_share_grants()
+        if not keys:
+            imp_db = _norm(imported_database).upper()
+            if imp_db:
+                for o in objects:
+                    if _norm(o.get("database")).upper() == imp_db:
+                        _add_fqn(o["database"], o["schema"], o["name"])
         return keys
 
     if share_name:
@@ -2241,6 +2556,8 @@ def _resolve_share_member_keys(
                     _add_fqn(parts[-3], parts[-2], parts[-1])
         except Exception:  # noqa: BLE001
             pass
+        if not keys:
+            _add_from_account_usage_share_grants()
     return keys
 
 
@@ -2302,26 +2619,94 @@ def _extract_marketplace_listings(
     def _apply_describe_row(rec: dict[str, Any], row: dict[str, Any]) -> None:
         manifest_raw = row.get("manifest_yaml") or row.get("manifest")
         manifest = parse_listing_manifest(manifest_raw)
+        merged_manifest = dict(rec.get("manifest") or {})
         if manifest:
-            rec["manifest"] = manifest
+            merged_manifest.update(manifest)
+
+        # Parse top-level data_dictionary (DESCRIBE AVAILABLE LISTING) or manifest.data_dictionary (DESCRIBE LISTING).
+        dd_top = _parse_data_dictionary(row.get("data_dictionary"))
+        dd_man = _parse_data_dictionary(manifest.get("data_dictionary"))
+        dd = dd_top or dd_man
+        if not dd and row.get("data_dictionary_url"):
+            dd = _load_data_dictionary_from_url(row.get("data_dictionary_url"))
+        if dd:
+            merged_manifest["data_dictionary"] = dd
+        if merged_manifest:
+            rec["manifest"] = merged_manifest
+
         title = _norm(row.get("title") or manifest.get("title"))
         subtitle = _norm(row.get("subtitle") or manifest.get("subtitle"))
-        desc = _norm(row.get("description") or manifest.get("description"))
+        desc = _norm(row.get("description") or row.get("overview") or manifest.get("description"))
         state = _norm(row.get("state")).upper()
-        dist = _norm(row.get("distribution") or (manifest.get("organization_profile") if isinstance(manifest.get("organization_profile"), str) else "")).upper()
-        owner = _norm(row.get("owner") or row.get("provider_name") or manifest.get("owner")) or None
+        dist = _norm(
+            row.get("distribution")
+            or (manifest.get("organization_profile") if isinstance(manifest.get("organization_profile"), str) else "")
+        ).upper()
+        owner = (
+            _norm(
+                row.get("owner")
+                or row.get("provider_name")
+                or row.get("organization_profile_name")
+                or row.get("profile")
+                or manifest.get("owner")
+            )
+            or None
+        )
         approver = _norm(row.get("approver_contact") or manifest.get("approver_contact")) or None
-        support = _norm(row.get("support_contact") or manifest.get("support_contact")) or None
+        support = _norm(row.get("support_contact") or row.get("contact_email") or manifest.get("support_contact")) or None
         share = _norm(row.get("share") or row.get("share_name") or manifest.get("share")) or None
         provider_acct = _norm(row.get("provider_account") or row.get("account"))
-        imp_db = _norm(row.get("database_name") or row.get("imported_database"))
+        imp_db = _norm(row.get("database_name") or row.get("imported_database") or row.get("mounted_database"))
         cats = _to_str_list(row.get("categories") or manifest.get("categories"))
         needs = _to_str_list(row.get("business_needs") or manifest.get("business_needs"))
-        attrs = _to_json_obj(row.get("data_attributes") or manifest.get("data_attributes"))
-        targets = _to_json_arr(row.get("target_accounts") or manifest.get("target_accounts"))
-        examples = _extract_usage_examples(manifest)
-        pub_on = _iso(row.get("published_on")) or None
+
+        attrs = dict(rec.get("data_attributes") or {})
+        attrs.update(_to_json_obj(manifest.get("data_attributes")))
+        attrs.update(_to_json_obj(row.get("data_attributes")))
+        custom_attrs = _to_json_obj(row.get("custom_attributes"))
+        if custom_attrs:
+            attrs.update(custom_attrs)
+        for extra_k in ("regions", "profile", "organization_profile_name", "is_imported", "is_mountless_queryable", "is_by_request", "is_targeted", "unified_listing_locator"):
+            if row.get(extra_k) not in (None, "", "[]", "{}"):
+                attrs.setdefault(extra_k, row.get(extra_k))
+
+        targets = _to_json_arr(row.get("target_accounts") or row.get("detailed_target_accounts") or manifest.get("target_accounts"))
+
+        # Usage examples / Quick Start Examples: check BOTH top-level column (DESCRIBE AVAILABLE LISTING) AND manifest_yaml (DESCRIBE LISTING)!
+        examples: list[dict[str, str]] = []
+        seen_ex: set[str] = set()
+        for src in (
+            rec.get("usage_examples"),
+            _extract_usage_examples(row.get("usage_examples")),
+            _extract_usage_examples(row.get("quick_start_examples")),
+            _extract_usage_examples(manifest),
+        ):
+            for ex in src or []:
+                k = " ".join(str(ex.get("sql_text") or "").split()).lower()
+                if k and k not in seen_ex:
+                    seen_ex.add(k)
+                    examples.append(ex)
+
+        pub_on = (
+            _iso(row.get("published_on"))
+            or _iso(row.get("last_published_on"))
+            or _iso(row.get("first_published_on"))
+            or None
+        )
         upd_on = _iso(row.get("updated_on") or row.get("last_altered")) or None
+
+        non_empty_keys = sorted(k for k, v in row.items() if v not in (None, "", "[]", "{}"))
+        log_event(
+            "marketplace_listing_described",
+            "debug",
+            global_name=rec["global_name"],
+            state=state or rec["state"],
+            distribution=dist or rec["distribution"],
+            columns_present=non_empty_keys,
+            usage_examples=len(examples),
+            has_data_dictionary=bool(dd),
+        )
+
         _merge_listing(
             rec["global_name"],
             {
@@ -2347,13 +2732,17 @@ def _extract_marketplace_listings(
             },
         )
 
-    # 1. Consumer side: SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE
-    try:
-        cur.execute("SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE")
-        avail_rows = _rows_as_dicts(cur)
-        for r in avail_rows:
+    def _ingest_available_rows(rows: list[dict[str, Any]], mode: str) -> int:
+        added = 0
+        for r in rows:
             gname = _norm(r.get("global_name") or r.get("name"))
             if not gname:
+                continue
+            dist = _norm(r.get("distribution")).upper()
+            is_org = _as_bool(r.get("is_organization"), False)
+            is_targeted = _as_bool(r.get("is_targeted"), False)
+            # For IS_IMPORTED, skip public third-party Marketplace listings (EXTERNAL & not targeted/org).
+            if mode == "imported" and dist == "EXTERNAL" and not is_targeted and not is_org:
                 continue
             rec = _merge_listing(
                 gname,
@@ -2362,25 +2751,50 @@ def _extract_marketplace_listings(
                     "title": _norm(r.get("title")) or _norm(r.get("name")) or gname,
                     "subtitle": _norm(r.get("subtitle")),
                     "state": _norm(r.get("state")).upper() or "PUBLISHED",
-                    "distribution": "ORGANIZATION",
-                    "owner_name": _norm(r.get("provider_name") or r.get("owner")) or None,
+                    "distribution": dist or ("ORGANIZATION" if mode == "organization" else "INTERNAL"),
+                    "owner_name": _norm(r.get("provider_name") or r.get("owner") or r.get("profile")) or None,
                     "share_name": _norm(r.get("share") or r.get("share_name")) or None,
                     "provider_account": _norm(r.get("provider_account")),
                     "imported_database": _norm(r.get("database_name") or r.get("imported_database")),
                     "is_consumer": True,
-                    "published_on": _iso(r.get("published_on")) or None,
+                    "published_on": _iso(r.get("published_on") or r.get("last_published_on") or r.get("first_published_on")) or None,
                 },
             )
+            added += 1
             try:
                 cur.execute(f"DESCRIBE AVAILABLE LISTING {_quote_ident(gname)}")
                 for dr in _rows_as_dicts(cur):
                     _apply_describe_row(rec, dr)
             except Exception as exc:  # noqa: BLE001
                 warnings.append(f"DESCRIBE AVAILABLE LISTING {gname} skipped: {_sanitize_error(str(exc))}")
-    except Exception as exc:  # noqa: BLE001
-        warnings.append(f"SHOW AVAILABLE LISTINGS unavailable: {_sanitize_error(str(exc))}")
+        return added
 
-    # 2. Provider side: SHOW LISTINGS
+    # 1a. Consumer side — Internal Marketplace (Organizational Listings)
+    avail_org_n = 0
+    try:
+        cur.execute("SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE")
+        avail_org_n = _ingest_available_rows(_rows_as_dicts(cur), "organization")
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"SHOW AVAILABLE LISTINGS IS_ORGANIZATION unavailable: {_sanitize_error(str(exc))}")
+
+    # 1b. Consumer side — Internal Sharing (privately/internally shared listings)
+    avail_shared_n = 0
+    try:
+        cur.execute("SHOW AVAILABLE LISTINGS IS_SHARED_WITH_ME = TRUE")
+        avail_shared_n = _ingest_available_rows(_rows_as_dicts(cur), "shared_with_me")
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"SHOW AVAILABLE LISTINGS IS_SHARED_WITH_ME unavailable: {_sanitize_error(str(exc))}")
+
+    # 1c. Consumer side — Already-imported internal listings (captures mounted database_name)
+    avail_imported_n = 0
+    try:
+        cur.execute("SHOW AVAILABLE LISTINGS IS_IMPORTED = TRUE")
+        avail_imported_n = _ingest_available_rows(_rows_as_dicts(cur), "imported")
+    except Exception:  # noqa: BLE001 - optional enrichment
+        pass
+
+    # 2. Provider side: SHOW LISTINGS (Internal Marketplace + Internal Sharing + Provider Studio listings)
+    prov_n = 0
     try:
         cur.execute("SHOW LISTINGS")
         prov_rows = _rows_as_dicts(cur)
@@ -2391,7 +2805,8 @@ def _extract_marketplace_listings(
                 continue
             dist = _norm(r.get("distribution")).upper()
             st = _norm(r.get("state")).upper()
-            if dist and dist != "ORGANIZATION" and st != "PUBLISHED":
+            # Keep all internal / organizational / private listings (Snowflake uses 'INTERNAL' for internal sharing/marketplace).
+            if dist == "EXTERNAL" and st != "PUBLISHED":
                 continue
             rec = _merge_listing(
                 gname,
@@ -2400,14 +2815,15 @@ def _extract_marketplace_listings(
                     "title": _norm(r.get("title")) or lname,
                     "subtitle": _norm(r.get("subtitle")),
                     "state": st or "PUBLISHED",
-                    "distribution": dist or "ORGANIZATION",
-                    "owner_name": _norm(r.get("owner")) or None,
+                    "distribution": dist or "INTERNAL",
+                    "owner_name": _norm(r.get("owner") or r.get("profile")) or None,
                     "share_name": _norm(r.get("share") or r.get("share_name")) or None,
                     "is_consumer": False,
-                    "published_on": _iso(r.get("published_on")) or None,
+                    "published_on": _iso(r.get("published_on") or r.get("last_published_on") or r.get("first_published_on")) or None,
                     "source_updated_at": _iso(r.get("updated_on")) or None,
                 },
             )
+            prov_n += 1
             try:
                 cur.execute(f"DESCRIBE LISTING {_quote_ident(lname)}")
                 for dr in _rows_as_dicts(cur):
@@ -2417,18 +2833,32 @@ def _extract_marketplace_listings(
     except Exception as exc:  # noqa: BLE001
         warnings.append(f"SHOW LISTINGS unavailable: {_sanitize_error(str(exc))}")
 
-    # 3. Enrichment from INFORMATION_SCHEMA.LISTINGS & optional ORGANIZATION_USAGE.LISTINGS
+    log_event(
+        "marketplace_discovery_counts",
+        "info",
+        avail_org=avail_org_n,
+        avail_shared=avail_shared_n,
+        avail_imported=avail_imported_n,
+        provider_listings=prov_n,
+        total_unique=len(listings_by_global),
+    )
+
+    # 3. Enrichment from <db>.INFORMATION_SCHEMA.LISTINGS & optional ORGANIZATION_USAGE.LISTINGS
+    first_db = next((str(d).strip() for d in (cfg.get("databases_include") or []) if str(d).strip()), "")
+    if not first_db and objects:
+        first_db = _norm(objects[0].get("database"))
+    info_schema_tbl = f"{_quote_ident(first_db)}.INFORMATION_SCHEMA.LISTINGS" if first_db else "INFORMATION_SCHEMA.LISTINGS"
     try:
         cur.execute(
             "SELECT GLOBAL_NAME, NAME, TITLE, STATE, DISTRIBUTION, CREATED_ON, PUBLISHED_ON "
-            "FROM INFORMATION_SCHEMA.LISTINGS"
+            f"FROM {info_schema_tbl}"
         )
         for r in _rows_as_dicts(cur):
             gname = _norm(r.get("global_name") or r.get("name"))
             if not gname:
                 continue
             dist = _norm(r.get("distribution")).upper()
-            if dist and dist != "ORGANIZATION":
+            if dist == "EXTERNAL":
                 continue
             _merge_listing(
                 gname,
@@ -2436,7 +2866,7 @@ def _extract_marketplace_listings(
                     "listing_name": _norm(r.get("name")) or gname,
                     "title": _norm(r.get("title")),
                     "state": _norm(r.get("state")).upper(),
-                    "distribution": dist or "ORGANIZATION",
+                    "distribution": dist or "INTERNAL",
                     "published_on": _iso(r.get("published_on")) or None,
                 },
             )
@@ -2466,23 +2896,142 @@ def _extract_marketplace_listings(
         except Exception as exc:  # noqa: BLE001
             warnings.append(f"ORGANIZATION_USAGE.LISTINGS unavailable: {_sanitize_error(str(exc))}")
 
+    # 3a. SNOWFLAKE.ACCOUNT_USAGE.LISTINGS: publisher/administrator view.
+    # SHOW LISTINGS returns rows only for the current role's owned listings, while
+    # ACCOUNT_USAGE.LISTINGS exposes every listing in the account (requires IMPORTED
+    # PRIVILEGES on SNOWFLAKE). This is what surfaces Internal Sharing listings
+    # published by another role (e.g. Provider Studio listing/internal) that never
+    # appear in SHOW AVAILABLE LISTINGS for the ingestion role.
+    try:
+        cur.execute(
+            "SELECT GLOBAL_NAME, NAME, TITLE, SUBTITLE, DESCRIPTION, STATE, DISTRIBUTION, "
+            "SHARE, OWNER, PUBLISHED_ON, UPDATED_ON, DELETED_ON, DATA_ATTRIBUTES, CATEGORIES, TARGETS "
+            "FROM SNOWFLAKE.ACCOUNT_USAGE.LISTINGS"
+        )
+        for r in _rows_as_dicts(cur):
+            gname = _norm(r.get("global_name") or r.get("name"))
+            if not gname:
+                continue
+            if r.get("deleted_on") not in (None, "", "None"):
+                continue
+            state = _norm(r.get("state")).upper()
+            dist = _norm(r.get("distribution")).upper()
+            if dist == "EXTERNAL":
+                continue
+            targets = _to_json_obj(r.get("targets"))
+            _merge_listing(
+                gname,
+                {
+                    "listing_name": _norm(r.get("name")) or gname,
+                    "title": _norm(r.get("title")) or gname,
+                    "subtitle": _norm(r.get("subtitle")),
+                    "description": _norm(r.get("description")),
+                    "state": state or "PUBLISHED",
+                    "distribution": dist or "ORGANIZATION",
+                    "owner_name": _norm(r.get("owner")) or None,
+                    "share_name": _norm(r.get("share")) or None,
+                    "published_on": _iso(r.get("published_on")) or None,
+                    "source_updated_at": _iso(r.get("updated_on")) or None,
+                    "data_attributes": _to_json_obj(r.get("data_attributes")),
+                    "categories": _to_str_list(r.get("categories")),
+                    "target_accounts": targets.get("discovery", {}).get("accounts") if isinstance(targets.get("discovery"), dict) else [],
+                },
+            )
+            # The listing exists in this account's ACCOUNT_USAGE: try DESCRIBE AVAILABLE
+            # LISTING for description/usage_examples/data_dictionary_url. Unauthorized
+            # for listings owned by other roles: best-effort, no warning spam.
+            try:
+                cur.execute(f"DESCRIBE AVAILABLE LISTING {_quote_ident(gname)}")
+                for dr in _rows_as_dicts(cur):
+                    _apply_describe_row(listings_by_global[gname.upper()], dr)
+            except Exception:  # noqa: BLE001 - optional enrichment
+                pass
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"ACCOUNT_USAGE.LISTINGS unavailable: {_sanitize_error(str(exc))}")
+
+    # 3b. Map local mounted share databases via SHOW SHARES (best-effort) to resolve inbound share databases.
+    share_to_db: dict[str, str] = {}
+    listing_to_db: dict[str, str] = {}
+    share_provider: dict[str, str] = {}
+    try:
+        cur.execute("SHOW SHARES")
+        for r in _rows_as_dicts(cur):
+            sname = _norm(r.get("name")).upper()
+            dbname = _norm(r.get("database_name")).upper()
+            lglobal = _norm(r.get("listing_global_name")).upper()
+            if sname and dbname:
+                share_to_db[sname] = dbname
+                if "." in sname:
+                    share_to_db[sname.rsplit(".", 1)[-1]] = dbname
+            if lglobal and dbname:
+                listing_to_db[lglobal] = dbname
+    except Exception:  # noqa: BLE001 - optional
+        pass
+    try:
+        cur.execute(
+            "SELECT NAME, DATABASE_NAME, LISTING_GLOBAL_NAME, TARGET_ACCOUNTS "
+            "FROM SNOWFLAKE.ACCOUNT_USAGE.SHARES WHERE DELETED_ON IS NULL"
+        )
+        for r in _rows_as_dicts(cur):
+            sname = _norm(r.get("name")).upper()
+            dbname = _norm(r.get("database_name")).upper()
+            lglobal = _norm(r.get("listing_global_name")).upper()
+            if sname and dbname:
+                share_to_db.setdefault(sname, dbname)
+            if lglobal and dbname:
+                listing_to_db.setdefault(lglobal, dbname)
+    except Exception:  # noqa: BLE001 - optional
+        pass
+
     # 4. Resolve member assets + visibility for every listing
     final_listings: list[dict[str, Any]] = []
     for rec in listings_by_global.values():
+        imp_db = _norm(rec.get("imported_database"))
+        if not imp_db:
+            imp_db = listing_to_db.get(rec["global_name"].upper(), "")
+        if not imp_db and rec.get("share_name"):
+            imp_db = share_to_db.get(_norm(rec.get("share_name")).upper(), "")
         member_keys = _resolve_share_member_keys(
             cur,
             service_name=svc,
             share_name=_norm(rec.get("share_name")),
             provider_account=_norm(rec.get("provider_account")),
-            imported_database=_norm(rec.get("imported_database")),
+            imported_database=imp_db,
             is_consumer=bool(rec.get("is_consumer")),
             objects=objects,
         )
-        dist = _norm(rec.get("distribution")).upper() or "ORGANIZATION"
         manifest = rec.get("manifest") or {}
+        # Also include member FQN candidates declared in Snowflake's data_dictionary or usage_examples SQL.
+        dd_keys = _extract_dd_member_keys(manifest.get("data_dictionary") or {}, svc)
+        seen_mk = set(member_keys)
+        for dk in dd_keys:
+            if dk not in seen_mk:
+                seen_mk.add(dk)
+                member_keys.append(dk)
+        if not member_keys:
+            for ex in rec.get("usage_examples") or []:
+                sql_text = _norm(ex.get("sql_text"))
+                if not sql_text:
+                    continue
+                try:
+                    parsed_ex = sqlglot.parse_one(sql_text, read="snowflake")
+                    ctes = {c.alias_or_name.upper() for c in parsed_ex.find_all(exp.CTE)}
+                    for tbl in parsed_ex.find_all(exp.Table):
+                        tdb = _norm(tbl.catalog)
+                        tsch = _norm(tbl.db)
+                        tname = _norm(tbl.name)
+                        if tdb and tsch and tname and tname.upper() not in ctes:
+                            fk = build_fqn(svc, tdb, tsch, tname)
+                            if fk not in seen_mk:
+                                seen_mk.add(fk)
+                                member_keys.append(fk)
+                except Exception:  # noqa: BLE001
+                    continue
+
+        dist = _norm(rec.get("distribution")).upper() or "ORGANIZATION"
         vis = _norm(manifest.get("visibility")).lower()
         if vis not in ("public", "internal", "restricted"):
-            if dist == "ORGANIZATION":
+            if dist in ("ORGANIZATION", "INTERNAL"):
                 vis = "public"
             elif rec.get("target_accounts"):
                 vis = "restricted"

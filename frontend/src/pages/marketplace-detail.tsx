@@ -92,7 +92,7 @@ export default function MarketplaceDetailPage() {
             asset.asset_name.toLowerCase().includes(q),
         ),
       }))
-      .filter((a) => a.columns.length > 0)
+      .filter((a) => a.columns.length > 0 || a.asset_name.toLowerCase().includes(q) || a.asset_fqn.toLowerCase().includes(q))
   }, [detail.data, dictSearch])
 
   if (detail.isError) {
@@ -225,6 +225,55 @@ export default function MarketplaceDetailPage() {
                 </CardContent>
               </Card>
             )}
+            {prod.dictionary.length > 0 && (
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="text-base">Data Dictionary ({prod.dictionary.length} objects)</CardTitle>
+                  <button type="button" onClick={() => setTab('dictionary')} className="text-xs font-medium text-emerald-700 hover:underline dark:text-emerald-400">
+                    View full dictionary →
+                  </button>
+                </CardHeader>
+                <CardContent className="space-y-2">
+                  {prod.dictionary.slice(0, 6).map((obj) => (
+                    <div key={obj.asset_fqn} className="flex items-center justify-between rounded-md border border-slate-100 px-3 py-2 text-xs dark:border-slate-800">
+                      <div className="min-w-0">
+                        <div className="truncate font-mono font-medium">{obj.asset_name}</div>
+                        <div className="truncate font-mono text-[10px] text-slate-400">{obj.asset_fqn}</div>
+                      </div>
+                      <span className="shrink-0 text-[11px] text-slate-500">
+                        {obj.columns.length > 0 ? `${obj.columns.length} cols` : 'Listed object'}
+                      </span>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
+            {prod.sample_queries.length > 0 && (
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                  <CardTitle className="text-base">Quick Start Examples ({prod.sample_queries.length})</CardTitle>
+                  <button type="button" onClick={() => setTab('sample-queries')} className="text-xs font-medium text-emerald-700 hover:underline dark:text-emerald-400">
+                    View all queries →
+                  </button>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {prod.sample_queries.slice(0, 2).map((sq) => (
+                    <div key={sq.id} className="space-y-1.5 rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold">{sq.title}</span>
+                        <Button variant="outline" size="sm" onClick={() => copySql(sq.sql_text)}>
+                          <Copy className="h-3 w-3" /> Copy SQL
+                        </Button>
+                      </div>
+                      {sq.description && <p className="text-xs text-slate-500">{sq.description}</p>}
+                      <pre className="max-h-40 overflow-auto rounded bg-slate-50 p-2 font-mono text-[11px] text-slate-700 dark:bg-slate-950 dark:text-slate-300">
+                        {sq.sql_text}
+                      </pre>
+                    </div>
+                  ))}
+                </CardContent>
+              </Card>
+            )}
           </div>
           <div className="space-y-4">
             <Card>
@@ -295,9 +344,9 @@ export default function MarketplaceDetailPage() {
                   </thead>
                   <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                     {prod.assets.map((a) => (
-                      <tr key={a.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
+                      <tr key={a.id || a.fqn} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/40">
                         <td className="px-4 py-2.5">
-                          {canAccessCatalog ? (
+                          {canAccessCatalog && a.id ? (
                             <Link to={`/table/${encodeURIComponent(a.fqn)}/schema`} className="font-medium text-emerald-700 hover:underline dark:text-emerald-400">
                               {a.name}
                             </Link>
@@ -345,7 +394,7 @@ export default function MarketplaceDetailPage() {
             <Card><CardContent className="p-6 text-sm text-slate-500">No dictionary columns match your search.</CardContent></Card>
           ) : (
             filteredDictionary.map((group) => (
-              <Card key={group.asset_id}>
+              <Card key={group.asset_id || group.asset_fqn}>
                 <CardHeader className="pb-2">
                   <CardTitle className="flex items-center justify-between text-sm">
                     <span className="font-mono">{group.asset_name}</span>
@@ -353,6 +402,11 @@ export default function MarketplaceDetailPage() {
                   </CardTitle>
                 </CardHeader>
                 <CardContent className="p-0">
+                  {group.columns.length === 0 ? (
+                    <p className="border-t border-slate-100 px-4 py-3 text-xs text-slate-500 dark:border-slate-800">
+                      Featured object declared in Snowflake Listing Data Dictionary. Mount/scan this database into LensaData Catalog to inspect full column schemas.
+                    </p>
+                  ) : (
                   <div className="overflow-x-auto">
                     <table className="w-full text-left text-xs">
                       <thead className="border-y border-slate-200 bg-slate-50 text-[11px] font-semibold uppercase tracking-wider text-slate-500 dark:border-slate-800 dark:bg-slate-900">
@@ -398,6 +452,7 @@ export default function MarketplaceDetailPage() {
                       </tbody>
                     </table>
                   </div>
+                  )}
                 </CardContent>
               </Card>
             ))
