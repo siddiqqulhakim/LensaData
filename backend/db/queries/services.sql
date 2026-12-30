@@ -103,7 +103,7 @@ RETURNING id, run_id;
 
 -- name: ListIngestionRunsByService :many
 SELECT r.id, r.source_type, r.run_id, r.producer, r.status, r.assets_upserted, r.edges_upserted,
-       r.assets_enriched, r.assets_stale, r.warnings, r.summary, r.started_at, r.finished_at,
+       r.assets_enriched, r.assets_stale, r.warnings, r.summary, r.progress, r.started_at, r.finished_at,
        r.service_id, s.name AS service_name, s.platform AS service_platform,
        r.uploaded_by, u.display_name AS uploaded_by_name,
        r.error_message, r.column_edges_upserted, count(*) OVER()::int AS total
@@ -372,3 +372,75 @@ SELECT COALESCE((meta->>'stub')::bool, false)::bool AS is_stub FROM catalog_asse
 
 -- name: SetIngestionRunServiceID :execrows
 UPDATE ingestion_runs SET service_id = COALESCE(@service_id, service_id) WHERE run_id = @run_id;
+
+-- name: UpdateIngestionRunProgress :execrows
+UPDATE ingestion_runs
+SET progress = @progress::jsonb,
+    checkpoint_path = COALESCE(sqlc.narg(checkpoint_path)::text, checkpoint_path),
+    status = COALESCE(sqlc.narg(status)::text, status)
+WHERE run_id = @run_id;
+
+-- name: ResetIngestionRunForResume :execrows
+UPDATE ingestion_runs
+SET status = 'running',
+    error_message = NULL,
+    finished_at = NULL
+WHERE run_id = @run_id;
+
+-- name: RequeueRunForResume :execrows
+UPDATE ingestion_runs
+SET status = 'running',
+    error_message = NULL,
+    finished_at = NULL,
+    progress = '{}'::jsonb,
+    checkpoint_path = NULL
+WHERE run_id = @run_id;
+
+-- name: GetIngestionRunProgress :one
+SELECT run_id, status, service_id, progress, checkpoint_path, error_message, finished_at
+FROM ingestion_runs WHERE run_id = @run_id;
+
+-- name: HasActiveServiceIngestionRun :one
+SELECT EXISTS (
+    SELECT 1 FROM ingestion_runs
+    WHERE service_id = @service_id::uuid
+      AND status IN ('queued', 'running')
+)::bool AS active;
+
+-- name: GetResumableServiceRun :one
+SELECT run_id, status, service_id, checkpoint_path
+FROM ingestion_runs
+WHERE service_id = @service_id::uuid
+  AND status IN ('failed', 'partial')
+ORDER BY started_at DESC
+LIMIT 1;
+
+-- name: GetIngestionRunWithService :one
+SELECT r.run_id, r.status, r.service_id,
+       s.connection_config, s.name AS service_name, s.platform, s.is_enabled, s.secrets_enc
+FROM ingestion_runs r
+JOIN services s ON s.id = r.service_id
+WHERE r.run_id = $1;
+
+-- name: MarkOrphanSnowflakeRunsFailed :execrows
+UPDATE ingestion_runs
+SET status = 'failed',
+    error_message = @error_message,
+    finished_at = now()
+WHERE source_type = 'snowflake'
+  AND status = 'running'
+  AND started_at < now() - interval '6 hours';
+
+-- name: GetServiceLineageWatermarks :one
+SELECT query_history_watermark, access_history_watermark
+FROM services WHERE id = @id::uuid;
+
+-- name: UpdateServiceQueryHistoryWatermark :execrows
+UPDATE services
+SET query_history_watermark = @watermark, updated_at = now()
+WHERE id = @id::uuid;
+
+-- name: UpdateServiceAccessHistoryWatermark :execrows
+UPDATE services
+SET access_history_watermark = @watermark, updated_at = now()
+WHERE id = @id::uuid;

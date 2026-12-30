@@ -832,7 +832,7 @@ func (s *Server) buildLineageGraph(
 		if rows, err := s.pool.Queries.ListLineageEdgesAmongAssets(ctx, ids); err == nil {
 			// Dedupe parallel edges per (from,to): keep the highest-priority source
 			// so the graph never draws duplicate lines.
-			priority := map[string]int{"dbt": 4, "snowflake_ddl": 3, "snowflake_dependency": 2, "query_history": 1}
+			priority := map[string]int{"dbt": 5, "snowflake_ddl": 4, "snowflake_dependency": 3, "query_history": 2, "snowflake_access_history": 2, "snowflake_get_lineage": 1}
 			idxByPair := map[string]int{}
 			for _, e := range rows {
 				from := uuid.UUID(e.SourceAssetID.Bytes).String()
@@ -850,7 +850,7 @@ func (s *Server) buildLineageGraph(
 			}
 		}
 		if rows, err := s.pool.Queries.ListLineageColumnEdgesInGraph(ctx, ids); err == nil {
-			priority := map[string]int{"dbt": 4, "snowflake_ddl": 3, "query_history": 1}
+			priority := map[string]int{"dbt": 5, "snowflake_ddl": 4, "snowflake_dependency": 3, "query_history": 2, "snowflake_access_history": 2, "snowflake_get_lineage": 1}
 			idxByKey := map[string]int{}
 			for _, e := range rows {
 				from := uuid.UUID(e.FromAssetID.Bytes).String()

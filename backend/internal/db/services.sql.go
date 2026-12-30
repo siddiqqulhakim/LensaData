@@ -312,6 +312,99 @@ func (q *Queries) GetCatalogColumnIDByLowerName(ctx context.Context, arg GetCata
 	return i, err
 }
 
+const getIngestionRunProgress = `-- name: GetIngestionRunProgress :one
+SELECT run_id, status, service_id, progress, checkpoint_path, error_message, finished_at
+FROM ingestion_runs WHERE run_id = $1
+`
+
+type GetIngestionRunProgressRow struct {
+	RunID          string             `json:"run_id"`
+	Status         string             `json:"status"`
+	ServiceID      pgtype.UUID        `json:"service_id"`
+	Progress       []byte             `json:"progress"`
+	CheckpointPath pgtype.Text        `json:"checkpoint_path"`
+	ErrorMessage   pgtype.Text        `json:"error_message"`
+	FinishedAt     pgtype.Timestamptz `json:"finished_at"`
+}
+
+func (q *Queries) GetIngestionRunProgress(ctx context.Context, runID string) (GetIngestionRunProgressRow, error) {
+	row := q.db.QueryRow(ctx, getIngestionRunProgress, runID)
+	var i GetIngestionRunProgressRow
+	err := row.Scan(
+		&i.RunID,
+		&i.Status,
+		&i.ServiceID,
+		&i.Progress,
+		&i.CheckpointPath,
+		&i.ErrorMessage,
+		&i.FinishedAt,
+	)
+	return i, err
+}
+
+const getIngestionRunWithService = `-- name: GetIngestionRunWithService :one
+SELECT r.run_id, r.status, r.service_id,
+       s.connection_config, s.name AS service_name, s.platform, s.is_enabled, s.secrets_enc
+FROM ingestion_runs r
+JOIN services s ON s.id = r.service_id
+WHERE r.run_id = $1
+`
+
+type GetIngestionRunWithServiceRow struct {
+	RunID            string      `json:"run_id"`
+	Status           string      `json:"status"`
+	ServiceID        pgtype.UUID `json:"service_id"`
+	ConnectionConfig []byte      `json:"connection_config"`
+	ServiceName      string      `json:"service_name"`
+	Platform         string      `json:"platform"`
+	IsEnabled        bool        `json:"is_enabled"`
+	SecretsEnc       []byte      `json:"secrets_enc"`
+}
+
+func (q *Queries) GetIngestionRunWithService(ctx context.Context, runID string) (GetIngestionRunWithServiceRow, error) {
+	row := q.db.QueryRow(ctx, getIngestionRunWithService, runID)
+	var i GetIngestionRunWithServiceRow
+	err := row.Scan(
+		&i.RunID,
+		&i.Status,
+		&i.ServiceID,
+		&i.ConnectionConfig,
+		&i.ServiceName,
+		&i.Platform,
+		&i.IsEnabled,
+		&i.SecretsEnc,
+	)
+	return i, err
+}
+
+const getResumableServiceRun = `-- name: GetResumableServiceRun :one
+SELECT run_id, status, service_id, checkpoint_path
+FROM ingestion_runs
+WHERE service_id = $1::uuid
+  AND status IN ('failed', 'partial')
+ORDER BY started_at DESC
+LIMIT 1
+`
+
+type GetResumableServiceRunRow struct {
+	RunID          string      `json:"run_id"`
+	Status         string      `json:"status"`
+	ServiceID      pgtype.UUID `json:"service_id"`
+	CheckpointPath pgtype.Text `json:"checkpoint_path"`
+}
+
+func (q *Queries) GetResumableServiceRun(ctx context.Context, serviceID pgtype.UUID) (GetResumableServiceRunRow, error) {
+	row := q.db.QueryRow(ctx, getResumableServiceRun, serviceID)
+	var i GetResumableServiceRunRow
+	err := row.Scan(
+		&i.RunID,
+		&i.Status,
+		&i.ServiceID,
+		&i.CheckpointPath,
+	)
+	return i, err
+}
+
 const getServiceByID = `-- name: GetServiceByID :one
 SELECT s.id, s.name, s.display_name, s.platform, s.description,
        s.target_service_id, ts.name AS target_service_name,
@@ -447,6 +540,23 @@ func (q *Queries) GetServiceIDByName(ctx context.Context, name string) (GetServi
 	return i, err
 }
 
+const getServiceLineageWatermarks = `-- name: GetServiceLineageWatermarks :one
+SELECT query_history_watermark, access_history_watermark
+FROM services WHERE id = $1::uuid
+`
+
+type GetServiceLineageWatermarksRow struct {
+	QueryHistoryWatermark  pgtype.Timestamptz `json:"query_history_watermark"`
+	AccessHistoryWatermark pgtype.Timestamptz `json:"access_history_watermark"`
+}
+
+func (q *Queries) GetServiceLineageWatermarks(ctx context.Context, id pgtype.UUID) (GetServiceLineageWatermarksRow, error) {
+	row := q.db.QueryRow(ctx, getServiceLineageWatermarks, id)
+	var i GetServiceLineageWatermarksRow
+	err := row.Scan(&i.QueryHistoryWatermark, &i.AccessHistoryWatermark)
+	return i, err
+}
+
 const getServiceSecretsByID = `-- name: GetServiceSecretsByID :one
 SELECT secrets_enc FROM services WHERE id = $1::uuid
 `
@@ -509,6 +619,21 @@ func (q *Queries) GetTagByFqnAny(ctx context.Context, fqn string) (GetTagByFqnAn
 		&i.Slug,
 	)
 	return i, err
+}
+
+const hasActiveServiceIngestionRun = `-- name: HasActiveServiceIngestionRun :one
+SELECT EXISTS (
+    SELECT 1 FROM ingestion_runs
+    WHERE service_id = $1::uuid
+      AND status IN ('queued', 'running')
+)::bool AS active
+`
+
+func (q *Queries) HasActiveServiceIngestionRun(ctx context.Context, serviceID pgtype.UUID) (bool, error) {
+	row := q.db.QueryRow(ctx, hasActiveServiceIngestionRun, serviceID)
+	var active bool
+	err := row.Scan(&active)
+	return active, err
 }
 
 const insertSnowflakeColumn = `-- name: InsertSnowflakeColumn :one
@@ -662,7 +787,7 @@ func (q *Queries) ListCatalogColumnNamesForAsset(ctx context.Context, assetID pg
 
 const listIngestionRunsByService = `-- name: ListIngestionRunsByService :many
 SELECT r.id, r.source_type, r.run_id, r.producer, r.status, r.assets_upserted, r.edges_upserted,
-       r.assets_enriched, r.assets_stale, r.warnings, r.summary, r.started_at, r.finished_at,
+       r.assets_enriched, r.assets_stale, r.warnings, r.summary, r.progress, r.started_at, r.finished_at,
        r.service_id, s.name AS service_name, s.platform AS service_platform,
        r.uploaded_by, u.display_name AS uploaded_by_name,
        r.error_message, r.column_edges_upserted, count(*) OVER()::int AS total
@@ -698,6 +823,7 @@ type ListIngestionRunsByServiceRow struct {
 	AssetsStale         int32              `json:"assets_stale"`
 	Warnings            []byte             `json:"warnings"`
 	Summary             []byte             `json:"summary"`
+	Progress            []byte             `json:"progress"`
 	StartedAt           pgtype.Timestamptz `json:"started_at"`
 	FinishedAt          pgtype.Timestamptz `json:"finished_at"`
 	ServiceID           pgtype.UUID        `json:"service_id"`
@@ -738,6 +864,7 @@ func (q *Queries) ListIngestionRunsByService(ctx context.Context, arg ListIngest
 			&i.AssetsStale,
 			&i.Warnings,
 			&i.Summary,
+			&i.Progress,
 			&i.StartedAt,
 			&i.FinishedAt,
 			&i.ServiceID,
@@ -900,6 +1027,58 @@ func (q *Queries) MarkCatalogAssetsStale(ctx context.Context, ids []pgtype.UUID)
 	return result.RowsAffected(), nil
 }
 
+const markOrphanSnowflakeRunsFailed = `-- name: MarkOrphanSnowflakeRunsFailed :execrows
+UPDATE ingestion_runs
+SET status = 'failed',
+    error_message = $1,
+    finished_at = now()
+WHERE source_type = 'snowflake'
+  AND status = 'running'
+  AND started_at < now() - interval '6 hours'
+`
+
+func (q *Queries) MarkOrphanSnowflakeRunsFailed(ctx context.Context, errorMessage pgtype.Text) (int64, error) {
+	result, err := q.db.Exec(ctx, markOrphanSnowflakeRunsFailed, errorMessage)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const requeueRunForResume = `-- name: RequeueRunForResume :execrows
+UPDATE ingestion_runs
+SET status = 'running',
+    error_message = NULL,
+    finished_at = NULL,
+    progress = '{}'::jsonb,
+    checkpoint_path = NULL
+WHERE run_id = $1
+`
+
+func (q *Queries) RequeueRunForResume(ctx context.Context, runID string) (int64, error) {
+	result, err := q.db.Exec(ctx, requeueRunForResume, runID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resetIngestionRunForResume = `-- name: ResetIngestionRunForResume :execrows
+UPDATE ingestion_runs
+SET status = 'running',
+    error_message = NULL,
+    finished_at = NULL
+WHERE run_id = $1
+`
+
+func (q *Queries) ResetIngestionRunForResume(ctx context.Context, runID string) (int64, error) {
+	result, err := q.db.Exec(ctx, resetIngestionRunForResume, runID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const resetStaleForSeenRun = `-- name: ResetStaleForSeenRun :execrows
 UPDATE catalog_assets
 SET deleted_in_source_at = NULL
@@ -957,6 +1136,34 @@ func (q *Queries) UpdateDbtColumn(ctx context.Context, arg UpdateDbtColumnParams
 	var id pgtype.UUID
 	err := row.Scan(&id)
 	return id, err
+}
+
+const updateIngestionRunProgress = `-- name: UpdateIngestionRunProgress :execrows
+UPDATE ingestion_runs
+SET progress = $1::jsonb,
+    checkpoint_path = COALESCE($2::text, checkpoint_path),
+    status = COALESCE($3::text, status)
+WHERE run_id = $4
+`
+
+type UpdateIngestionRunProgressParams struct {
+	Progress       []byte      `json:"progress"`
+	CheckpointPath pgtype.Text `json:"checkpoint_path"`
+	Status         pgtype.Text `json:"status"`
+	RunID          string      `json:"run_id"`
+}
+
+func (q *Queries) UpdateIngestionRunProgress(ctx context.Context, arg UpdateIngestionRunProgressParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateIngestionRunProgress,
+		arg.Progress,
+		arg.CheckpointPath,
+		arg.Status,
+		arg.RunID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const updateIngestionRunServiceAndTime = `-- name: UpdateIngestionRunServiceAndTime :execrows
@@ -1019,6 +1226,25 @@ func (q *Queries) UpdateService(ctx context.Context, arg UpdateServiceParams) (p
 	return id, err
 }
 
+const updateServiceAccessHistoryWatermark = `-- name: UpdateServiceAccessHistoryWatermark :execrows
+UPDATE services
+SET access_history_watermark = $1, updated_at = now()
+WHERE id = $2::uuid
+`
+
+type UpdateServiceAccessHistoryWatermarkParams struct {
+	Watermark pgtype.Timestamptz `json:"watermark"`
+	ID        pgtype.UUID        `json:"id"`
+}
+
+func (q *Queries) UpdateServiceAccessHistoryWatermark(ctx context.Context, arg UpdateServiceAccessHistoryWatermarkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateServiceAccessHistoryWatermark, arg.Watermark, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const updateServiceLastRun = `-- name: UpdateServiceLastRun :execrows
 UPDATE services
 SET last_run_at = now(),
@@ -1055,6 +1281,25 @@ type UpdateServiceLastRunStatusParams struct {
 
 func (q *Queries) UpdateServiceLastRunStatus(ctx context.Context, arg UpdateServiceLastRunStatusParams) (int64, error) {
 	result, err := q.db.Exec(ctx, updateServiceLastRunStatus, arg.Status, arg.ID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const updateServiceQueryHistoryWatermark = `-- name: UpdateServiceQueryHistoryWatermark :execrows
+UPDATE services
+SET query_history_watermark = $1, updated_at = now()
+WHERE id = $2::uuid
+`
+
+type UpdateServiceQueryHistoryWatermarkParams struct {
+	Watermark pgtype.Timestamptz `json:"watermark"`
+	ID        pgtype.UUID        `json:"id"`
+}
+
+func (q *Queries) UpdateServiceQueryHistoryWatermark(ctx context.Context, arg UpdateServiceQueryHistoryWatermarkParams) (int64, error) {
+	result, err := q.db.Exec(ctx, updateServiceQueryHistoryWatermark, arg.Watermark, arg.ID)
 	if err != nil {
 		return 0, err
 	}

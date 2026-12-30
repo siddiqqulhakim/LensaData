@@ -107,6 +107,25 @@ func TestFase4C_RunLogsPostAndList(t *testing.T) {
 	if len(tail.Logs) != 2 {
 		t.Fatalf("after_id logs = %d, want 2", len(tail.Logs))
 	}
+
+	// tail=true returns the latest N entries (oldest first) and ignores after_id.
+	rec = env.do(http.MethodGet, "/api/v1/ingestion/runs/"+runID+"/logs?tail=true&limit=2&after_id=0", nil, admin, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("tail GET: %d %s", rec.Code, rec.Body.String())
+	}
+	var tailLatest struct {
+		Total int `json:"total"`
+		Logs  []struct {
+			ID int64 `json:"id"`
+		} `json:"logs"`
+	}
+	_ = json.Unmarshal(rec.Body.Bytes(), &tailLatest)
+	if tailLatest.Total != 4 || len(tailLatest.Logs) != 2 {
+		t.Fatalf("tail logs = %+v, want 2 of 4", tailLatest)
+	}
+	if tailLatest.Logs[0].ID != list.Logs[2].ID || tailLatest.Logs[1].ID != list.Logs[3].ID {
+		t.Fatalf("tail ids = %v, want last two %v", tailLatest.Logs, []int64{list.Logs[2].ID, list.Logs[3].ID})
+	}
 }
 
 func TestFase4C_IngestionEventAppendsApiRunLog(t *testing.T) {

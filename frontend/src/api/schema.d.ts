@@ -2459,6 +2459,8 @@ export interface paths {
                 query?: {
                     limit?: number;
                     after_id?: number;
+                    /** @description When true, return the latest `limit` entries (oldest of the latest first) instead of the earliest entries after `after_id`. Ignores `after_id`. Default false. */
+                    tail?: boolean;
                 };
                 header?: never;
                 path: {
@@ -2829,7 +2831,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Trigger a Snowflake ingestion run (requires ingestion:run or admin:manage) */
+        /**
+         * Trigger a Snowflake ingestion run (requires ingestion:run or admin:manage)
+         * @description Starts an async, checkpointed Snowflake ingestion run. Returns 409 while another run for the same service is queued or running. Body {resume:true} continues the most recent failed/partial run from its checkpoint.
+         */
         post: {
             parameters: {
                 query?: never;
@@ -2839,7 +2844,14 @@ export interface paths {
                 };
                 cookie?: never;
             };
-            requestBody?: never;
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @default false */
+                        resume?: boolean;
+                    };
+                };
+            };
             responses: {
                 /** @description Accepted */
                 202: {
@@ -2850,6 +2862,138 @@ export interface paths {
                         "application/json": components["schemas"]["ServiceRunAccepted"];
                     };
                 };
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+                409: components["responses"]["Conflict"];
+                422: components["responses"]["ValidationError"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingestion/runs/{run_id}/progress": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get stateful progress for one ingestion run */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Run progress */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["IngestionRunProgress"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        /** Report stateful progress from the ingestion worker (service token) */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        progress?: {
+                            [key: string]: unknown;
+                        };
+                        status?: string;
+                        checkpoint_path?: string;
+                        warnings?: string[];
+                    };
+                };
+            };
+            responses: {
+                /** @description Accepted */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                401: components["responses"]["Unauthorized"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ingestion/runs/{run_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Resume a failed/partial Snowflake run from its checkpoint */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    run_id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Resumed */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ServiceRunAccepted"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
                 /** @description Not found */
                 404: {
                     headers: {
@@ -4129,6 +4273,19 @@ export interface components {
                 [key: string]: unknown;
             };
         };
+        IngestionRunProgress: {
+            run_id: string;
+            status: string;
+            /** Format: uuid */
+            service_id?: string | null;
+            progress?: {
+                [key: string]: unknown;
+            };
+            checkpoint_path?: string | null;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at?: string | null;
+        };
         IngestionRun: {
             /** Format: uuid */
             id: string;
@@ -4151,6 +4308,9 @@ export interface components {
             column_edges_upserted?: number;
             warnings?: string[];
             summary?: {
+                [key: string]: unknown;
+            };
+            progress?: {
                 [key: string]: unknown;
             };
             /** Format: date-time */

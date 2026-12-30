@@ -2,13 +2,13 @@ package httpapi
 
 import (
 	"encoding/json"
-	"regexp"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -18,8 +18,8 @@ import (
 
 	"lensadata/backend/internal/auth"
 	"lensadata/backend/internal/authz"
-	"lensadata/backend/internal/jobs"
 	sqlcdb "lensadata/backend/internal/db"
+	"lensadata/backend/internal/jobs"
 )
 
 const (
@@ -216,7 +216,7 @@ func (s *Server) handleDbtUpload(w http.ResponseWriter, r *http.Request) {
 	q := sqlcdb.New(tx)
 
 	summary, _ := json.Marshal(map[string]any{
-		"files": map[string]bool{"manifest": true, "catalog": catalogErr == nil, "run_results": rrErr == nil},
+		"files":    map[string]bool{"manifest": true, "catalog": catalogErr == nil, "run_results": rrErr == nil},
 		"platform": platform, "service_name": serviceName, "service_id": serviceIDRaw,
 	})
 	if _, err := q.CreateUploadIngestionRun(ctx, sqlcdb.CreateUploadIngestionRunParams{
@@ -303,12 +303,13 @@ func (s *Server) handleIngestionRuns(w http.ResponseWriter, r *http.Request) {
 			"producer": row.Producer, "status": row.Status,
 			"service_id": uuidPtrFromPg(row.ServiceID), "service_name": nullableText(row.ServiceName),
 			"service_platform": nullableText(row.ServicePlatform),
-			"uploaded_by": uuidPtrFromPg(row.UploadedBy), "uploaded_by_name": nullableText(row.UploadedByName),
+			"uploaded_by":      uuidPtrFromPg(row.UploadedBy), "uploaded_by_name": nullableText(row.UploadedByName),
 			"assets_upserted": row.AssetsUpserted, "assets_enriched": row.AssetsEnriched,
 			"assets_stale": row.AssetsStale, "edges_upserted": row.EdgesUpserted,
 			"column_edges_upserted": row.ColumnEdgesUpserted,
-			"warnings": rawOrEmptyArray(row.Warnings),
-			"summary": rawOrEmptyObject(row.Summary), "started_at": row.StartedAt.Time.UTC().Format(time.RFC3339),
+			"warnings":              rawOrEmptyArray(row.Warnings),
+			"summary":               rawOrEmptyObject(row.Summary), "progress": rawOrEmptyObject(row.Progress),
+			"started_at":  row.StartedAt.Time.UTC().Format(time.RFC3339),
 			"finished_at": nullableTime(row.FinishedAt), "error_message": nullableText(row.ErrorMessage),
 		})
 	}

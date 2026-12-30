@@ -1,0 +1,415 @@
+SOURCE_OBJECT_DATABASE,SOURCE_OBJECT_SCHEMA,SOURCE_OBJECT_NAME,SOURCE_OBJECT_DOMAIN,SOURCE_OBJECT_VERSION,SOURCE_COLUMN_NAME,SOURCE_STATUS,TARGET_OBJECT_DATABASE,TARGET_OBJECT_SCHEMA,TARGET_OBJECT_NAME,TARGET_OBJECT_DOMAIN,TARGET_OBJECT_VERSION,TARGET_COLUMN_NAME,TARGET_STATUS,DISTANCE,PROCESS,SOURCE_DETAILS,TARGET_DETAILS
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_FAILURES_HISTORY,TABLE,,,ACTIVE,1,"{
+  ""query_id"": ""01c8d042-0001-d010-0000-935d4d92e856""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_RULE_STATS,TABLE,,,ACTIVE,1,"{
+  ""query_id"": ""01c8cc45-0001-ce0c-0000-935d4d650802""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,1,"{
+  ""query_id"": ""01c902ef-0001-d3c9-0000-935d4fb9e462"",
+  ""task"": {
+    ""db"": ""DEV_ENT_AMMAN_DATA"",
+    ""name"": ""TASK_F_GPS_SEC_TRANSFORM"",
+    ""schema"": ""SCH_UTILITY""
+  }
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SENSOR,TABLE,,,ACTIVE,1,"{
+  ""query_id"": ""01c8b53f-0001-cd78-0000-935d4c7e8986""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_SENSOR_GPS,TABLE,,,ACTIVE,1,"{
+  ""query_id"": ""01c8b58f-0001-cde2-0000-935d4c81baa6""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_FAILURES_HISTORY,TABLE,,,ACTIVE,1,"{
+  ""query_id"": ""01c8d207-0001-d011-0000-935d4dab2706""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_SILVER,TBL_GPS_SEC,TABLE,,,ACTIVE,1,"{
+  ""query_id"": ""01c94677-0001-da16-0000-935d525bb54e""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_FEATURE_FIXES_WORK,TABLE,,,ACTIVE,1,"{
+  ""query_id"": ""01c9467f-0001-dacc-0000-935d525bff72""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_GOLD,SV_MINING_AREA,SEMANTIC_VIEW,,,ACTIVE,1,,"{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""SEMANTIC_VIEW"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_RULE_STATS,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_DIMENSION_SCORES,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8cc77-0001-ce0c-0000-935d4d6730ca""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SENSOR,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_RULE_STATS,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8cc45-0001-ce0c-0000-935d4d650802""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SENSOR,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SENSOR,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8b545-0001-cdca-0000-935d4c7c9fce""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SENSOR,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_RULE_STATS,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8d204-0001-d010-0000-935d4dab130e""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SENSOR,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_GOLD,SV_MINING_AREA,SEMANTIC_VIEW,,,ACTIVE,2,,"{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""SEMANTIC_VIEW"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_SENSOR_GPS,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_RULE_STATS,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8cc42-0001-ce0c-0000-935d4d650512""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_SENSOR_GPS,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_FAILURES_HISTORY,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8d207-0001-d010-0000-935d4dab17ee""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_SENSOR_GPS,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_GOLD,SV_MINING_AREA,SEMANTIC_VIEW,,,ACTIVE,2,,"{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""SEMANTIC_VIEW"",
+  ""origin"": ""NATIVE""
+}"
+ENT_AMMAN_DATA,SCH_UTILITY,DQ_RULE_STATS,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_DIMENSION_SCORES,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8c1ff-0001-ce91-0000-935d4cfaae62""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SENSOR,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_FAILURES_HISTORY,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8d043-0001-d010-0000-935d4d92e9aa""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_SENSOR_GPS,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_SENSOR_GPS,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8b5a5-0001-cdca-0000-935d4c8310da""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_FEATURE_FIXES_WORK,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_FEATURE_BINS,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c91467-0001-d3fe-0000-935d505a3fb2""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_SENSOR_GPS,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_RULE_STATS,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8d203-0001-d010-0000-935d4dab10aa""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_SILVER,TBL_GPS_SEC,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,V_ROAD_GPS_PINGS,VIEW,,,ACTIVE,2,,"{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""VIEW"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_DIMENSION_SCORES,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_DATASET_SCORES,TABLE,,,ACTIVE,3,"{
+  ""query_id"": ""01c8cc77-0001-ce0c-0000-935d4d673106""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+ENT_AMMAN_DATA,SCH_UTILITY,DQ_DIMENSION_SCORES,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_DATASET_SCORES,TABLE,,,ACTIVE,3,"{
+  ""query_id"": ""01c8c1ff-0001-ce91-0000-935d4cfaae92""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,V_ROAD_GPS_PINGS,VIEW,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_GPS_PINGS,TABLE,,,ACTIVE,3,"{
+  ""query_id"": ""01c94684-0001-db20-0000-935d525c7136""
+}","{
+  ""dataset_type"": ""VIEW"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_FEATURE_BINS,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_ROLLING_FEATURES,TABLE,,,ACTIVE,3,"{
+  ""query_id"": ""01c91468-0001-d3fe-0000-935d505a3fd6""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_DATASET_SCORES,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_CURRENT_SCORE,TABLE,,,ACTIVE,4,"{
+  ""query_id"": ""01c8cc77-0001-ce0c-0000-935d4d67312a""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_DATASET_SCORES,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_RELEASE_GATE,TABLE,,,ACTIVE,4,"{
+  ""query_id"": ""01c8cc77-0001-ce0c-0000-935d4d67313a""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+ENT_AMMAN_DATA,SCH_UTILITY,DQ_DATASET_SCORES,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_RELEASE_GATE,TABLE,,,ACTIVE,4,"{
+  ""query_id"": ""01c8c1ff-0001-ce91-0000-935d4cfaaef6""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_GPS_PINGS,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_GPS_PINGS_BAK_20261211,TABLE,,,ACTIVE,4,"{
+  ""query_id"": ""01c8fe3d-0001-d3c1-0000-935d4f8b5422""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_ROLLING_FEATURES,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_ROLLING_FEATURES,TABLE,,,ACTIVE,4,"{
+  ""query_id"": ""01c914a5-0001-d369-0000-935d505769ce""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_GPS_PINGS,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_PINGS_WORK,TABLE,,,ACTIVE,4,"{
+  ""query_id"": ""01c8f305-0001-d230-0000-935d4f083202""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_CURRENT_SCORE,TABLE,,,ACTIVE,***,***,***,TABLE,,,MASKED,5,"{
+  ""query_id"": ""01c95753-0001-dc2f-0000-935d5305dc22""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_PINGS_WORK,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_PASSES,TABLE,,,ACTIVE,5,"{
+  ""query_id"": ""01c8f305-0001-d230-0000-935d4f08325e""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_PINGS_WORK,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_PINGS,TABLE,,,ACTIVE,5,"{
+  ""query_id"": ""01c8f305-0001-d230-0000-935d4f08324e""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SEC,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_RULE_STATS,TABLE,,,ACTIVE,1,"{
+  ""query_id"": ""01c8d204-0001-d010-0000-935d4dab130e""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_FAILURES_HISTORY,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_FAILURES_HISTORY,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8d5e9-0001-d01b-0000-935d4dd9a92e""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_GPS_SENSOR,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_FAILURES_HISTORY,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8d207-0001-d011-0000-935d4dab2706""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_SILVER,TBL_DP_F_SENSOR_GPS,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_FAILURES_HISTORY,TABLE,,,ACTIVE,2,"{
+  ""query_id"": ""01c8d042-0001-d010-0000-935d4d92e856""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,V_ROAD_GPS_PINGS,VIEW,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_FEATURE_FIXES_WORK,TABLE,,,ACTIVE,3,"{
+  ""query_id"": ""01c94697-0001-dacc-0000-935d525cfdd6""
+}","{
+  ""dataset_type"": ""VIEW"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_FEATURE_BINS,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_FEATURE_BINS,TABLE,,,ACTIVE,3,"{
+  ""query_id"": ""01c9147f-0001-d369-0000-935d5057675e""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+ENT_AMMAN_DATA,SCH_UTILITY,DQ_DATASET_SCORES,TABLE,,,ACTIVE,ENT_AMMAN_DATA,SCH_UTILITY,DQ_CURRENT_SCORE,TABLE,,,ACTIVE,4,"{
+  ""query_id"": ""01c8c1ff-0001-cddc-0000-935d4cfb00aa""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_ROLLING_FEATURES,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,V_ROAD_ROLLING_FEATURES_CURRENT,VIEW,,,ACTIVE,4,,"{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""VIEW"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_ROLLING_FEATURES,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,V_ROAD_PASSES_WITH_CONDITIONS,VIEW,,,ACTIVE,4,,"{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""VIEW"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_UTILITY,DQ_CURRENT_SCORE,TABLE,,,ACTIVE,***,***,***,VIEW,,,MASKED,5,,"{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""VIEW"",
+  ""origin"": ""NATIVE""
+}"
+DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_PINGS_WORK,TABLE,,,ACTIVE,DEV_ENT_AMMAN_DATA,SCH_MVP_FUEL_EFFICIENCY_ML_AI_OPS,ROAD_PINGS_WORK,TABLE,,,ACTIVE,5,"{
+  ""query_id"": ""01c8f31b-0001-d284-0000-935d4f094182""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}","{
+  ""dataset_type"": ""TABLE"",
+  ""origin"": ""NATIVE""
+}"

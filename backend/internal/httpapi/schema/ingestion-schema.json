@@ -933,7 +933,9 @@
           "type": "string",
           "enum": [
             "snowflake_ddl",
-            "snowflake_dependency"
+            "snowflake_dependency",
+            "snowflake_get_lineage",
+            "snowflake_access_history"
           ]
         }
       }
@@ -967,13 +969,16 @@
           "enum": [
             "Direct",
             "Derived",
-            "SQL"
+            "SQL",
+            "Native"
           ]
         },
         "edge_source": {
           "type": "string",
           "enum": [
-            "snowflake_ddl"
+            "snowflake_ddl",
+            "snowflake_get_lineage",
+            "snowflake_access_history"
           ]
         }
       }

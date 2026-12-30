@@ -20,9 +20,9 @@ import (
 
 	"lensadata/backend/internal/auth"
 	"lensadata/backend/internal/authz"
+	sqlcdb "lensadata/backend/internal/db"
 	"lensadata/backend/internal/jobs"
 	"lensadata/backend/internal/secrets"
-	sqlcdb "lensadata/backend/internal/db"
 )
 
 var serviceNameRegex = regexp.MustCompile(`^[a-z0-9_$-]+$`)
@@ -37,25 +37,25 @@ var allowedServicePlatforms = map[string]bool{
 var credentialKeys = []string{"password", "private_key", "private_key_passphrase"}
 
 type serviceDTO struct {
-	ID                 string          `json:"id"`
-	Name               string          `json:"name"`
-	DisplayName        string          `json:"display_name"`
-	Platform           string          `json:"platform"`
-	Description        string          `json:"description"`
-	TargetServiceID    *string         `json:"target_service_id"`
-	TargetServiceName  *string         `json:"target_service_name"`
-	ConnectionConfig   json.RawMessage `json:"connection_config"`
-	IsEnabled          bool            `json:"is_enabled"`
-	LastTestedAt       *string         `json:"last_tested_at"`
-	LastTestStatus     *string         `json:"last_test_status"`
-	LastTestMessage    *string         `json:"last_test_message"`
-	LastTestResult     json.RawMessage `json:"last_test_result,omitempty"`
-	LastRunAt          *string         `json:"last_run_at"`
-	LastRunStatus      *string         `json:"last_run_status"`
-	AssetCount         int             `json:"asset_count"`
-	CredentialsSet     map[string]bool `json:"credentials_configured,omitempty"`
-	CreatedAt          string          `json:"created_at"`
-	UpdatedAt          string          `json:"updated_at"`
+	ID                string          `json:"id"`
+	Name              string          `json:"name"`
+	DisplayName       string          `json:"display_name"`
+	Platform          string          `json:"platform"`
+	Description       string          `json:"description"`
+	TargetServiceID   *string         `json:"target_service_id"`
+	TargetServiceName *string         `json:"target_service_name"`
+	ConnectionConfig  json.RawMessage `json:"connection_config"`
+	IsEnabled         bool            `json:"is_enabled"`
+	LastTestedAt      *string         `json:"last_tested_at"`
+	LastTestStatus    *string         `json:"last_test_status"`
+	LastTestMessage   *string         `json:"last_test_message"`
+	LastTestResult    json.RawMessage `json:"last_test_result,omitempty"`
+	LastRunAt         *string         `json:"last_run_at"`
+	LastRunStatus     *string         `json:"last_run_status"`
+	AssetCount        int             `json:"asset_count"`
+	CredentialsSet    map[string]bool `json:"credentials_configured,omitempty"`
+	CreatedAt         string          `json:"created_at"`
+	UpdatedAt         string          `json:"updated_at"`
 }
 
 type serviceCreateReq struct {
@@ -91,6 +91,10 @@ type serviceRunResponse struct {
 	RunID  string `json:"run_id"`
 	JobID  int64  `json:"job_id"`
 	Status string `json:"status"`
+}
+
+type serviceRunRequest struct {
+	Resume bool `json:"resume"`
 }
 
 func (s *Server) requireIngestionRun(w http.ResponseWriter, r *http.Request) (*auth.DBUser, bool) {
@@ -241,22 +245,22 @@ func (s *Server) workerConfig(cfg map[string]any, credBlob []byte) map[string]an
 
 func (s *Server) serviceDTOFromRow(row sqlcdb.GetServiceByIDRow) serviceDTO {
 	dto := serviceDTO{
-		ID:                uuidString(row.ID),
-		Name:              row.Name,
-		DisplayName:       row.DisplayName,
-		Platform:          row.Platform,
-		Description:       row.Description,
-		ConnectionConfig:  rawOrEmptyObject(row.ConnectionConfig),
-		IsEnabled:         row.IsEnabled,
-		LastTestedAt:      nullableTime(row.LastTestedAt),
-		LastTestStatus:    nullableText(row.LastTestStatus),
-		LastTestMessage:   nullableText(row.LastTestMessage),
-		LastTestResult:    rawOrNullJSON(row.LastTestResult),
-		LastRunAt:         nullableTime(row.LastRunAt),
-		LastRunStatus:     nullableText(row.LastRunStatus),
-		AssetCount:        int(row.AssetCount),
-		CreatedAt:         row.CreatedAt.Time.UTC().Format(time.RFC3339),
-		UpdatedAt:         row.UpdatedAt.Time.UTC().Format(time.RFC3339),
+		ID:               uuidString(row.ID),
+		Name:             row.Name,
+		DisplayName:      row.DisplayName,
+		Platform:         row.Platform,
+		Description:      row.Description,
+		ConnectionConfig: rawOrEmptyObject(row.ConnectionConfig),
+		IsEnabled:        row.IsEnabled,
+		LastTestedAt:     nullableTime(row.LastTestedAt),
+		LastTestStatus:   nullableText(row.LastTestStatus),
+		LastTestMessage:  nullableText(row.LastTestMessage),
+		LastTestResult:   rawOrNullJSON(row.LastTestResult),
+		LastRunAt:        nullableTime(row.LastRunAt),
+		LastRunStatus:    nullableText(row.LastRunStatus),
+		AssetCount:       int(row.AssetCount),
+		CreatedAt:        row.CreatedAt.Time.UTC().Format(time.RFC3339),
+		UpdatedAt:        row.UpdatedAt.Time.UTC().Format(time.RFC3339),
 	}
 	if row.TargetServiceID.Valid {
 		id := uuidString(row.TargetServiceID)
@@ -899,6 +903,8 @@ func (s *Server) handleRunService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
 		return
 	}
+	var reqBody serviceRunRequest
+	_ = json.NewDecoder(r.Body).Decode(&reqBody)
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to start transaction")
@@ -906,19 +912,49 @@ func (s *Server) handleRunService(w http.ResponseWriter, r *http.Request) {
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := sqlcdb.New(tx)
-	runID := "sf-" + uuid.NewString()
-	if _, cerr := q.CreateServiceIngestionRun(ctx, sqlcdb.CreateServiceIngestionRunParams{
-		SourceType: "snowflake", RunID: runID, Producer: "lensadata-ui", Status: "running",
-		ServiceID: row.ID, TriggeredBy: pgUUID(user.ID), Summary: []byte("{}"),
-	}); cerr != nil {
-		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to record ingestion run")
+
+	// Single-flight per service: refuse a second concurrent run while one is queued/running.
+	active, aerr := q.HasActiveServiceIngestionRun(ctx, row.ID)
+	if aerr != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to check active runs")
 		return
+	}
+	if active {
+		WriteError(w, r, http.StatusConflict, "conflict", "An ingestion run is already queued or running for this service")
+		return
+	}
+
+	// Resume: reuse a failed/partial run of this service and continue from its checkpoint.
+	runID := "sf-" + uuid.NewString()
+	status := "running"
+	fresh := false
+	if reqBody.Resume {
+		if prev, perr := q.GetResumableServiceRun(ctx, row.ID); perr == nil && strings.TrimSpace(prev.RunID) != "" {
+			runID = prev.RunID
+			status = "running"
+			fresh = true
+			if _, rerr := q.RequeueRunForResume(ctx, runID); rerr != nil {
+				WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to reset run for resume")
+				return
+			}
+		}
+	}
+	if !fresh {
+		if _, cerr := q.CreateServiceIngestionRun(ctx, sqlcdb.CreateServiceIngestionRunParams{
+			SourceType: "snowflake", RunID: runID, Producer: "lensadata-ui", Status: "running",
+			ServiceID: row.ID, TriggeredBy: pgUUID(user.ID), Summary: []byte("{}"),
+		}); cerr != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to record ingestion run")
+			return
+		}
 	}
 	var cfg map[string]any
 	_ = json.Unmarshal(row.ConnectionConfig, &cfg)
+	s.attachLineageWatermarks(ctx, row.ID, cfg)
 	args := jobs.SnowflakeIngestArgs{
 		RunID: runID, ServiceID: uuidString(row.ID), ServiceName: row.Name,
 		Config: cfg, SecretsEnc: base64.StdEncoding.EncodeToString(s.loadSecrets(ctx, row.ID)),
+		Fresh: fresh,
 	}
 	jobID, jerr := s.snowflakeRunEnqueue(ctx, tx, args)
 	if jerr != nil {
@@ -926,13 +962,32 @@ func (s *Server) handleRunService(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.run_requested", "service", uuidString(row.ID), map[string]any{
-		"run_id": runID, "job_id": jobID,
+		"run_id": runID, "job_id": jobID, "resume": reqBody.Resume,
 	}))
 	if cerr := tx.Commit(ctx); cerr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
 	}
-	WriteJSON(w, http.StatusAccepted, serviceRunResponse{RunID: runID, JobID: jobID, Status: "running"})
+	WriteJSON(w, http.StatusAccepted, serviceRunResponse{RunID: runID, JobID: jobID, Status: status})
+}
+
+// attachLineageWatermarks injects the service's persisted query/access history
+// watermarks into the worker connection_config so history phases run
+// incrementally (only rows newer than the last completed window).
+func (s *Server) attachLineageWatermarks(ctx context.Context, serviceID pgtype.UUID, cfg map[string]any) {
+	if cfg == nil {
+		return
+	}
+	wm, err := s.pool.Queries.GetServiceLineageWatermarks(ctx, serviceID)
+	if err != nil {
+		return
+	}
+	if wm.QueryHistoryWatermark.Valid {
+		cfg["query_history_watermark"] = wm.QueryHistoryWatermark.Time.UTC().Format(time.RFC3339)
+	}
+	if wm.AccessHistoryWatermark.Valid {
+		cfg["access_history_watermark"] = wm.AccessHistoryWatermark.Time.UTC().Format(time.RFC3339)
+	}
 }
 
 func atoi(sv string) (int, error) {
@@ -986,6 +1041,7 @@ func (s *Server) resolveUploadService(ctx context.Context, serviceIDRaw, explici
 // keep goimports happy for time usage in null helpers
 var _ = time.Second
 var _ pgtype.UUID
+
 func rawOrNullJSON(b []byte) json.RawMessage {
 	if len(bytes.TrimSpace(b)) == 0 || string(bytes.TrimSpace(b)) == "null" {
 		return nil

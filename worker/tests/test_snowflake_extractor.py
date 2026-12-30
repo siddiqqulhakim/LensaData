@@ -387,7 +387,7 @@ def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch):
         def do_POST(self):  # noqa: N802
             length = int(self.headers.get("Content-Length") or 0)
             payload = json.loads(self.rfile.read(length))
-            if not self.path.endswith("/logs"):
+            if not self.path.endswith("/logs") and not self.path.endswith("/progress"):
                 received.append(payload)
             self.send_response(202)
             self.end_headers()
@@ -430,16 +430,47 @@ def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch):
         status, body = post("/internal/test-snowflake", {"connection_config": cfg}, "tok-sf")
         assert status == 200 and body["ok"] is True, body
 
+        # Async contract: POST returns 202 immediately and the run is polled via
+        # GET /internal/ingest-status/{run_id}.
         status, body = post("/internal/ingest-snowflake", {
             "run_id": "sf-run-1", "service_id": "svc-id", "service_name": "svc", "connection_config": cfg,
         }, "tok-sf")
-        assert status == 200, body
-        assert body["ok"] is True and body["assets"] == 3
+        assert status == 202, body
+        assert body["ok"] is True and body["status"] == "accepted"
+
+        import time as _time
+        snap: dict = {}
+        for _ in range(100):
+            req = urllib.request.Request(base + "/internal/ingest-status/sf-run-1", method="GET")
+            req.add_header("Authorization", "Bearer tok-sf")
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                snap = json.loads(resp.read() or b"{}")
+            if not snap.get("active"):
+                break
+            _time.sleep(0.05)
+        assert snap.get("active") is False, snap
+        assert snap.get("status") == "completed", snap
+        assert snap.get("assets") == 3, snap
         assert len(received) >= 1
         facet = received[-1]["metadata"]["lensadata_snowflake"]
         assert received[-1]["run_id"] == "sf-run-1"
         assert facet["finalize"] is True
         assert facet["service_id"] == "svc-id"
+
+        # Unknown run -> 404; status endpoint requires auth.
+        req = urllib.request.Request(base + "/internal/ingest-status/no-such-run", method="GET")
+        req.add_header("Authorization", "Bearer tok-sf")
+        try:
+            urllib.request.urlopen(req, timeout=20)
+            raise AssertionError("expected 404")
+        except urllib.error.HTTPError as err:
+            assert err.code == 404
+        req = urllib.request.Request(base + "/internal/ingest-status/sf-run-1", method="GET")
+        try:
+            urllib.request.urlopen(req, timeout=20)
+            raise AssertionError("expected 401")
+        except urllib.error.HTTPError as err:
+            assert err.code == 401
     finally:
         worker.shutdown()
         api_server.shutdown()
@@ -745,3 +776,765 @@ def test_extract_object_dependencies_filters_scope_and_invalid_identifiers():
         ("amman_snowflake.dev_ent_amman_data.sch_gold.dt_fuel_efficiency_by_truck",
          "amman_snowflake.dev_ent_amman_data.sch_gold.vw_sec_executive_summary"),
     ]
+
+
+# ---------------------------------------------------------------------------
+# Fase 4D — Stateful async Snowflake ingest
+# ---------------------------------------------------------------------------
+
+def test_qh_settings_defaults_and_clamps():
+    s = sx._qh_settings({})
+    assert s["lookback_hours"] == 24
+    assert s["limit"] == 1000
+    assert s["window_hours"] == 6
+    assert s["batch_size"] == 50
+    assert s["workers"] == 4
+    s2 = sx._qh_settings({"query_history_lookback_hours": 9999, "query_history_limit": 999999,
+                          "query_history_batch_size": 0, "query_history_parse_workers": 99})
+    assert s2["lookback_hours"] == 720
+    assert s2["limit"] == sx.MAX_QUERY_HISTORY_LIMIT
+    assert s2["batch_size"] == 1
+    assert s2["workers"] == 16
+
+
+def test_query_history_windows_and_cursor_sql():
+    from datetime import datetime, timezone
+
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    wins = sx.query_history_windows(24, 6, now)
+    assert len(wins) == 4
+    assert wins[0][1] == wins[1][0]
+    assert wins[-1][1] == now
+    assert wins[0][0] == datetime(2026, 12, 29, 12, 0, tzinfo=timezone.utc)
+
+    class Cap:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            self.sql = sql
+            assert params is None and "%s" not in sql
+            self.description = [(c,) for c in ["query_id", "query_text", "query_type", "start_time", "database_name", "schema_name"]]
+            self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    cur = Cap()
+    sx.fetch_query_history_rows(
+        cur, ["DEV_DB"], window_start=wins[0][0], window_end=wins[0][1], limit=500,
+        cursor=("2026-12-29T14:00:00Z", "q-42"),
+    )
+    sql = cur.sql.upper()
+    assert "ORDER BY START_TIME ASC, QUERY_ID ASC LIMIT 500" in sql
+    assert "START_TIME > '2026-12-29T12:00:00Z'" in sql
+    assert "START_TIME <= '2026-12-29T18:00:00Z'" in sql
+    assert "START_TIME > '2026-12-29T14:00:00Z'" in sql
+    assert "QUERY_ID > 'Q-42'" in sql
+    assert "UPPER(DATABASE_NAME) IN ('DEV_DB')" in sql
+
+
+def test_parse_query_history_rows_dedupes_and_keeps_edge():
+    rows = [
+        {"query_id": "q1", "query_text": "CREATE TABLE DEV_DB.SCH.T AS SELECT ID FROM DEV_DB.SCH.SRC",
+         "start_time": None, "database_name": "DEV_DB", "schema_name": "SCH"},
+        {"query_id": "q1", "query_text": "CREATE TABLE DEV_DB.SCH.T AS SELECT ID FROM DEV_DB.SCH.SRC",
+         "start_time": None, "database_name": "DEV_DB", "schema_name": "SCH"},
+    ]
+    lins = sx.parse_query_history_rows(rows, "amman_snowflake", workers=1)
+    assert len(lins) == 1
+    assert lins[0].target_asset_key == "amman_snowflake.dev_db.sch.t"
+    assert lins[0].table_edges == [{"source_asset_key": "amman_snowflake.dev_db.sch.src",
+                                    "target_asset_key": "amman_snowflake.dev_db.sch.t"}]
+
+
+def test_build_query_events_batches_queries():
+    from metadata_worker.query_history_parser import QueryLineage, build_query_events
+
+    lins = [
+        QueryLineage(query_id=f"q{i}", dialect="snowflake", executed_at="2026-01-01T00:00:00Z",
+                     target_asset_key=f"svc.db.sch.t{i}", target_table={"catalog": "db", "db": "sch", "name": f"t{i}"})
+        for i in range(5)
+    ]
+    events = build_query_events(lins, batch_size=2)
+    assert len(events) == 3
+    assert [len(e["metadata"]["lensadata_queries"]["queries"]) for e in events] == [2, 2, 1]
+    assert [e["metadata"]["lensadata_queries"]["batch_index"] for e in events] == [0, 1, 2]
+    assert [e["metadata"]["lensadata_queries"]["is_final"] for e in events] == [False, False, True]
+    assert len({e["run_id"] for e in events}) == 3
+
+    import json as _json
+    from pathlib import Path
+    from jsonschema import Draft202012Validator
+
+    import os as _os
+
+    schema_path = Path(_os.environ.get("INGESTION_SCHEMA_PATH") or
+                       Path(__file__).resolve().parents[2] / "api" / "ingestion-schema.json")
+    validator = Draft202012Validator(_json.loads(schema_path.read_text(encoding="utf-8")))
+    for ev in events:
+        validator.validate(ev)
+
+
+def test_resume_skips_finished_phases_and_uses_checkpoint(tmp_path, monkeypatch):
+    """A second call with the same run_id must not re-run Snowflake phases."""
+    import threading
+    import urllib.request
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from metadata_worker import snowflake_checkpoint as ckpt
+    from metadata_worker.snowflake_extractor import run_ingest_snowflake
+
+    monkeypatch.setenv("SNOWFLAKE_CHECKPOINT_DIR", str(tmp_path / "ckpts"))
+    monkeypatch.setenv("INGESTION_API_URL", "http://127.0.0.1:1")
+    monkeypatch.setenv("INGESTION_SERVICE_TOKEN", "tok")
+
+    state = ckpt.load_state("sf-resume-1")
+    assert state == {}
+    ckpt.save_state("sf-resume-1", {
+        "status": "running",
+        "phases": ["tables", "columns", "constraints_ddl", "tags", "object_dependencies", "extract"],
+        "progress": {"phase": "extract"},
+        "warnings": [],
+        "query_history": {"done": True, "fetched": 0, "limit": 1000},
+    })
+    ckpt.save_json("sf-resume-1", "extract.json", {
+        "assets": [{"asset_key": "svc.db.sch.t", "database": "DB", "schema": "SCH", "name": "T",
+                    "table_type": "BASE TABLE", "asset_type": "table", "ddl": "", "columns": []}],
+        "edges": [], "column_edges": [],
+    })
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(length)
+            self.send_response(202)
+            self.end_headers()
+            self.wfile.write(b'{"accepted":true}')
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+    api = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    try:
+        monkeypatch.setenv("INGESTION_API_URL", f"http://127.0.0.1:{api.server_address[1]}")
+        built = {"n": 0}
+
+        def _no_connect(cfg):
+            built["n"] += 1
+            raise AssertionError("Snowflake connection must not be opened on a fully extracted checkpoint")
+
+        monkeypatch.setattr(sx, "build_connection", _no_connect)
+        code, summary = run_ingest_snowflake({
+            "run_id": "sf-resume-1", "service_id": "svc-id", "service_name": "svc",
+            "connection_config": {"databases_include": ["DB"]},
+        }, f"http://127.0.0.1:{api.server_address[1]}", "tok")
+        assert code == 0, summary
+        assert built["n"] == 0
+        assert summary["assets"] == 1
+        assert ckpt.load_state("sf-resume-1").get("status") == "completed"
+    finally:
+        api.shutdown()
+
+
+def test_stateful_send_failure_keeps_checkpoint_for_resume(tmp_path, monkeypatch):
+    """When a chunk POST fails, the run reports failure and keeps resumable state."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from metadata_worker import snowflake_checkpoint as ckpt
+    from metadata_worker.snowflake_extractor import run_ingest_snowflake
+
+    monkeypatch.setenv("SNOWFLAKE_CHECKPOINT_DIR", str(tmp_path / "ckpts"))
+    monkeypatch.setenv("INGESTION_SERVICE_TOKEN", "tok")
+
+    ckpt.save_state("sf-fail-1", {
+        "status": "running",
+        "phases": ["tables", "columns", "constraints_ddl", "tags", "object_dependencies", "extract"],
+        "progress": {"phase": "extract"},
+        "warnings": [],
+        "query_history": {"done": True, "fetched": 0, "limit": 1000},
+    })
+    ckpt.save_json("sf-fail-1", "extract.json", {
+        "assets": [{"asset_key": "svc.db.sch.t", "database": "DB", "schema": "SCH", "name": "T",
+                    "table_type": "BASE TABLE", "asset_type": "table", "ddl": "", "columns": []}],
+        "edges": [], "column_edges": [],
+    })
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            length = int(self.headers.get("Content-Length") or 0)
+            _ = self.rfile.read(length)
+            if self.path.endswith("/progress"):
+                self.send_response(202)
+                self.end_headers()
+                self.wfile.write(b'{"accepted":true}')
+                return
+            self.send_response(500)
+            self.end_headers()
+            self.wfile.write(b'{"error":{"message":"boom"}}')
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+    api = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{api.server_address[1]}"
+        monkeypatch.setenv("INGESTION_API_URL", url)
+        code, summary = run_ingest_snowflake({
+            "run_id": "sf-fail-1", "service_id": "svc-id", "service_name": "svc",
+            "connection_config": {"databases_include": ["DB"]},
+        }, url, "tok")
+        assert code == 1
+        assert summary["error"] == "one or more chunks failed"
+        st = ckpt.load_state("sf-fail-1")
+        assert st["status"] == "running"
+        assert st["progress"].get("send_failures") == 1
+        assert "send" not in st["phases"]
+    finally:
+        api.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Fase 4E — GET_LINEAGE (opt-in) + tmp/query-history filtering
+# ---------------------------------------------------------------------------
+
+def test_is_tmp_name_filter():
+    from metadata_worker.query_history_parser import _is_tmp_name
+
+    assert _is_tmp_name("TBL_DP_F_GPS_SEC__dbt_tmp")
+    assert _is_tmp_name("tbl_x_dbt_tmp")
+    assert _is_tmp_name("tbl_x_tmp")
+    assert _is_tmp_name("tbl_x_temp")
+    assert _is_tmp_name("tbl_x_bak_20261211")
+    assert not _is_tmp_name("TBL_DP_F_GPS_SEC")
+    assert not _is_tmp_name("ROAD_FEATURE_FIXES_WORK")
+
+
+def test_get_lineage_row_filtering():
+    base = {
+        "source_object_database": "DEV_ENT_AMMAN_DATA", "source_object_schema": "SCH_BRONZE",
+        "source_object_name": "STG_SHIFT_GPS", "source_object_domain": "TABLE",
+        "target_object_database": "DEV_ENT_AMMAN_DATA", "target_object_schema": "SCH_SILVER",
+        "target_object_name": "TBL_DP_F_GPS_SEC", "target_object_domain": "TABLE",
+        "distance": 1,
+    }
+    te, ce = sx._get_lineage_row_to_edge(base, service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"})
+    assert te == {
+        "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_bronze.stg_shift_gps",
+        "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_gps_sec",
+        "edge_source": "snowflake_get_lineage",
+    }
+    assert ce is None
+
+    # Column-level row (both column names present).
+    col = dict(base, source_column_name="LAT", target_column_name="LATITUDES")
+    _, ce = sx._get_lineage_row_to_edge(col, service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"})
+    assert ce["source_column"] == "lat" and ce["target_column"] == "latitudes"
+    assert ce["edge_source"] == "snowflake_get_lineage"
+
+    # Transitive rows (DISTANCE > 1) are not direct edges.
+    assert sx._get_lineage_row_to_edge(dict(base, distance=2), service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+
+    # Out-of-scope database dropped.
+    assert sx._get_lineage_row_to_edge(dict(base, source_object_database="ENT_AMMAN_DATA"), service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+
+    # MASKED (***) target dropped.
+    assert sx._get_lineage_row_to_edge(dict(base, target_object_database="***", target_object_schema="***", target_object_name="***"), service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+
+    # Temporary target dropped.
+    assert sx._get_lineage_row_to_edge(dict(base, target_object_name="TBL_DP_F_GPS_SEC__dbt_tmp"), service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+
+    # Self edge dropped.
+    same = dict(base, source_object_database=base["target_object_database"], source_object_schema=base["target_object_schema"],
+                source_object_name=base["target_object_name"])
+    assert sx._get_lineage_row_to_edge(same, service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+
+
+def test_fetch_get_lineage_sql_shape():
+    class Cap:
+        description = None
+
+        def execute(self, sql, params=None):
+            self.sql = sql
+            assert params is None
+            self.description = [("source_object_name",)]
+            self._rows = [("STG_SHIFT_GPS",)]
+
+        def fetchall(self):
+            return list(self._rows)
+
+    cur = Cap()
+    rows = sx._fetch_get_lineage(cur, "DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_SHIFT_GPS", "TABLE", direction="UPSTREAM", max_distance=10)
+    assert rows == [{"source_object_name": "STG_SHIFT_GPS"}]
+    up = cur.sql.upper()
+    assert "SNOWFLAKE.CORE.GET_LINEAGE(" in up
+    assert "OBJECT_NAME => 'DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_SHIFT_GPS'" in up
+    assert "OBJECT_DOMAIN => 'TABLE'" in up
+    assert "DIRECTION => 'UPSTREAM'" in up
+    assert "MAX_DISTANCE => 10" in up
+
+
+def test_extract_get_lineage_for_objects_table_and_column(monkeypatch):
+    """GET_LINEAGE table + column calls, parallelism and tmp/scope filtering."""
+    objects = [
+        {"database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_BRONZE", "name": "STG_SHIFT_GPS", "columns": {}},
+        {"database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_SILVER", "name": "TBL_DP_F_GPS_SEC", "columns": {"LAT": {}, "LON": {}}},
+    ]
+    row_up = {
+        "source_object_database": "DEV_ENT_AMMAN_DATA", "source_object_schema": "SCH_BRONZE", "source_object_name": "STG_SHIFT_GPS",
+        "target_object_database": "DEV_ENT_AMMAN_DATA", "target_object_schema": "SCH_SILVER", "target_object_name": "TBL_DP_F_GPS_SEC",
+        "distance": 1,
+    }
+    row_col = dict(row_up, source_column_name="LAT", target_column_name="LATITUDES")
+    calls: list[tuple[str, str, str]] = []
+
+    class FakeCur:
+        description = None
+        rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            calls.append(sql)
+            if "OBJECT_DOMAIN => 'COLUMN'" in sql:
+                self.description = [(c,) for c in list(row_col.keys())]
+                self._rows = [tuple(row_col.values())]
+            else:
+                self.description = [(c,) for c in list(row_up.keys())]
+                self._rows = [tuple(row_up.values())]
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class FakeConn:
+        closed = False
+
+        def cursor(self):
+            return FakeCur()
+
+        def close(self):
+            self.closed = True
+
+    cfg = {"include_get_lineage": True, "include_get_lineage_column": True, "databases_include": ["DEV_ENT_AMMAN_DATA"]}
+    t_edges, c_edges, done = sx.extract_get_lineage_for_objects(
+        cfg, objects, "amman_snowflake", [], connection_factory=lambda: FakeConn(),
+    )
+    assert done == 2
+    # Table calls: 1 per object × 2 directions = 4; column calls: 2 columns × 2 directions = 4.
+    table_calls = [c for c in calls if "OBJECT_DOMAIN => 'TABLE'" in c]
+    col_calls = [c for c in calls if "OBJECT_DOMAIN => 'COLUMN'" in c]
+    assert len(table_calls) == 4
+    assert len(col_calls) == 4
+    # Table edges deduped to one distinct edge even though each object reports both directions.
+    assert {(e["source_asset_key"], e["target_asset_key"]) for e in t_edges} == {
+        ("amman_snowflake.dev_ent_amman_data.sch_bronze.stg_shift_gps",
+         "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_gps_sec")
+    }
+    assert any(c["source_column"] == "lat" and c["target_column"] == "latitudes" for c in c_edges)
+
+    # Column calls are skipped unless explicitly enabled; max_columns caps them.
+    calls.clear()
+    cfg2 = {"include_get_lineage": True, "databases_include": ["DEV_ENT_AMMAN_DATA"]}
+    t2, c2, _ = sx.extract_get_lineage_for_objects(cfg2, objects, "amman_snowflake", [], connection_factory=lambda: FakeConn())
+    assert all("OBJECT_DOMAIN => 'COLUMN'" not in c for c in calls)
+    assert c2 == []
+
+    calls.clear()
+    cfg3 = {"include_get_lineage": True, "include_get_lineage_column": True, "get_lineage_max_columns": 1,
+            "databases_include": ["DEV_ENT_AMMAN_DATA"]}
+    warnings3: list[str] = []
+    sx.extract_get_lineage_for_objects(cfg3, objects, "amman_snowflake", warnings3, connection_factory=lambda: FakeConn())
+    assert len([c for c in calls if "OBJECT_DOMAIN => 'COLUMN'" in c]) == 2  # one column × two directions
+    assert any("capped" in w for w in warnings3)
+
+
+def test_query_history_parser_skips_tmp_target():
+    from metadata_worker.query_history_parser import QueryRecord, parse_query_record
+
+    rec = QueryRecord(
+        query_id="q-tmp",
+        query_text="CREATE TABLE DEV_DB.SCH.TBL_X__DBT_TMP AS SELECT ID FROM DEV_DB.SCH.SRC",
+        dialect="snowflake", default_database="DEV_DB", default_schema="SCH",
+    )
+    assert parse_query_record(rec, default_platform="amman_snowflake") is None
+    # Upstream temp table is ignored but the real query still yields lineage.
+    rec2 = QueryRecord(
+        query_id="q-ok",
+        query_text="INSERT INTO DEV_DB.SCH.TBL_T SELECT ID FROM DEV_DB.SCH.TBL_X__DBT_TMP",
+        dialect="snowflake", default_database="DEV_DB", default_schema="SCH",
+    )
+    lin = parse_query_record(rec2, default_platform="amman_snowflake")
+    assert lin is not None
+    assert lin.table_edges == []
+
+
+def test_build_query_events_uses_parent_run_id():
+    from metadata_worker.query_history_parser import QueryLineage, build_query_events
+
+    lins = [QueryLineage(query_id=f"q{i}", dialect="snowflake", executed_at="2026-01-01T00:00:00Z",
+                         target_asset_key=f"svc.db.sch.t{i}", target_table={"catalog": "db", "db": "sch", "name": f"t{i}"})
+            for i in range(3)]
+    events = build_query_events(lins, batch_size=2, run_id="sf-parent")
+    assert [e["run_id"] for e in events] == ["sf-parent", "sf-parent"]
+
+
+def test_get_lineage_phase_checkpointed_in_stateful_run(tmp_path, monkeypatch):
+    """GET_LINEAGE runs as a checkpointed phase and resumes from the last chunk."""
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    from metadata_worker import snowflake_checkpoint as ckpt
+    from metadata_worker.snowflake_extractor import run_ingest_snowflake
+
+    monkeypatch.setenv("SNOWFLAKE_CHECKPOINT_DIR", str(tmp_path / "ckpts"))
+    monkeypatch.setenv("INGESTION_SERVICE_TOKEN", "tok")
+    monkeypatch.setenv("SNOWFLAKE_STATEFUL", "1")
+
+    # Checkpoint already finished metadata; get_lineage cursor is at object index 1 of 2.
+    def _obj(schema: str, name: str) -> dict:
+        return {
+            "database": "DEV_ENT_AMMAN_DATA", "schema": schema, "name": name,
+            "table_type": "BASE TABLE", "columns": {}, "pk": [], "fk": {}, "tags": [],
+            "comment": "", "row_count": None, "bytes": None, "created_at": "", "last_altered_at": "",
+            "ddl": "", "owner": "", "clustering_key": "", "retention_time": None,
+        }
+
+    objects = [
+        _obj("SCH_BRONZE", "STG_SHIFT_GPS"),
+        _obj("SCH_SILVER", "TBL_DP_F_GPS_SEC"),
+    ]
+    ckpt.save_state("sf-gl-1", {
+        "status": "running",
+        "phases": ["tables", "columns", "constraints_ddl", "tags", "object_dependencies"],
+        "progress": {"phase": "object_dependencies"},
+        "warnings": [],
+        "get_lineage": {"next_index": 1},
+    })
+    ckpt.save_json("sf-gl-1", "objects.json", objects)
+    ckpt.save_json("sf-gl-1", "deps.json", [])
+    ckpt.save_json("sf-gl-1", "get_lineage.json", {
+        "next_index": 1,
+        "table_edges": [{
+            "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_bronze.stg_shift_gps",
+            "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_gps_sec",
+            "edge_source": "snowflake_get_lineage",
+        }],
+        "column_edges": [],
+    })
+
+    queried: list[str] = []
+
+    class FakeCur:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            queried.append(sql)
+            if "OBJECT_SILVER" in sql or "TBL_DP_F_GPS_SEC" in sql or "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_DP_F_GPS_SEC" in sql:
+                cols = ["source_object_database", "source_object_schema", "source_object_name",
+                        "target_object_database", "target_object_schema", "target_object_name", "distance"]
+                self.description = [(c,) for c in cols]
+                self._rows = [("DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_DP_F_GPS_SEC",
+                               "DEV_ENT_AMMAN_DATA", "SCH_GOLD", "V_GOLD_DAILY", 1)]
+            else:
+                self.description = None
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCur()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sx, "build_connection", lambda cfg: FakeConn())
+
+    class H(BaseHTTPRequestHandler):
+        received: list[dict] = []
+
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            import json as _j
+            length = int(self.headers.get("Content-Length") or 0)
+            body = _j.loads(self.rfile.read(length) or b"{}")
+            if not self.path.endswith("/progress"):
+                H.received.append(body)
+            self.send_response(202)
+            self.end_headers()
+            self.wfile.write(b'{"accepted":true}')
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+    api = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{api.server_address[1]}"
+        monkeypatch.setenv("INGESTION_API_URL", url)
+        code, summary = run_ingest_snowflake({
+            "run_id": "sf-gl-1", "service_id": "svc-id", "service_name": "amman_snowflake",
+            "connection_config": {
+                "databases_include": ["DEV_ENT_AMMAN_DATA"],
+                "include_get_lineage": True,
+                "include_query_history": True,
+                "include_ddl": False, "include_object_tags": False,
+            },
+        }, url, "tok")
+        assert code == 0, summary
+        # Only the second object (index 1) was queried: the first was already checkpointed.
+        assert queried and all("STG_SHIFT_GPS" not in q for q in queried)
+        assert any("TBL_DP_F_GPS_SEC" in q for q in queried)
+        # Query history runs alongside GET_LINEAGE (complementary sources).
+        assert any("QUERY_HISTORY" in q for q in queried)
+        st = ckpt.load_state("sf-gl-1")
+        assert "get_lineage" in st["phases"]
+        assert st["status"] == "completed"
+        # The GET_LINEAGE edge was shipped in the snowflake facet.
+        facets = [ev["metadata"]["lensadata_snowflake"] for ev in H.received if "lensadata_snowflake" in ev.get("metadata", {})]
+        edges = [e for f in facets for e in f.get("edges", [])]
+        assert any(e["edge_source"] == "snowflake_get_lineage" for e in edges)
+        assert any(e["target_asset_key"].endswith(".sch_gold.v_gold_daily") for e in edges)
+    finally:
+        api.shutdown()
+
+
+# ---------------------------------------------------------------------------
+# Fase 4F — schema-aware query history, hash dedupe, watermark, ACCESS_HISTORY
+# ---------------------------------------------------------------------------
+
+
+def test_schema_aware_star_expansion_and_column_lineage():
+    from metadata_worker.query_history_parser import QueryRecord, parse_query_record
+
+    schema = {
+        "DEV_DB": {
+            "SCH": {
+                "SRC": {"ID": "NUMBER", "NAME": "VARCHAR", "AMOUNT": "NUMBER"},
+                "T": {"ID": "NUMBER", "NAME": "VARCHAR", "AMOUNT": "NUMBER"},
+            }
+        }
+    }
+    rec = QueryRecord(
+        query_id="q-star",
+        query_text="CREATE TABLE DEV_DB.SCH.T AS SELECT * FROM DEV_DB.SCH.SRC",
+        dialect="snowflake",
+        default_database="DEV_DB",
+        default_schema="SCH",
+    )
+    lin = parse_query_record(rec, default_platform="svc", schema=schema)
+    assert lin is not None
+    assert lin.target_asset_key == "svc.dev_db.sch.t"
+    assert {(e["source_column"], e["target_column"]) for e in lin.column_edges} == {
+        ("id", "id"), ("name", "name"), ("amount", "amount")
+    }
+    assert lin.target_columns == ["id", "name", "amount"] or [c.lower() for c in lin.target_columns] == ["id", "name", "amount"]
+
+
+def test_schema_aware_unqualified_columns_with_join_alias():
+    from metadata_worker.query_history_parser import QueryRecord, parse_query_record
+
+    schema = {
+        "DB": {
+            "SCH": {
+                "ORDERS": {"ORDER_ID": "NUMBER", "CUSTOMER_ID": "NUMBER", "AMOUNT": "NUMBER"},
+                "CUSTOMERS": {"CUSTOMER_ID": "NUMBER", "CUSTOMER_NAME": "VARCHAR"},
+                "OUT": {"ORDER_ID": "NUMBER", "CUSTOMER_NAME": "VARCHAR"},
+            }
+        }
+    }
+    rec = QueryRecord(
+        query_id="q-join",
+        query_text=(
+            "CREATE TABLE DB.SCH.OUT AS SELECT o.ORDER_ID, c.CUSTOMER_NAME "
+            "FROM DB.SCH.ORDERS o JOIN DB.SCH.CUSTOMERS c ON o.CUSTOMER_ID = c.CUSTOMER_ID"
+        ),
+        dialect="snowflake", default_database="DB", default_schema="SCH",
+    )
+    lin = parse_query_record(rec, default_platform="svc", schema=schema)
+    assert lin is not None
+    pairs = {(e["source_column"], e["target_column"]) for e in lin.column_edges}
+    assert ("order_id", "order_id") in pairs
+    assert ("customer_name", "customer_name") in pairs
+
+
+def test_query_history_hash_dedupe_parses_shape_once():
+    rows = []
+    for i in range(5):
+        rows.append({
+            "query_id": f"q{i}",
+            "query_text": f"INSERT INTO DEV_DB.SCH.T SELECT ID FROM DEV_DB.SCH.SRC WHERE ID = {i}",
+            "query_parameterized_hash": "hash-shape-1",
+            "start_time": f"2026-12-30T0{i}:00:00Z",
+            "database_name": "DEV_DB", "schema_name": "SCH",
+        })
+    rows.append({
+        "query_id": "q-other",
+        "query_text": "INSERT INTO DEV_DB.SCH.T2 SELECT ID FROM DEV_DB.SCH.SRC",
+        "query_parameterized_hash": "hash-shape-2",
+        "start_time": "2026-12-30T06:00:00Z",
+        "database_name": "DEV_DB", "schema_name": "SCH",
+    })
+    lins = sx.parse_query_history_rows(rows, "svc", workers=1)
+    # Only one lineage per parameterized hash shape.
+    assert len(lins) == 2
+    assert {l.query_id for l in lins} == {"q4", "q-other"}
+
+
+def test_query_history_includes_update_and_create_view_types():
+    from metadata_worker.query_history_parser import QueryRecord, parse_query_record
+
+    rec = QueryRecord(
+        query_id="q-upd",
+        query_text="UPDATE DEV_DB.SCH.T SET NAME = SRC.NAME FROM DEV_DB.SCH.SRC WHERE T.ID = SRC.ID",
+        dialect="snowflake", default_database="DEV_DB", default_schema="SCH",
+    )
+    lin = parse_query_record(rec, default_platform="svc")
+    assert lin is not None
+    assert lin.target_asset_key == "svc.dev_db.sch.t"
+    assert any(e["source_column"] == "name" and e["target_column"] == "NAME" for e in lin.column_edges) or \
+        any(e["source_column"] == "name" and e["target_column"].lower() == "name" for e in lin.column_edges)
+
+
+def test_incremental_watermark_advances_and_limits_lookback():
+    from datetime import datetime, timedelta, timezone
+
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    wm = (now - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    start = sx.effective_history_start(now, 24, True, wm)
+    assert start == now - timedelta(hours=2)
+    # Without watermark -> full lookback.
+    assert sx.effective_history_start(now, 24, True, None) == now - timedelta(hours=24)
+    # Incremental off: a watermark newer than the lookback start resumes from it
+    # (so a truncated run continues on the next Run instead of re-reading the
+    # oldest rows); a watermark older than the lookback is ignored.
+    assert sx.effective_history_start(now, 24, False, wm) == now - timedelta(hours=2)
+    old_wm = (now - timedelta(hours=48)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    assert sx.effective_history_start(now, 24, False, old_wm) == now - timedelta(hours=24)
+    # Incremental on honors an older-than-lookback watermark (backlog resume).
+    assert sx.effective_history_start(now, 24, True, old_wm) == now - timedelta(hours=48)
+    wins = sx.windows_between(start, now, 6)
+    assert wins[0][0] == start and wins[-1][1] == now
+
+
+def test_fetch_access_history_sql_and_parse_native_edges():
+    class Cap:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            self.sql = sql
+            assert params is None and "%s" not in sql
+            self.description = [(c,) for c in ["query_id", "query_start_time", "direct_objects_accessed", "base_objects_accessed", "objects_modified"]]
+            self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    cur = Cap()
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    sx.fetch_access_history_rows(cur, ["DEV_DB"], window_start=now, window_end=now, limit=10)
+    up = cur.sql.upper()
+    assert "SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY" in up
+    assert "ARRAY_SIZE(OBJECTS_MODIFIED) > 0" in up
+    assert "ORDER BY QUERY_START_TIME ASC, QUERY_ID ASC LIMIT 10" in up
+
+    rows = [{
+        "query_id": "q1",
+        "query_start_time": "2026-12-30T10:00:00Z",
+        "direct_objects_accessed": [
+            {"objectName": "DEV_DB.SCH_BRONZE.STG_X", "columns": [{"columnName": "LAT"}, {"columnName": "LON"}]},
+        ],
+        "base_objects_accessed": [],
+        "objects_modified": [
+            {"objectName": "DEV_DB.SCH_SILVER.TBL_X", "columns": [{"columnName": "LAT"}]},
+        ],
+    }]
+    table_edges, col_edges = sx.parse_access_history_rows(rows, "amman_snowflake", db_scope={"DEV_DB"})
+    assert table_edges == [{
+        "source_asset_key": "amman_snowflake.dev_db.sch_bronze.stg_x",
+        "target_asset_key": "amman_snowflake.dev_db.sch_silver.tbl_x",
+        "edge_source": "snowflake_access_history",
+    }]
+    assert col_edges == [{
+        "source_asset_key": "amman_snowflake.dev_db.sch_bronze.stg_x",
+        "source_column": "lat",
+        "target_asset_key": "amman_snowflake.dev_db.sch_silver.tbl_x",
+        "target_column": "lat",
+        "transform": "Native",
+        "edge_source": "snowflake_access_history",
+    }]
+    # Out-of-scope / tmp targets are dropped.
+    bad = [{
+        "direct_objects_accessed": [{"objectName": "OTHER_DB.S.SRC", "columns": [{"columnName": "X"}]}],
+        "objects_modified": [{"objectName": "OTHER_DB.S.T__dbt_tmp", "columns": [{"columnName": "X"}]}],
+    }]
+    assert sx.parse_access_history_rows(bad, "svc", db_scope={"DEV_DB"}) == ([], [])
+
+
+def test_query_history_sql_prefilter_and_shape_dedupe():
+    """Prefilter drops INSERT/UPDATE without SELECT; SQL QUALIFY dedupes shapes."""
+    class Cap:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            self.sql = sql
+            assert params is None and "%s" not in sql
+            self.description = [(c,) for c in ["query_id", "query_text", "query_type", "start_time", "database_name", "schema_name", "query_parameterized_hash"]]
+            self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    from datetime import datetime, timezone
+    now = datetime(2026, 12, 30, 12, 0, tzinfo=timezone.utc)
+    cur = Cap()
+    sx.fetch_query_history_rows(cur, ["DEV_DB"], window_start=now, window_end=now, limit=10)
+    sql = cur.sql.upper()
+    # COPY/UNLOAD excluded by default; prefilter keeps SELECT-bearing queries + MERGE + views.
+    assert "COPY" not in sql and "UNLOAD" not in sql
+    assert "QUERY_TEXT ILIKE '%SELECT%'" in sql
+    assert "QUERY_TYPE = 'MERGE'" in sql
+    # Shape dedupe in Snowflake.
+    assert "QUALIFY ROW_NUMBER() OVER (PARTITION BY COALESCE(QUERY_PARAMETERIZED_HASH, QUERY_ID)" in sql
+    assert "ORDER BY START_TIME DESC, QUERY_ID DESC) = 1" in sql
+
+    # Opt-in COPY/UNLOAD and disable prefilter/dedupe.
+    cur2 = Cap()
+    sx.fetch_query_history_rows(
+        cur2, ["DEV_DB"], window_start=now, window_end=now, limit=10,
+        include_copy_unload=True, prefilter=False, dedupe_sql=False,
+    )
+    sql2 = cur2.sql.upper()
+    assert "'COPY'" in sql2 and "'UNLOAD'" in sql2
+    assert "ILIKE '%SELECT%'" not in sql2
+    assert "QUALIFY" not in sql2
+
+
+def test_qh_settings_prefilter_and_copy_toggles():
+    s = sx._qh_settings({})
+    assert s["include_copy_unload"] is False
+    assert s["dedupe_sql"] is True
+    assert s["prefilter_sql"] is True
+    s2 = sx._qh_settings({"query_history_include_copy_unload": True, "query_history_dedupe_sql": False})
+    assert s2["include_copy_unload"] is True
+    assert s2["dedupe_sql"] is False

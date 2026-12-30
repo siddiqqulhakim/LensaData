@@ -124,9 +124,22 @@ func (s *Server) handleListRunLogs(w http.ResponseWriter, r *http.Request) {
 			afterID = n
 		}
 	}
-	rows, err := s.pool.Queries.ListIngestionRunLogs(r.Context(), sqlcdb.ListIngestionRunLogsParams{
-		RunID: runID, AfterID: afterID, Lim: int32(lim),
-	})
+	tail := false
+	switch strings.ToLower(strings.TrimSpace(r.URL.Query().Get("tail"))) {
+	case "1", "true", "yes":
+		tail = true
+	}
+	var rows []sqlcdb.IngestionRunLog
+	var err error
+	if tail {
+		rows, err = s.pool.Queries.ListIngestionRunLogsTail(r.Context(), sqlcdb.ListIngestionRunLogsTailParams{
+			RunID: runID, Lim: int32(lim),
+		})
+	} else {
+		rows, err = s.pool.Queries.ListIngestionRunLogs(r.Context(), sqlcdb.ListIngestionRunLogsParams{
+			RunID: runID, AfterID: afterID, Lim: int32(lim),
+		})
+	}
 	if err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to list run logs")
 		return

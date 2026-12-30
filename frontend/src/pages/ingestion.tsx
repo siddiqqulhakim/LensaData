@@ -10,6 +10,7 @@ import {
   Pencil,
   Play,
   Plug,
+  RotateCcw,
   Plus,
   RefreshCw,
   Trash2,
@@ -58,6 +59,109 @@ function formatDuration(startedAt?: string | null, finishedAt?: string | null): 
   return `${m}m ${s}s`
 }
 
+type ProgressInfo = {
+  phase?: string
+  phases_done?: string[]
+  tables_total?: number
+  columns_total?: number
+  tags_total?: number
+  dependencies_total?: number
+  assets_total?: number
+  edges_total?: number
+  column_edges_total?: number
+  events_total?: number
+  events_sent?: number
+  lineaged_queries_total?: number
+  get_lineage_done?: number
+  get_lineage_total?: number
+  get_lineage_table_edges?: number
+  get_lineage_column_edges?: number
+  query_history?: {
+    fetched?: number
+    limit?: number
+    window_index?: number
+    windows_total?: number
+    parsed?: number
+    distinct_shapes?: number
+    incremental?: boolean
+  }
+  access_history?: {
+    fetched?: number
+    limit?: number
+    window_index?: number
+    windows_total?: number
+  }
+  message?: string
+  send_failures?: number
+}
+
+function progressSummary(p: ProgressInfo): { label: string; percent?: number } {
+  const phase = p.phase ?? ''
+  if (phase === 'completed') return { label: 'Completed', percent: 100 }
+  if (phase === 'send_failed') return { label: 'Send failed — resumable' }
+  const qh = p.query_history
+  if (phase === 'get_lineage' && p.get_lineage_total) {
+    const pct = Math.min(100, Math.round(((p.get_lineage_done ?? 0) / p.get_lineage_total) * 100))
+    return {
+      label: `GET_LINEAGE ${p.get_lineage_done ?? 0}/${p.get_lineage_total} · ${p.get_lineage_table_edges ?? 0} table / ${p.get_lineage_column_edges ?? 0} col edges`,
+      percent: pct,
+    }
+  }
+  if (phase === 'query_history' && qh && qh.limit) {
+    const pct = Math.min(100, Math.round(((qh.fetched ?? 0) / qh.limit) * 100))
+    const inc = qh.incremental ? ' (incremental)' : ''
+    const shapes = typeof qh.distinct_shapes === 'number' ? ` · ${qh.distinct_shapes} shapes` : ''
+    return { label: `Query history${inc} ${qh.fetched ?? 0}/${qh.limit}${shapes} · parsed ${qh.parsed ?? 0}`, percent: pct }
+  }
+  const ah = p.access_history
+  if (phase === 'access_history' && ah && ah.limit) {
+    const pct = Math.min(100, Math.round(((ah.fetched ?? 0) / ah.limit) * 100))
+    return { label: `Access history ${ah.fetched ?? 0}/${ah.limit}`, percent: pct }
+  }
+  if (phase === 'sending' && p.events_total) {
+    const pct = Math.min(100, Math.round(((p.events_sent ?? 0) / p.events_total) * 100))
+    return { label: `Sending events ${p.events_sent ?? 0}/${p.events_total}`, percent: pct }
+  }
+  if (phase === 'extract') return { label: `Extracting metadata (${p.tables_total ?? 0} tables · ${p.columns_total ?? 0} columns)` }
+  if (phase === 'tags') return { label: `Attaching object tags (${p.tables_total ?? 0} tables)` }
+  if (phase === 'constraints_ddl') return { label: `Fetching constraints & DDL (${p.tables_total ?? 0} tables)` }
+  if (phase === 'columns') return { label: `Loading columns (${p.tables_total ?? 0} tables)` }
+  if (phase === 'tables') return { label: 'Listing tables' }
+  if (phase === 'object_dependencies') return { label: 'Reading object dependencies' }
+  if (phase === 'query_history') return { label: 'Query history' }
+  if (phase === 'access_history') return { label: 'Access history' }
+  if (phase === 'get_lineage') return { label: 'GET_LINEAGE' }
+  return { label: p.message || phase || 'Starting…' }
+}
+
+function RunProgressBar({ run }: { run: IngestionRun }) {
+  const active = run.status === 'queued' || run.status === 'running'
+  const progress = useQuery({
+    queryKey: ['ingestion-run-progress', run.run_id],
+    queryFn: () => api.ingestionRunProgress(run.run_id),
+    enabled: active,
+    retry: false,
+    refetchInterval: active ? 3000 : false,
+  })
+  const p = ((progress.data?.progress ?? run.progress ?? {}) as ProgressInfo) ?? {}
+  const { label, percent } = progressSummary(p)
+  if (!active && !p.phase) return null
+  return (
+    <div className="rounded-md border border-slate-200 bg-white px-2.5 py-2 dark:border-slate-800 dark:bg-slate-900/60">
+      <div className="flex items-center justify-between gap-2 text-xs">
+        <span className="font-medium text-slate-700 dark:text-slate-200">{label}</span>
+        {typeof percent === 'number' && <span className="tabular-nums text-slate-500">{percent}%</span>}
+      </div>
+      <div className="mt-1.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-200 dark:bg-slate-800">
+        <div
+          className={`h-full rounded-full transition-all ${percent === undefined ? 'w-1/3 animate-pulse bg-sky-500' : 'bg-sky-500'}`}
+          style={percent === undefined ? undefined : { width: `${percent}%` }}
+        />
+      </div>
+    </div>
+  )
+}
+
 function RunSummaryStrip({ run }: { run: IngestionRun }) {
   const parts: string[] = [
     `${run.assets_upserted} assets upserted`,
@@ -80,9 +184,19 @@ function RunSummaryStrip({ run }: { run: IngestionRun }) {
   )
 }
 
-function RunRow({ run }: { run: IngestionRun }) {
+function RunRow({ run, onRetried }: { run: IngestionRun; onRetried?: () => void }) {
   const [open, setOpen] = useState(false)
+  const toast = useToast()
   const warnings = (run.warnings ?? []) as string[]
+  const resumable = run.source_type === 'snowflake' && (run.status === 'failed' || run.status === 'partial')
+  const retry = useMutation({
+    mutationFn: () => api.ingestionRunRetry(run.run_id),
+    onSuccess: () => {
+      toast.success(`Resuming run — ${run.run_id.slice(0, 16)}…`)
+      onRetried?.()
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? `${err.status} ${err.message}` : String(err)),
+  })
   const icon =
     run.status === 'completed' ? <CheckCircle2 className="h-4 w-4 text-emerald-600" /> :
     run.status === 'failed' ? <XCircle className="h-4 w-4 text-red-500" /> :
@@ -91,11 +205,18 @@ function RunRow({ run }: { run: IngestionRun }) {
   const active = run.status === 'queued' || run.status === 'running'
   const logs = useQuery({
     queryKey: ['ingestion-run-logs', run.run_id],
-    queryFn: () => api.ingestionRunLogs(run.run_id, { limit: 1000 }),
+    queryFn: () => api.ingestionRunLogs(run.run_id, { limit: 1000, tail: true }),
     enabled: open,
     retry: false,
     refetchInterval: open && active ? 2000 : false,
   })
+  const logTotal = logs.data?.total ?? 0
+  const logShown = logs.data?.logs?.length ?? 0
+  const logNote = logTotal > logShown && logShown > 0
+    ? `showing latest ${logShown} of ${logTotal} logs`
+    : logTotal > 0 && logShown > 0
+      ? `${logShown} logs`
+      : undefined
   const copyRunId = () => {
     void navigator.clipboard?.writeText(run.run_id)
   }
@@ -154,6 +275,7 @@ function RunRow({ run }: { run: IngestionRun }) {
           <td />
           <td colSpan={10} className="space-y-3 px-3 py-3">
             <RunSummaryStrip run={run} />
+            <RunProgressBar run={run} />
             {run.error_message && (
               <div className="rounded-md border border-rose-200 bg-rose-50 px-2.5 py-1.5 text-xs text-rose-700 dark:border-rose-900 dark:bg-rose-950/30 dark:text-rose-300">
                 <span className="font-semibold">Error:</span> {run.error_message}
@@ -165,6 +287,14 @@ function RunRow({ run }: { run: IngestionRun }) {
                 <ul className="mt-1 list-disc space-y-0.5 pl-4">
                   {warnings.map((w, i) => <li key={i} className="break-words">{w}</li>)}
                 </ul>
+              </div>
+            )}
+            {resumable && (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+                <span className="flex-1">This run stopped before finishing. Resume from its checkpoint to skip completed phases.</span>
+                <Button size="sm" variant="outline" disabled={retry.isPending} onClick={() => retry.mutate()}>
+                  <RotateCcw className="h-3.5 w-3.5" /> {retry.isPending ? 'Resuming…' : 'Resume Run'}
+                </Button>
               </div>
             )}
             <div>
@@ -182,6 +312,8 @@ function RunRow({ run }: { run: IngestionRun }) {
                   entries={logs.data?.logs ?? []}
                   live={active}
                   filename={`${run.run_id}.log`}
+                  note={logNote}
+                  allEntries={async () => (await api.ingestionRunLogsAll(run.run_id)).logs}
                   emptyLabel={logs.isLoading ? 'Loading logs…' : active ? 'Waiting for worker log entries…' : 'No log entries recorded for this run.'}
                   maxHeightClass="max-h-[420px]"
                 />
@@ -210,7 +342,7 @@ function RunsTab({ canRun, services }: { canRun: boolean; services: Service[] })
     },
   })
   const refresh = useCallback(() => { void queryClient.invalidateQueries({ queryKey: ['ingestion-runs'] }) }, [queryClient])
-  const allRuns = runs.data?.runs ?? []
+  const allRuns = (runs.data?.runs ?? []).filter((r) => r.source_type !== 'query_history')
   const total = runs.data?.total ?? allRuns.length
   const serviceOptions = useMemo(
     () => [
@@ -287,7 +419,7 @@ function RunsTab({ canRun, services }: { canRun: boolean; services: Service[] })
                   </td>
                 </tr>
               )}
-              {allRuns.map((r) => <RunRow key={r.id} run={r} />)}
+              {allRuns.map((r) => <RunRow key={r.id} run={r} onRetried={refresh} />)}
             </tbody>
           </table>
         </div>
@@ -307,6 +439,7 @@ function ServicesTab({
   onEdit,
   onChanged,
   onUpload,
+  onShowRuns,
 }: {
   services: Service[]
   isLoading: boolean
@@ -314,6 +447,7 @@ function ServicesTab({
   onEdit: (s: Service) => void
   onChanged: () => void
   onUpload: (s: Service) => void
+  onShowRuns: () => void
 }) {
   const toast = useToast()
   const queryClient = useQueryClient()
@@ -344,6 +478,8 @@ function ServicesTab({
     onSuccess: (res) => {
       toast.success(`Snowflake run queued — ${res.run_id.slice(0, 12)}…`)
       invalidate()
+      // Jump to the Runs tab so the user sees the stateful progress bar.
+      onShowRuns()
     },
     onError: (err) => toast.error(err instanceof ApiError ? `${err.status} ${err.message}` : String(err)),
     onSettled: () => setRunningId(null),
@@ -563,6 +699,7 @@ export default function IngestionPage() {
             onEdit={(s) => { setEditing(s); setFormOpen(true) }}
             onChanged={refreshAll}
             onUpload={(s) => setUploadTarget(s)}
+            onShowRuns={() => setTab('runs')}
           />
           {!services.isLoading && serviceList.length > 0 && !serviceList.some((s) => s.platform === 'dbt') && (
             <p className="px-1 text-xs text-slate-500">

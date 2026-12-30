@@ -36,6 +36,35 @@ func (q *Queries) AddManualOverride(ctx context.Context, arg AddManualOverridePa
 	return result.RowsAffected(), nil
 }
 
+const addQueryHistoryRunCounters = `-- name: AddQueryHistoryRunCounters :execrows
+UPDATE ingestion_runs
+SET edges_upserted = edges_upserted + $1::int,
+    column_edges_upserted = column_edges_upserted + $2::int,
+    summary = jsonb_set(COALESCE(summary, '{}'::jsonb), '{query_history}', $3::jsonb, true)
+WHERE run_id = $4
+`
+
+type AddQueryHistoryRunCountersParams struct {
+	EdgesInc       int32  `json:"edges_inc"`
+	ColumnEdgesInc int32  `json:"column_edges_inc"`
+	QueryHistory   []byte `json:"query_history"`
+	RunID          string `json:"run_id"`
+}
+
+// Fase 4E — Fold query-history batches into the parent run without touching its status.
+func (q *Queries) AddQueryHistoryRunCounters(ctx context.Context, arg AddQueryHistoryRunCountersParams) (int64, error) {
+	result, err := q.db.Exec(ctx, addQueryHistoryRunCounters,
+		arg.EdgesInc,
+		arg.ColumnEdgesInc,
+		arg.QueryHistory,
+		arg.RunID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const applyAssetMetadataEdit = `-- name: ApplyAssetMetadataEdit :one
 UPDATE catalog_assets
 SET description = $1,

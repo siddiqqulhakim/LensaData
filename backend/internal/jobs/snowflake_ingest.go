@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
+	"os"
 	"strings"
 	"time"
 
@@ -30,44 +31,71 @@ type SnowflakeIngestArgs struct {
 	// SecretsEnc is the base64 AES-256-GCM blob from services.secrets_enc; the
 	// worker decrypts it with its own SESSION_SECRET-derived key.
 	SecretsEnc string `json:"secrets_enc,omitempty"`
+	// Fresh indicates the run already existed and was re-queued by /retry;
+	// status/progress were reset by the API and the worker continues from the
+	// checkpoint on the shared volume.
+	Fresh bool `json:"fresh,omitempty"`
 }
 
 func (SnowflakeIngestArgs) Kind() string { return "snowflake_ingest" }
 
-// snowflakeJobTimeout must stay above the HTTP client timeout used in Work
-// (45m). River's default JobTimeout is 1 minute, which would cancel large
-// accounts mid-extraction with "context deadline exceeded".
-const snowflakeJobTimeout = 50 * time.Minute
+// snowflakeJobTimeout is the River job timeout for snowflake_ingest. The HTTP
+// call to ingestion-worker is async (202 + polling), so this only bounds the
+// total wall-clock time of the job; override with SNOWFLAKE_JOB_TIMEOUT (Go
+// duration string, e.g. "2h").
+const snowflakeJobTimeout = 2 * time.Hour
 
-// SnowflakeIngestWorker processes snowflake_ingest jobs.
+const (
+	snowflakeAcceptTimeout = 30 * time.Second
+	snowflakeStatusTimeout = 30 * time.Second
+	snowflakePollInterval  = 5 * time.Second
+)
+
+// SnowflakeIngestWorker processes snowflake_ingest jobs. It starts the run
+// asynchronously on ingestion-worker (202) and polls /internal/ingest-status
+// until the worker finishes, keeping the River job bounded by Timeout().
 type SnowflakeIngestWorker struct {
 	river.WorkerDefaults[SnowflakeIngestArgs]
-	DBTX          sqlcdb.DBTX
-	WorkerURL     string
-	Token         string
-	SecretsKey    []byte
-	Logger        *slog.Logger
+	DBTX       sqlcdb.DBTX
+	WorkerURL  string
+	Token      string
+	SecretsKey []byte
+	Logger     *slog.Logger
+	UploadsDir string
 }
 
-// Timeout overrides River's 1-minute default so full-account Snowflake
-// extraction (tables, columns, DDL, tags, query history) can finish.
+// Timeout overrides River's 1-minute default. The job only polls; the actual
+// extraction runs in ingestion-worker (async + checkpointed). SNOWFLAKE_JOB_TIMEOUT
+// can override the default.
 func (w *SnowflakeIngestWorker) Timeout(*river.Job[SnowflakeIngestArgs]) time.Duration {
+	if v := strings.TrimSpace(os.Getenv("SNOWFLAKE_JOB_TIMEOUT")); v != "" {
+		if d, err := time.ParseDuration(v); err == nil && d > 0 {
+			return d
+		}
+	}
 	return snowflakeJobTimeout
 }
 
 type snowflakeWorkerResp struct {
-	OK             bool     `json:"ok"`
-	Assets         int      `json:"assets"`
-	AssetsEnriched int      `json:"assets_enriched"`
-	AssetsStale    int      `json:"assets_stale"`
-	Edges          int      `json:"edges"`
-	ColumnEdges    int      `json:"column_edges"`
-	Warnings       []string `json:"warnings"`
-	Error          string   `json:"error"`
+	OK             bool           `json:"ok"`
+	RunID          string         `json:"run_id"`
+	Status         string         `json:"status"`
+	Active         bool           `json:"active"`
+	Progress       map[string]any `json:"progress"`
+	Summary        map[string]any `json:"summary"`
+	Assets         int            `json:"assets"`
+	AssetsEnriched int            `json:"assets_enriched"`
+	AssetsStale    int            `json:"assets_stale"`
+	Edges          int            `json:"edges"`
+	ColumnEdges    int            `json:"column_edges"`
+	Warnings       []string       `json:"warnings"`
+	Error          string         `json:"error"`
+	UpdatedAt      float64        `json:"updated_at"`
+	FromCheckpoint bool           `json:"from_checkpoint"`
 }
 
-// Work calls the ingestion-worker, which extracts Snowflake metadata and posts
-// chunked events to the API; then updates the ingestion run and service status.
+// Work starts a Snowflake extraction on the ingestion-worker (async) and polls
+// its status endpoint until completion, updating the ingestion run along the way.
 func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[SnowflakeIngestArgs]) error {
 	logger := w.Logger
 	if logger == nil {
@@ -96,6 +124,26 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 			logger.Error("snowflake_run_state_update_failed", "run_id", args.RunID, "error", uerr)
 		}
 	}
+	updateProgress := func(progress map[string]any, status string) {
+		if w.DBTX == nil || progress == nil {
+			return
+		}
+		raw, err := json.Marshal(progress)
+		if err != nil {
+			return
+		}
+		q := sqlcdb.New(w.DBTX)
+		params := sqlcdb.UpdateIngestionRunProgressParams{
+			Progress: raw,
+			RunID:    args.RunID,
+		}
+		if status != "" {
+			params.Status = pgtype.Text{String: status, Valid: true}
+		}
+		if _, uerr := q.UpdateIngestionRunProgress(context.Background(), params); uerr != nil {
+			logger.Debug("snowflake_progress_update_failed", "run_id", args.RunID, "error", uerr)
+		}
+	}
 	updateService := func(status string) {
 		if w.DBTX == nil || strings.TrimSpace(args.ServiceID) == "" {
 			return
@@ -111,8 +159,19 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 			logger.Warn("service_last_run_update_failed", "service_id", args.ServiceID, "error", uerr)
 		}
 	}
+	fail := func(msg string, cause error) error {
+		w.logRun(args.RunID, "error", "job_worker", "snowflake_job_failed", map[string]any{"error": msg})
+		updateRun("failed", msg)
+		updateService("failed")
+		if cause != nil {
+			return river.JobCancel(fmt.Errorf("%s: %w", msg, cause))
+		}
+		return river.JobCancel(fmt.Errorf("%s", msg))
+	}
 
-	updateRun("running", "")
+	if !args.Fresh {
+		updateRun("running", "")
+	}
 	updateService("running")
 	w.logRun(args.RunID, "info", "job_worker", "snowflake_job_started", map[string]any{
 		"service_id": args.ServiceID, "service_name": args.ServiceName, "job_id": job.ID,
@@ -140,62 +199,139 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 		"service_id":        args.ServiceID,
 		"service_name":      args.ServiceName,
 		"connection_config": workerCfg,
+		"fresh":             args.Fresh,
 	})
-	url := strings.TrimRight(w.WorkerURL, "/") + "/internal/ingest-snowflake"
-	logger.Debug("calling_ingestion_worker", "run_id", args.RunID, "url", url)
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewReader(body))
+	startURL := strings.TrimRight(w.WorkerURL, "/") + "/internal/ingest-snowflake"
+	logger.Debug("calling_ingestion_worker", "run_id", args.RunID, "url", startURL)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, startURL, bytes.NewReader(body))
 	if err != nil {
-		w.logRun(args.RunID, "error", "job_worker", "snowflake_job_failed", map[string]any{"error": err.Error()})
-		updateRun("failed", err.Error())
-		updateService("failed")
-		return river.JobCancel(err)
+		return fail("build ingestion-worker request", err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+w.Token)
-	client := &http.Client{Timeout: 45 * time.Minute}
+
 	t0 := time.Now()
-	resp, err := client.Do(req)
+	client := &http.Client{}
+	acceptCtx, cancel := context.WithTimeout(ctx, snowflakeAcceptTimeout)
+	resp, err := client.Do(req.WithContext(acceptCtx))
+	cancel()
 	if err != nil {
-		w.logRun(args.RunID, "error", "job_worker", "snowflake_job_failed", map[string]any{
-			"error": err.Error(), "duration_ms": time.Since(t0).Milliseconds(),
-		})
-		updateRun("failed", err.Error())
-		updateService("failed")
-		return river.JobCancel(fmt.Errorf("call ingestion-worker: %w", err))
+		return fail("start snowflake ingest on ingestion-worker", err)
 	}
-	defer resp.Body.Close()
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-	logger.Debug("ingestion_worker_response", "run_id", args.RunID, "status", resp.StatusCode, "duration_ms", time.Since(t0).Milliseconds())
+	startBody, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	_ = resp.Body.Close()
 	if resp.StatusCode >= 300 {
-		var parsed snowflakeWorkerResp
-		_ = json.Unmarshal(respBody, &parsed)
-		msg := parsed.Error
-		if msg == "" {
-			msg = strings.TrimSpace(string(respBody))
+		return fail(fmt.Sprintf("ingestion-worker returned %d: %s", resp.StatusCode, strings.TrimSpace(string(startBody))), nil)
+	}
+	var accepted snowflakeWorkerResp
+	_ = json.Unmarshal(startBody, &accepted)
+	logger.Debug("ingestion_worker_accepted", "run_id", args.RunID, "status", resp.StatusCode)
+
+	// Poll /internal/ingest-status/{run_id} until the async task finishes.
+	statusURL := strings.TrimRight(w.WorkerURL, "/") + "/internal/ingest-status/" + args.RunID
+	jobTimeout := w.Timeout(job)
+	deadline := t0.Add(jobTimeout)
+	lastProgressLog := time.Time{}
+	for {
+		select {
+		case <-ctx.Done():
+			return fail("snowflake ingest canceled", ctx.Err())
+		case <-time.After(snowflakePollInterval):
 		}
-		msg = fmt.Sprintf("ingestion-worker returned %d: %s", resp.StatusCode, msg)
-		w.logRun(args.RunID, "error", "job_worker", "snowflake_job_failed", map[string]any{"error": msg})
-		updateRun("failed", msg)
-		updateService("failed")
-		return river.JobCancel(fmt.Errorf("%s", msg))
+		if time.Now().After(deadline) {
+			return fail(fmt.Sprintf("snowflake ingest did not finish within %s", jobTimeout), nil)
+		}
+		pollCtx, pcancel := context.WithTimeout(ctx, snowflakeStatusTimeout)
+		preq, perr := http.NewRequestWithContext(pollCtx, http.MethodGet, statusURL, nil)
+		if perr != nil {
+			pcancel()
+			return fail("build ingestion-worker status request", perr)
+		}
+		preq.Header.Set("Authorization", "Bearer "+w.Token)
+		presp, perr := client.Do(preq)
+		var pbody []byte
+		if perr == nil {
+			pbody, _ = io.ReadAll(io.LimitReader(presp.Body, 1<<20))
+			_ = presp.Body.Close()
+		}
+		pcancel()
+		if perr != nil {
+			// Transient: the worker may be restarting. Keep polling until deadline.
+			logger.Warn("snowflake_status_poll_failed", "run_id", args.RunID, "error", perr)
+			continue
+		}
+		if presp.StatusCode == http.StatusNotFound {
+			// Unknown run in this worker (e.g. restart before any checkpoint write).
+			return fail("ingestion-worker lost the run (no status or checkpoint found)", nil)
+		}
+		if presp.StatusCode >= 300 {
+			logger.Warn("snowflake_status_poll_bad_status", "run_id", args.RunID, "status", presp.StatusCode)
+			continue
+		}
+		var snap snowflakeWorkerResp
+		if jerr := json.Unmarshal(pbody, &snap); jerr != nil {
+			continue
+		}
+		if len(snap.Progress) > 0 {
+			updateProgress(snap.Progress, "")
+			if time.Since(lastProgressLog) > 30*time.Second {
+				lastProgressLog = time.Now()
+				phase, _ := snap.Progress["phase"].(string)
+				counters := map[string]any{"run_id": args.RunID, "phase": phase}
+				for _, k := range []string{"tables_total", "columns_total", "tags_total", "dependencies_total", "assets_total", "edges_total", "events_total", "events_sent", "lineaged_queries_total"} {
+					if v, ok := snap.Progress[k]; ok {
+						counters[k] = v
+					}
+				}
+				logger.Info("snowflake_progress", "run_id", args.RunID, "phase", phase)
+				w.logRun(args.RunID, "info", "job_worker", "snowflake_progress", counters)
+			}
+		}
+		if snap.Active {
+			continue
+		}
+		switch snap.Status {
+		case "completed":
+			status := "completed"
+			parsed := snap
+			if parsed.Assets == 0 {
+				if v, ok := parsed.Summary["assets"].(float64); ok {
+					parsed.Assets = int(v)
+				}
+			}
+			if parsed.Edges == 0 {
+				if v, ok := parsed.Summary["edges"].(float64); ok {
+					parsed.Edges = int(v)
+				}
+			}
+			if parsed.ColumnEdges == 0 {
+				if v, ok := parsed.Summary["column_edges"].(float64); ok {
+					parsed.ColumnEdges = int(v)
+				}
+			}
+			w.logRun(args.RunID, "info", "job_worker", "snowflake_job_finished", map[string]any{
+				"status": status, "assets": parsed.Assets, "edges": parsed.Edges,
+				"column_edges": parsed.ColumnEdges, "warnings": len(parsed.Warnings),
+				"duration_ms": time.Since(t0).Milliseconds(),
+			})
+			updateRun(status, "")
+			updateService(status)
+			logger.Info("snowflake_ingest_completed", "run_id", args.RunID, "assets", parsed.Assets, "warnings", len(parsed.Warnings))
+			return nil
+		case "interrupted":
+			msg := "ingestion-worker restarted or lost run state; resume the run from its last checkpoint"
+			if strings.TrimSpace(snap.Error) != "" {
+				msg = snap.Error
+			}
+			return fail(msg, nil)
+		default:
+			msg := snap.Error
+			if msg == "" {
+				msg = fmt.Sprintf("snowflake ingest %s", snap.Status)
+			}
+			return fail(msg, nil)
+		}
 	}
-	var parsed snowflakeWorkerResp
-	_ = json.Unmarshal(respBody, &parsed)
-	// Partial success when warnings exist but assets were ingested.
-	status := "completed"
-	if len(parsed.Warnings) > 0 && parsed.Assets == 0 {
-		status = "partial"
-	}
-	w.logRun(args.RunID, "info", "job_worker", "snowflake_job_finished", map[string]any{
-		"status": status, "assets": parsed.Assets, "edges": parsed.Edges,
-		"column_edges": parsed.ColumnEdges, "assets_enriched": parsed.AssetsEnriched,
-		"assets_stale": parsed.AssetsStale, "warnings": len(parsed.Warnings),
-		"duration_ms": time.Since(t0).Milliseconds(),
-	})
-	updateRun(status, "")
-	updateService(status)
-	logger.Info("snowflake_ingest_completed", "run_id", args.RunID, "assets", parsed.Assets, "warnings", len(parsed.Warnings))
-	return nil
 }
 
 // logRun appends one backend-originated entry to the run's log stream (best-effort).

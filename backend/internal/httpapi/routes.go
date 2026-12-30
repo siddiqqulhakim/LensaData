@@ -26,6 +26,7 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 			r.Post("/ingestion/events", s.ingest.ServeHTTP)
 		}
 		r.Post("/ingestion/runs/{run_id}/logs", s.handlePostRunLogs)
+		r.Post("/ingestion/runs/{run_id}/progress", s.handlePostRunProgress)
 
 		r.Group(func(r chi.Router) {
 			r.Use(authMW.Require)
@@ -74,6 +75,8 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 			r.Post("/ingestion/dbt/upload", s.handleDbtUpload)
 			r.Get("/ingestion/runs", s.handleIngestionRuns)
 			r.Get("/ingestion/runs/{run_id}/logs", s.handleListRunLogs)
+			r.Get("/ingestion/runs/{run_id}/progress", s.handleGetRunProgress)
+			r.Post("/ingestion/runs/{run_id}/retry", s.handleRetryRun)
 			r.Get("/services", s.handleListServices)
 			r.Post("/services", s.handleCreateService)
 			r.Get("/services/{id}", s.handleGetService)

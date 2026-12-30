@@ -1,12 +1,18 @@
 """sqlglot-based SQL lineage extraction (table + column level).
 
-Uses ``sqlglot.lineage`` and ``sqlglot.parse_one`` with a dialect derived from
+Uses ``sqlglot.lineage`` / ``sqlglot.parse_one`` with a dialect derived from
 the platform (snowflake / postgres / bigquery / duckdb; None = generic).
 
 Public API:
-  - ``extract_column_edges(sql, self_asset, resolve_base, dialect=None)``
+  - ``extract_column_edges(sql, self_asset, resolve_base, dialect=None, schema=None)``
   - ``extract_table_edges(sql, self_asset, resolve_base, dialect=None)``
-  - ``extract_lineage(sql, self_asset, resolve_base, dialect=None)``
+  - ``extract_lineage(sql, self_asset, resolve_base, dialect=None, schema=None)``
+
+Schema-aware parsing: when ``schema`` (a sqlglot schema dict
+``{database: {schema: {table: {column: type}}}}``) is supplied, unqualified
+columns, aliases, CTEs and ``SELECT *`` are resolved with the sqlglot
+optimizer/lineage engine so column lineage is produced even when the target
+column list is not known up front.
 """
 
 from __future__ import annotations
@@ -16,6 +22,7 @@ from typing import Any, Callable, Iterator
 import sqlglot
 from sqlglot import exp
 from sqlglot.lineage import lineage
+from sqlglot.optimizer.qualify import qualify
 
 _DIALECT_MAP = {
     "snowflake": "snowflake",
@@ -70,6 +77,152 @@ def _leaves(node: Any) -> Iterator[Any]:
         yield from _leaves(d)
 
 
+def _table_from_leaf(leaf: Any) -> exp.Table | None:
+    src = getattr(leaf, "source", None)
+    if isinstance(src, exp.Table):
+        return src
+    table = None
+    stack = [leaf]
+    while stack and table is None:
+        cur = stack.pop()
+        if isinstance(getattr(cur, "source", None), exp.Table):
+            table = cur.source
+            break
+        stack.extend(getattr(cur, "downstream", None) or [])
+    return table
+
+
+def _select_of(parsed: exp.Expression) -> exp.Select | None:
+    """Return the SELECT whose projections define the written target columns."""
+    if isinstance(parsed, exp.Create):
+        inner = parsed.expression
+        if isinstance(inner, exp.Subquery):
+            inner = inner.this
+        return inner if isinstance(inner, exp.Select) else _find_select(parsed)
+    if isinstance(parsed, exp.Insert):
+        inner = parsed.expression
+        if isinstance(inner, exp.Subquery):
+            inner = inner.this
+        if isinstance(inner, exp.Select):
+            return inner
+        return _find_select(parsed)
+    if isinstance(parsed, (exp.Select,)):
+        return parsed
+    return _find_select(parsed)
+
+
+def _find_select(parsed: exp.Expression) -> exp.Select | None:
+    for node in parsed.walk():
+        if isinstance(node, exp.Select):
+            return node
+    return None
+
+
+def expand_target_columns(
+    sql: str,
+    dialect: str | None = None,
+    schema: dict[str, Any] | None = None,
+    target_table: exp.Table | None = None,
+) -> list[str]:
+    """Output column names of a written target, expanding ``SELECT *``.
+
+    Uses explicit target column lists first (CTAS/INSERT/MERGE), then the SELECT
+    projections, and falls back to schema-aware qualification when a wildcard is
+    present. Returns [] when the columns cannot be determined.
+    """
+    parsed = _parse(sql or "", _resolve_dialect(dialect))
+    if parsed is None:
+        return []
+    target = target_table or _target_table_expr(parsed)
+    explicit: list[str] = []
+    if target is not None:
+        this = parsed.this
+        if isinstance(this, exp.Schema):
+            explicit = [c.name for c in this.expressions if isinstance(c, exp.Column) and c.name]
+        elif isinstance(target, exp.Schema):
+            explicit = [c.name for c in target.expressions if isinstance(c, exp.Column) and c.name]
+    # MERGE INSERT/UPDATE columns (best effort)
+    if isinstance(parsed, exp.Merge):
+        cols: list[str] = []
+        for when in parsed.args.get("whens") or []:
+            then = when.args.get("then")
+            if isinstance(then, exp.Update):
+                for a in then.expressions:
+                    nm = a.this.name if isinstance(a.this, exp.Column) else ""
+                    if nm:
+                        cols.append(nm)
+            elif isinstance(then, exp.Insert):
+                if isinstance(then.this, exp.Tuple):
+                    cols.extend(e.name for e in then.this.expressions if e.name)
+                elif isinstance(then.this, exp.Schema):
+                    cols.extend(c.name for c in then.this.expressions if isinstance(c, exp.Column) and c.name)
+        for c in explicit:
+            if c not in cols:
+                cols.append(c)
+        return _dedupe(cols)
+    select = _select_of(parsed)
+    if select is not None:
+        if explicit:
+            return _dedupe(explicit)
+        projections = list(select.expressions)
+        out: list[str] = []
+        has_star = False
+        for projection in projections:
+            if isinstance(projection, exp.Star):
+                has_star = True
+                continue
+            out.append(projection.alias_or_name)
+        if not has_star:
+            return _dedupe([c for c in out if c])
+    if schema:
+        qualified = _qualify_select(select, schema, _resolve_dialect(dialect))
+        if qualified is not None:
+            return _dedupe([p.alias_or_name for p in qualified.expressions if p.alias_or_name])
+    if explicit:
+        return _dedupe(explicit)
+    return _dedupe([c for c in out if c])
+
+
+def _dedupe(cols: list[str]) -> list[str]:
+    seen: set[str] = set()
+    out: list[str] = []
+    for c in cols:
+        key = c.lower()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        out.append(c)
+    return out
+
+
+def _target_table_expr(parsed: exp.Expression) -> exp.Table | None:
+    if isinstance(parsed, (exp.Create, exp.Insert)):
+        target = parsed.this
+        if isinstance(target, exp.Schema):
+            target = target.this
+        return target if isinstance(target, exp.Table) else None
+    if isinstance(parsed, exp.Merge):
+        return parsed.this if isinstance(parsed.this, exp.Table) else None
+    if isinstance(parsed, exp.Update):
+        return parsed.this if isinstance(parsed.this, exp.Table) else None
+    if isinstance(parsed, exp.Copy):
+        target = parsed.this
+        if isinstance(target, exp.Schema):
+            target = target.this
+        return target if isinstance(target, exp.Table) else None
+    return None
+
+
+def _qualify_select(select: exp.Select | None, schema: dict[str, Any], dialect: str | None) -> exp.Select | None:
+    if select is None:
+        return None
+    try:
+        q = qualify(select.copy(), schema=schema, dialect=dialect or "snowflake")
+        return q if isinstance(q, exp.Select) else None
+    except Exception:  # noqa: BLE001 - best effort
+        return None
+
+
 def extract_table_edges(
     sql: str,
     self_asset: dict[str, Any],
@@ -91,71 +244,169 @@ def extract_table_edges(
     return [{"fromAsset": a, "toAsset": self_asset} for a in found.values()]
 
 
+def _edge_from_leaf(leaf: Any, self_asset: dict[str, Any], col_name: str, resolve_base, transform: str) -> dict[str, Any] | None:
+    table = _table_from_leaf(leaf)
+    if table is None:
+        return None
+    asset = _table_asset(table, resolve_base)
+    if not asset or asset["unique_id"] == self_asset["unique_id"]:
+        return None
+    leaf_name = str(getattr(leaf, "name", "") or "")
+    src_col = leaf_name.rsplit(".", 1)[-1] if "." in leaf_name else leaf_name
+    if not src_col:
+        return None
+    return {
+        "fromAsset": asset,
+        "fromColumn": src_col,
+        "toColumn": col_name,
+        "transform": transform,
+    }
+
+
+def _merge_column_edges(
+    parsed: exp.Merge,
+    self_asset: dict[str, Any],
+    resolve_base: Callable[[str], dict[str, Any] | None],
+    dialect: str | None,
+) -> list[dict[str, Any]]:
+    """Column edges for MERGE: SET target = source and INSERT (cols) VALUES (src cols)."""
+    edges: list[dict[str, Any]] = []
+    seen: set[tuple[str, str, str]] = set()
+    dialect = _resolve_dialect(dialect)
+
+    def add(expr: exp.Expression, target_col: str) -> None:
+        if not target_col:
+            return
+        # Resolve the expression's source columns via sqlglot lineage on a
+        # synthetic SELECT that preserves the MERGE's USING scope.
+        try:
+            src_cols = [c for c in expr.find_all(exp.Column)]
+        except Exception:  # noqa: BLE001
+            src_cols = []
+        for c in src_cols:
+            tname = c.table or ""
+            asset = None
+            # Find a table in the merge matching the column qualifier.
+            for t in parsed.find_all(exp.Table):
+                if t.alias_or_name.lower() == tname.lower() or (not tname and len(list(parsed.find_all(exp.Table))) == 1):
+                    asset = _table_asset(t, resolve_base)
+                    if asset:
+                        break
+            if asset is None or asset["unique_id"] == self_asset["unique_id"]:
+                continue
+            key = (asset["unique_id"], c.name.lower(), target_col.lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            transform = "Direct" if isinstance(expr, exp.Column) else "SQL"
+            edges.append({
+                "fromAsset": asset,
+                "fromColumn": c.name,
+                "toColumn": target_col,
+                "transform": transform,
+            })
+
+    for when in parsed.args.get("whens") or []:
+        then = when.args.get("then")
+        if isinstance(then, exp.Update):
+            for a in then.expressions:
+                tgt = a.this.name if isinstance(a.this, exp.Column) else ""
+                add(a.expression, tgt)
+        elif isinstance(then, exp.Insert):
+            tcols: list[str] = []
+            if isinstance(then.this, exp.Tuple):
+                tcols = [e.name for e in then.this.expressions]
+            elif isinstance(then.this, exp.Schema):
+                tcols = [c.name for c in then.this.expressions if isinstance(c, exp.Column)]
+            vals: list[exp.Expression] = []
+            inner = then.expression
+            if isinstance(inner, exp.Values) and inner.expressions:
+                first = inner.expressions[0]
+                if isinstance(first, exp.Tuple):
+                    vals = list(first.expressions)
+            for i, val in enumerate(vals):
+                tgt = tcols[i] if i < len(tcols) else ""
+                add(val, tgt)
+    return edges
+
+
 def extract_column_edges(
     sql: str,
     self_asset: dict[str, Any],
     resolve_base: Callable[[str], dict[str, Any] | None],
     dialect: str | None = None,
+    schema: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     """Return column edges: [{fromAsset, fromColumn, toColumn, transform}]."""
-    if not sql or not self_asset.get("columns"):
+    if not sql:
         return []
     resolved_dialect = _resolve_dialect(dialect)
     edges: list[dict[str, Any]] = []
     seen: set[tuple[str, str, str]] = set()
 
-    for target_col in self_asset["columns"]:
-        col_name = str(target_col.get("name") or "").strip()
-        if not col_name:
-            continue
-        try:
-            root = lineage(col_name, sql, schema=None, dialect=resolved_dialect)
-        except Exception:  # noqa: BLE001 - best effort
-            continue
+    parsed = _parse(sql, resolved_dialect)
+    if parsed is None:
+        return []
 
-        # Transform classification: a plain column reference (optionally aliased) => Direct;
-        # any expression (arithmetic, function, ...) => SQL.
+    # Expand SELECT * / unknown target columns using the schema map.
+    target_cols = [str(c.get("name") or "").strip() for c in (self_asset.get("columns") or []) if str(c.get("name") or "").strip()]
+    if not target_cols:
+        target_cols = expand_target_columns(sql, dialect=resolved_dialect, schema=schema)
+
+    if isinstance(parsed, exp.Merge):
+        for e in _merge_column_edges(parsed, self_asset, resolve_base, resolved_dialect):
+            key = (e["fromAsset"]["unique_id"], e["fromColumn"].lower(), e["toColumn"].lower())
+            if key in seen:
+                continue
+            seen.add(key)
+            edges.append(e)
+        # MERGE table lineage is covered separately; column edges only from SET/VALUES.
+        return edges
+
+    for col_name in target_cols:
+        try:
+            root = lineage(col_name, sql, schema=schema, dialect=resolved_dialect)
+        except Exception:  # noqa: BLE001 - best effort
+            # Try schema-qualified SQL fallback for unqualified/star variants.
+            if schema:
+                try:
+                    q_sql = _qualify_statement(sql, schema, resolved_dialect)
+                    if q_sql:
+                        root = lineage(col_name, q_sql, schema=schema, dialect=resolved_dialect)
+                    else:
+                        continue
+                except Exception:  # noqa: BLE001
+                    continue
+            else:
+                continue
+
         leaves = list(_leaves(root))
         inner = root.expression.this if isinstance(root.expression, exp.Alias) else root.expression
         direct_expr = isinstance(inner, exp.Column)
 
         for leaf in leaves:
-            src = leaf.source
-            if isinstance(src, exp.Table):
-                table = src
-            else:
-                # Walk the leaf's subtree for a Table source if needed.
-                table = None
-                stack = [leaf]
-                while stack and table is None:
-                    cur = stack.pop()
-                    if isinstance(cur.source, exp.Table):
-                        table = cur.source
-                        break
-                    stack.extend(cur.downstream)
-            if table is None:
+            e = _edge_from_leaf(leaf, self_asset, col_name, resolve_base, "Direct" if direct_expr else "SQL")
+            if e is None:
                 continue
-            asset = _table_asset(table, resolve_base)
-            if not asset or asset["unique_id"] == self_asset["unique_id"]:
-                continue
-            leaf_name = str(getattr(leaf, "name", "") or "")
-            src_col = leaf_name.rsplit(".", 1)[-1] if "." in leaf_name else leaf_name
-            if not src_col:
-                continue
-            key = (asset["unique_id"], src_col.lower(), col_name.lower())
+            key = (e["fromAsset"]["unique_id"], e["fromColumn"].lower(), e["toColumn"].lower())
             if key in seen:
                 continue
             seen.add(key)
-            transform = "Direct" if direct_expr else "SQL"
-            edges.append(
-                {
-                    "fromAsset": asset,
-                    "fromColumn": src_col,
-                    "toColumn": col_name,
-                    "transform": transform,
-                }
-            )
+            edges.append(e)
     return edges
+
+
+def _qualify_statement(sql: str, schema: dict[str, Any], dialect: str | None) -> str | None:
+    """Return the inner SELECT of a statement qualified against ``schema``."""
+    try:
+        parsed = sqlglot.parse_one(sql, read=dialect)
+    except Exception:  # noqa: BLE001
+        return None
+    select = _select_of(parsed)
+    q = _qualify_select(select, schema, dialect)
+    if q is None:
+        return None
+    return q.sql(dialect=dialect)
 
 
 def extract_lineage(
@@ -163,8 +414,9 @@ def extract_lineage(
     self_asset: dict[str, Any],
     resolve_base: Callable[[str], dict[str, Any] | None],
     dialect: str | None = None,
+    schema: dict[str, Any] | None = None,
 ) -> dict[str, list[dict[str, Any]]]:
     return {
         "table_edges": extract_table_edges(sql, self_asset, resolve_base, dialect),
-        "column_edges": extract_column_edges(sql, self_asset, resolve_base, dialect),
+        "column_edges": extract_column_edges(sql, self_asset, resolve_base, dialect, schema=schema),
     }

@@ -206,7 +206,10 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 		}
 	}
 
-	// ingestion_runs row for the query history batch.
+	// Fold query-history counters into the parent run (same run_id). A standalone
+	// query-history event (e.g. CLI ingest-queries) creates its own row; when a
+	// Snowflake run row exists we only bump its counters/summary and never touch
+	// its status or finished_at (the finalize batch owns those).
 	summary, _ := json.Marshal(map[string]any{"queries": len(facet.Queries), "batch_index": facet.BatchIndex})
 	run, err := q.GetIngestionRunForUpdate(ctx, runID)
 	if err != nil {
@@ -222,10 +225,21 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 		run.ID = inserted.ID
 		run.Summary = inserted.Summary
 		run.Status = inserted.Status
-	} else {
+	} else if run.SourceType == "query_history" {
 		if _, err := q.UpdateIngestionRun(ctx, sqlcdb.UpdateIngestionRunParams{
 			Status: "completed", AssetsUpserted: int32(uploaded), EdgesUpserted: int32(edges),
 			Summary: summary, FinishedAt: pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}, ID: run.ID,
+		}); err != nil {
+			return IngestResult{}, err
+		}
+	} else {
+		// Parent Snowflake run: accumulate counters and query-history stats only.
+		qhStat, _ := json.Marshal(map[string]any{
+			"queries": len(facet.Queries), "batch_index": facet.BatchIndex,
+			"edges": edges, "column_edges": colEdges,
+		})
+		if _, err := q.AddQueryHistoryRunCounters(ctx, sqlcdb.AddQueryHistoryRunCountersParams{
+			EdgesInc: int32(edges), ColumnEdgesInc: int32(colEdges), QueryHistory: qhStat, RunID: runID,
 		}); err != nil {
 			return IngestResult{}, err
 		}

@@ -91,6 +91,8 @@ export function StructuredLogViewer({
   filename = 'run.log',
   defaultFilter = 'info+',
   maxHeightClass = 'max-h-[420px]',
+  note,
+  allEntries,
 }: {
   entries: LogViewEntry[]
   emptyLabel?: string
@@ -98,12 +100,17 @@ export function StructuredLogViewer({
   filename?: string
   defaultFilter?: LevelFilter
   maxHeightClass?: string
+  /** Small hint shown in the header (e.g. "Showing latest 1000 of 3500 logs"). */
+  note?: string
+  /** When provided, Download fetches/uses this full log set instead of the given entries. */
+  allEntries?: () => Promise<LogViewEntry[]>
 }) {
   const toast = useToast()
   const [filter, setFilter] = useState<LevelFilter>(defaultFilter)
   const [search, setSearch] = useState('')
   const [copied, setCopied] = useState(false)
   const [tall, setTall] = useState(false)
+  const [downloading, setDownloading] = useState(false)
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
 
   const counts = useMemo(() => {
@@ -138,8 +145,8 @@ export function StructuredLogViewer({
     toast.success(`Copied ${visible.length} log ${visible.length === 1 ? 'line' : 'lines'}`)
   }
 
-  const downloadVisible = () => {
-    const text = visible.map(lineText).join('\n')
+  const saveFile = (list: LogViewEntry[]) => {
+    const text = list.map(lineText).join('\n')
     const blob = new Blob([text], { type: 'text/plain;charset=utf-8' })
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
@@ -149,6 +156,32 @@ export function StructuredLogViewer({
     a.click()
     a.remove()
     URL.revokeObjectURL(url)
+  }
+
+  const downloadVisible = async () => {
+    if (!allEntries) {
+      saveFile(visible)
+      return
+    }
+    setDownloading(true)
+    try {
+      const full = await allEntries()
+      // Apply the same level/search filter to the full log; default filter ALL when downloading all.
+      const q = search.trim().toLowerCase()
+      const levelFilter = filter === 'info+' ? 'all' : filter
+      const filtered = full.filter((e) => {
+        if (!matchesFilter(e.level, levelFilter)) return false
+        if (!q) return true
+        const hay = `${e.message} ${e.logger ?? ''} ${extraText(e.extra)}`.toLowerCase()
+        return hay.includes(q)
+      })
+      saveFile(filtered)
+      toast.success(`Downloaded ${filtered.length} log ${filtered.length === 1 ? 'line' : 'lines'}`)
+    } catch (err) {
+      toast.error(`Failed to load full log: ${err instanceof Error ? err.message : String(err)}`)
+    } finally {
+      setDownloading(false)
+    }
   }
 
   const toggleRow = (key: string) =>
@@ -195,6 +228,7 @@ export function StructuredLogViewer({
               <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" /> live
             </span>
           )}
+          {note && <span className="text-[10px] text-slate-500">{note}</span>}
           <div className="relative">
             <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-slate-500" />
             <input
@@ -217,12 +251,12 @@ export function StructuredLogViewer({
           </button>
           <button
             type="button"
-            onClick={downloadVisible}
-            disabled={visible.length === 0}
+            onClick={() => { void downloadVisible() }}
+            disabled={downloading || (visible.length === 0 && !allEntries)}
             className="inline-flex items-center gap-1 rounded px-1.5 py-1 text-[10px] font-medium text-slate-300 hover:bg-slate-800 disabled:opacity-40"
-            title="Download visible log lines"
+            title={allEntries ? 'Download complete log (all entries for this run)' : 'Download visible log lines'}
           >
-            <Download className="h-3 w-3" /> Download
+            <Download className={`h-3 w-3${downloading ? ' animate-bounce' : ''}`} /> {downloading ? 'Loading…' : 'Download'}
           </button>
           <button
             type="button"

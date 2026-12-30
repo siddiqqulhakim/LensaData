@@ -16,8 +16,8 @@ import (
 	"github.com/riverqueue/river/riverdriver/riverpgxv5"
 
 	"lensadata/backend/internal/config"
-	"lensadata/backend/internal/secrets"
 	sqlcdb "lensadata/backend/internal/db"
+	"lensadata/backend/internal/secrets"
 )
 
 // EnqueueResult mirrors the API response for POST /api/v1/jobs/ping.
@@ -109,7 +109,7 @@ func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 	})
 	river.AddWorker(workers, &SnowflakeIngestWorker{
 		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
-		SecretsKey: secrets.DeriveKey(cfg.SessionSecret), Logger: logger,
+		SecretsKey: secrets.DeriveKey(cfg.SessionSecret), UploadsDir: cfg.UploadsDir, Logger: logger,
 	})
 
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{

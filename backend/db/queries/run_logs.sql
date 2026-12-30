@@ -16,6 +16,17 @@ WHERE run_id = @run_id::text
 ORDER BY id ASC
 LIMIT sqlc.arg(lim)::int;
 
+-- name: ListIngestionRunLogsTail :many
+SELECT id, run_id, ts, level, logger, message, extra
+FROM (
+  SELECT id, run_id, ts, level, logger, message, extra
+  FROM ingestion_run_logs
+  WHERE run_id = @run_id::text
+  ORDER BY id DESC
+  LIMIT sqlc.arg(lim)::int
+) recent
+ORDER BY id ASC;
+
 -- name: CountIngestionRunLogs :one
 SELECT count(*)::int AS total
 FROM ingestion_run_logs

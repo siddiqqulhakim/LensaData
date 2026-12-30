@@ -19,7 +19,7 @@ import logging
 import os
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any, Iterable
 
 import sqlglot
@@ -223,6 +223,7 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
             "get_ddl_accessible": False,
             "constraints_accessible": False,
             "object_dependencies": False,
+            "get_lineage": False,
         },
     }
     try:
@@ -300,6 +301,32 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
         except Exception as exc:  # noqa: BLE001
             caps.setdefault("warnings", []).append(
                 f"ACCOUNT_USAGE.OBJECT_DEPENDENCIES unavailable (IMPORTED PRIVILEGES on SNOWFLAKE?): {_sanitize_error(str(exc))}"
+            )
+
+        # GET_LINEAGE probe (Snowflake CORE lineage, opt-in expensive feature)
+        try:
+            probe_db = (cfg.get("databases_include") or [None])[0]
+            probe_target = ""
+            if probe_db:
+                cur.execute(
+                    f"SELECT TABLE_SCHEMA, TABLE_NAME FROM {_quote_ident(str(probe_db))}.INFORMATION_SCHEMA.TABLES "
+                    "WHERE TABLE_SCHEMA <> 'INFORMATION_SCHEMA' LIMIT 1"
+                )
+                probe_row = cur.fetchone()
+                if probe_row:
+                    probe_target = f"{str(probe_db).upper()}.{str(probe_row[0]).upper()}.{str(probe_row[1]).upper()}"
+            if probe_target:
+                cur.execute(
+                    "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_LINEAGE("
+                    f"object_name => '{probe_target}', object_domain => 'TABLE', "
+                    "direction => 'DOWNSTREAM', max_distance => 1)) LIMIT 1"
+                )
+                cur.fetchall()
+                caps["get_lineage"] = True
+        except Exception as exc:  # noqa: BLE001 - optional capability
+            caps["get_lineage"] = False
+            caps.setdefault("warnings", []).append(
+                f"GET_LINEAGE unavailable (SNOWFLAKE.CORE.GET_LINEAGE / warehouse privileges?): {_sanitize_error(str(exc))}"
             )
 
         # DDL + constraint probes on a single object if possible
@@ -546,7 +573,8 @@ def extract_ddl_lineage(
     column_edges: list[dict[str, Any]] = []
     seen_cols: set[tuple[str, str, str, str]] = set()
     try:
-        col_edges = extract_column_edges(body, self_asset, resolve_base, dialect="snowflake")
+        ddl_schema = _schema_map_from_objects([asset]) if not self_columns else None
+        col_edges = extract_column_edges(body, self_asset, resolve_base, dialect="snowflake", schema=ddl_schema)
     except Exception as exc:  # noqa: BLE001 - best effort
         warnings.append(f"DDL column lineage skipped for {self_key}: {_sanitize_error(str(exc))}")
         col_edges = []
@@ -659,6 +687,267 @@ def extract_object_dependencies(
         seen.add((src, tgt))
         edges.append({"source_asset_key": src, "target_asset_key": tgt, "edge_source": "snowflake_dependency"})
     return edges
+
+
+# ---------------------------------------------------------------------------
+# GET_LINEAGE (SNOWFLAKE.CORE.GET_LINEAGE) — opt-in, expensive
+# ---------------------------------------------------------------------------
+
+DEFAULT_GET_LINEAGE_MAX_DISTANCE = 10
+DEFAULT_GET_LINEAGE_WORKERS = 8
+GET_LINEAGE_WORKER_OBJECTS = 25  # objects per checkpoint chunk in stateful mode
+
+
+def _get_lineage_row_to_edge(
+    row: dict[str, Any],
+    *,
+    service_name: str,
+    db_scope: set[str],
+    allow_tmp: bool = False,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+    """Normalize one GET_LINEAGE row into (table_edge, column_edge).
+
+    Returns (None, None) for self-edges, out-of-scope endpoints, masked targets
+    (``***``) and temporary objects (``*__dbt_tmp`` / ``*_tmp``). Both endpoints
+    must be inside ``db_scope`` when it is non-empty. Column edges are only
+    produced when SOURCE_COLUMN_NAME/TARGET_COLUMN_NAME are both present.
+    """
+    # GET_LINEAGE with max_distance > 1 returns transitive rows (DISTANCE 2..N).
+    # Those are paths from the queried object, not direct edges; only DISTANCE=1
+    # rows are real edges (every object is queried, so the graph stays complete)
+    # and keeping transitives would draw "shortcut" edges that look wrong.
+    raw_dist = row.get("distance")
+    if raw_dist is not None and _norm(raw_dist) != "":
+        try:
+            if int(float(str(raw_dist))) > 1:
+                return None, None
+        except (TypeError, ValueError):
+            pass
+    src_db = _norm(row.get("source_object_database")).upper()
+    src_schema = _norm(row.get("source_object_schema"))
+    src_name = _norm(row.get("source_object_name"))
+    tgt_db = _norm(row.get("target_object_database")).upper()
+    tgt_schema = _norm(row.get("target_object_schema"))
+    tgt_name = _norm(row.get("target_object_name"))
+    if not all((src_db, src_schema, src_name, tgt_db, tgt_schema, tgt_name)):
+        return None, None
+    if src_name == "***" or tgt_name == "***" or src_schema == "***" or tgt_schema == "***":
+        return None, None
+    # Skip placeholder/masked names ("***" and similar) and temp instrumentation.
+    clean = re.compile(r"^[A-Za-z0-9_$-]+$")
+    if not all(clean.match(p) for p in (src_db, src_schema, src_name, tgt_db, tgt_schema, tgt_name)):
+        return None, None
+    if db_scope and (src_db not in db_scope or tgt_db not in db_scope):
+        return None, None
+    tmp_re = re.compile(r"(?:__dbt_tmp|_dbt_tmp|_tmp|_temp)$", re.IGNORECASE)
+    if not allow_tmp and (tmp_re.search(src_name) or tmp_re.search(tgt_name)):
+        return None, None
+    svc = (service_name or "snowflake").strip().lower()
+    src_key = f"{svc}.{src_db}.{src_schema}.{src_name}".lower()
+    tgt_key = f"{svc}.{tgt_db}.{tgt_schema}.{tgt_name}".lower()
+    if src_key == tgt_key:
+        return None, None
+    table_edge = {
+        "source_asset_key": src_key,
+        "target_asset_key": tgt_key,
+        "edge_source": "snowflake_get_lineage",
+    }
+    src_col = _norm(row.get("source_column_name")).lower()
+    tgt_col = _norm(row.get("target_column_name")).lower()
+    column_edge = None
+    if src_col and tgt_col and src_col != "***" and tgt_col != "***":
+        column_edge = {
+            "source_asset_key": src_key,
+            "source_column": src_col,
+            "target_asset_key": tgt_key,
+            "target_column": tgt_col,
+            "transform": "SQL",
+            "edge_source": "snowflake_get_lineage",
+        }
+    return table_edge, column_edge
+
+
+def _fetch_get_lineage(
+    cur,
+    object_name: str,
+    object_domain: str,
+    *,
+    direction: str,
+    max_distance: int,
+) -> list[dict[str, Any]]:
+    """Run one SNOWFLAKE.CORE.GET_LINEAGE call and return rows as dicts."""
+    safe_name = object_name.replace("'", "''")
+    safe_domain = object_domain.replace("'", "''")
+    safe_dir = direction.replace("'", "''")
+    dist = max(1, min(int(max_distance or DEFAULT_GET_LINEAGE_MAX_DISTANCE), 100))
+    # Snowflake named arguments are case-insensitive; uppercase names match the
+    # documented form and make SQL inspection unambiguous.
+    sql = (
+        "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_LINEAGE("
+        f"OBJECT_NAME => '{safe_name}', OBJECT_DOMAIN => '{safe_domain}', "
+        f"DIRECTION => '{safe_dir}', MAX_DISTANCE => {dist}))"
+    )
+    cur.execute(sql)
+    return _rows_as_dicts(cur)
+
+
+def extract_get_lineage_for_objects(
+    cfg: dict[str, Any],
+    objects: list[dict[str, Any]],
+    service_name: str,
+    warnings: list[str],
+    *,
+    start_index: int = 0,
+    on_chunk=None,
+    connection_factory=None,
+    initial_table_edges: list[dict[str, Any]] | None = None,
+    initial_column_edges: list[dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], int]:
+    """Run table-level (+ optional column-level) GET_LINEAGE over objects.
+
+    Table-level: one call per object (UPSTREAM + DOWNSTREAM). Column-level (opt-in
+    via ``include_get_lineage_column``): one call per column on that column's
+    column list (object_name ``DB.SCHEMA.TABLE.COLUMN``, domain COLUMN), bounded
+    by ``get_lineage_max_columns`` to keep cost predictable.
+
+    Returns (table_edges, column_edges, processed_objects). ``on_chunk(done,
+    total)`` is invoked every ``GET_LINEAGE_WORKER_OBJECTS`` objects so a
+    stateful run can checkpoint progress and resume from the last chunk.
+    """
+    include_col = _as_bool(cfg.get("include_get_lineage_column"), False)
+    max_dist = _parse_int(cfg.get("get_lineage_max_distance"), DEFAULT_GET_LINEAGE_MAX_DISTANCE, 1, 100)
+    workers = _parse_int(cfg.get("get_lineage_workers"), DEFAULT_GET_LINEAGE_WORKERS, 1, 32)
+    max_cols = _parse_int(cfg.get("get_lineage_max_columns"), 2000, 1, 100000)
+    db_scope = {str(d).strip().upper() for d in (cfg.get("databases_include") or []) if str(d).strip()}
+    svc = (service_name or "snowflake").strip().lower()
+    total = len(objects)
+    table_edges: list[dict[str, Any]] = list(initial_table_edges or [])
+    column_edges: list[dict[str, Any]] = list(initial_column_edges or [])
+    seen_t: set[tuple[str, str]] = {(e.get("source_asset_key", ""), e.get("target_asset_key", "")) for e in table_edges}
+    seen_c: set[tuple[str, str, str, str]] = {
+        (e.get("source_asset_key", ""), e.get("source_column", ""), e.get("target_asset_key", ""), e.get("target_column", ""))
+        for e in column_edges
+    }
+    if start_index >= total:
+        return table_edges, column_edges, total
+
+    # Build the list of GET_LINEAGE calls: one (object, TABLE) pair per object, plus
+    # optionally per-column calls capped by max_cols across the whole run.
+    calls: list[tuple[int, str, str]] = []
+    col_calls = 0
+    for idx in range(start_index, total):
+        obj = objects[idx]
+        base = f"{obj['database']}.{obj['schema']}.{obj['name']}"
+        calls.append((idx, base, "TABLE"))
+        if include_col:
+            for cname in sorted(obj.get("columns") or {}):
+                if col_calls >= max_cols:
+                    warnings.append(
+                        f"GET_LINEAGE column calls capped at {max_cols}; remaining columns skipped"
+                    )
+                    include_col = False
+                    break
+                calls.append((idx, f"{base}.{cname}", "COLUMN"))
+                col_calls += 1
+
+    done_objects = 0
+    current_chunk: list[tuple[int, str, str]] = []
+
+    def _flush_chunk(batch: list[tuple[int, str, str]]) -> list[list[dict[str, Any]]]:
+        """Run the calls in parallel, each with its own cursor (thread-local conn)."""
+        results: list[list[dict[str, Any]]] = [[] for _ in batch]
+        if not batch:
+            return results
+
+        def _run(job_idx: int, object_name: str, domain: str) -> tuple[int, list[dict[str, Any]]]:
+            conn = None
+            try:
+                conn = connection_factory() if connection_factory else build_connection(cfg)
+                cur = conn.cursor()
+                rows: list[dict[str, Any]] = []
+                for direction in ("UPSTREAM", "DOWNSTREAM"):
+                    rows.extend(_fetch_get_lineage(cur, object_name, domain, direction=direction, max_distance=max_dist))
+                return job_idx, rows
+            except Exception as exc:  # noqa: BLE001 - one bad object must not fail the run
+                warnings.append(f"GET_LINEAGE failed for {object_name} ({domain}): {_sanitize_error(str(exc))}")
+                return job_idx, []
+            finally:
+                try:
+                    if conn is not None:
+                        conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        if workers <= 1 or len(batch) == 1:
+            for i, (_oid, name, dom) in enumerate(batch):
+                _, rows = _run(i, name, dom)
+                results[i] = rows
+            return results
+        from concurrent.futures import ThreadPoolExecutor, as_completed
+
+        with ThreadPoolExecutor(max_workers=min(workers, len(batch))) as ex:
+            futs = [ex.submit(_run, i, name, dom) for i, (_oid, name, dom) in enumerate(batch)]
+            for fut in as_completed(futs):
+                try:
+                    i, rows = fut.result()
+                    results[i] = rows
+                except Exception as exc:  # noqa: BLE001
+                    warnings.append(f"GET_LINEAGE worker failed: {_sanitize_error(str(exc))}")
+        return results
+
+    def _consume(rows_list: list[list[dict[str, Any]]]) -> None:
+        for rows in rows_list:
+            for r in rows:
+                te, ce = _get_lineage_row_to_edge(r, service_name=svc, db_scope=db_scope)
+                if te is not None:
+                    k = (te["source_asset_key"], te["target_asset_key"])
+                    if k not in seen_t:
+                        seen_t.add(k)
+                        table_edges.append(te)
+                if ce is not None:
+                    kc = (ce["source_asset_key"], ce["source_column"], ce["target_asset_key"], ce["target_column"])
+                    if kc not in seen_c:
+                        seen_c.add(kc)
+                        column_edges.append(ce)
+
+    idx_in_calls = 0
+    for obj_idx in range(start_index, total):
+        # Collect calls belonging to this object (1 table call + N column calls).
+        obj_calls: list[tuple[int, str, str]] = []
+        while idx_in_calls < len(calls) and calls[idx_in_calls][0] == obj_idx:
+            obj_calls.append(calls[idx_in_calls])
+            idx_in_calls += 1
+        current_chunk.extend(obj_calls)
+        done_objects = obj_idx + 1
+        is_chunk_boundary = bool(current_chunk) and (
+            len(current_chunk) >= GET_LINEAGE_WORKER_OBJECTS or obj_idx == total - 1
+        )
+        if is_chunk_boundary:
+            _consume(_flush_chunk(current_chunk))
+            current_chunk = []
+            if on_chunk is not None:
+                on_chunk(done_objects, total, table_edges, column_edges)
+    if current_chunk:
+        _consume(_flush_chunk(current_chunk))
+        if on_chunk is not None:
+            on_chunk(total, total, table_edges, column_edges)
+    log_event(
+        "get_lineage_done", "info", objects=total - start_index,
+        table_edges=len(table_edges), column_edges=len(column_edges),
+        include_column=include_col,
+    )
+    return table_edges, column_edges, done_objects
+
+
+def _parse_int(value: Any, default: int, lo: int, hi: int) -> int:
+    raw = value
+    if raw is None or raw == "":
+        return default
+    try:
+        v = int(raw)
+    except (TypeError, ValueError):
+        return default
+    return max(lo, min(v, hi))
 
 
 # ---------------------------------------------------------------------------
@@ -884,6 +1173,47 @@ def _attach_ddl(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warning
         warnings.append(f"GET_DDL skipped for {failed} objects due to insufficient privileges/timeouts")
 
 
+def _attach_ddl_progress(
+    cur,
+    cfg: dict[str, Any],
+    objects: list[dict[str, Any]],
+    warnings: list[str],
+    start_index: int = 0,
+    on_progress=None,
+) -> int:
+    """GET_DDL for objects[start_index:], invoking on_progress(done_index) every few objects.
+
+    Returns the number of objects processed (for resuming a partial DDL phase).
+    """
+    if not _as_bool(cfg.get("include_ddl"), True):
+        for o in objects:
+            o["ddl"] = ""
+        return len(objects) - start_index
+    failed = 0
+    processed = 0
+    total = max(0, len(objects) - start_index)
+    for i in range(start_index, len(objects)):
+        obj = objects[i]
+        otype = _norm(obj["table_type"]).upper()
+        ddl_type = "VIEW" if ("VIEW" in otype and "MATERIALIZED" not in otype) else "TABLE"
+        qualified = f"{_quote_ident(obj['database'])}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
+        try:
+            cur.execute(f"SELECT GET_DDL('{ddl_type}', '{qualified}')")
+            row = cur.fetchone()
+            obj["ddl"] = str(row[0]) if row and row[0] else ""
+        except Exception as exc:  # noqa: BLE001
+            obj["ddl"] = ""
+            failed += 1
+            if failed <= 3:
+                warnings.append(f"GET_DDL skipped for {qualified}: {_sanitize_error(str(exc))}")
+        processed += 1
+        if on_progress is not None and ((i + 1) % 25 == 0 or i == len(objects) - 1):
+            on_progress(i + 1, total)
+    if failed > 3:
+        warnings.append(f"GET_DDL skipped for {failed} objects due to insufficient privileges/timeouts")
+    return processed
+
+
 def _attach_tags(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warnings: list[str]) -> None:
     if not _as_bool(cfg.get("include_object_tags"), True):
         return
@@ -953,77 +1283,529 @@ def extract_metadata(cfg: dict[str, Any], service_name: str) -> tuple[list[dict[
     return assets, warnings
 
 
+# ---------------------------------------------------------------------------
+# QUERY_HISTORY helpers (windowed + cursor + bounded + parallel parse)
+# ---------------------------------------------------------------------------
+
+DEFAULT_QUERY_HISTORY_LIMIT = 1000
+MAX_QUERY_HISTORY_LIMIT = 100000
+DEFAULT_QUERY_BATCH_SIZE = 50
+DEFAULT_QUERY_WINDOW_HOURS = 6
+DEFAULT_QUERY_PARSE_WORKERS = 4
+
+
+def _now_iso() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _qh_settings(cfg: dict[str, Any]) -> dict[str, Any]:
+    """Clamp QUERY_HISTORY settings from connection_config.
+
+    Defaults follow OpenMetadata (1-day lookback + resultLimit 1000) and DataHub
+    (24h window): lookback=24h, limit=1000 queries, 6h windows, 50 queries/event,
+    4 parse workers. ``incremental`` enables watermark-based fetching (only rows
+    newer than the watermarks stored on the service).
+    """
+    def _int(key: str, default: int, lo: int, hi: int) -> int:
+        raw = cfg.get(key)
+        if raw is None or raw == "":
+            v = default
+        else:
+            try:
+                v = int(raw)
+            except (TypeError, ValueError):
+                v = default
+        return max(lo, min(v, hi))
+
+    return {
+        "lookback_hours": _int("query_history_lookback_hours", 24, 1, 720),
+        "limit": _int("query_history_limit", DEFAULT_QUERY_HISTORY_LIMIT, 1, MAX_QUERY_HISTORY_LIMIT),
+        "window_hours": _int("query_history_window_hours", DEFAULT_QUERY_WINDOW_HOURS, 1, 24),
+        "batch_size": _int("query_history_batch_size", DEFAULT_QUERY_BATCH_SIZE, 1, 200),
+        "workers": _int("query_history_parse_workers", DEFAULT_QUERY_PARSE_WORKERS, 1, 16),
+        "incremental": _as_bool(cfg.get("query_history_incremental"), False),
+        "include_copy_unload": _as_bool(cfg.get("query_history_include_copy_unload"), False),
+        "dedupe_sql": _as_bool(cfg.get("query_history_dedupe_sql", True), True),
+        "prefilter_sql": _as_bool(cfg.get("query_history_prefilter", True), True),
+    }
+
+
+_QUERY_HISTORY_COLUMNS = (
+    "QUERY_ID, QUERY_TEXT, QUERY_TYPE, START_TIME, DATABASE_NAME, SCHEMA_NAME, QUERY_PARAMETERIZED_HASH"
+)
+
+# COPY/UNLOAD (stage loads) almost never carry catalog lineage: 74k+ unique shapes
+# in a month, all reading from @stage/python write_pandas. Opt-in only.
+_QUERY_HISTORY_COPY_TYPES = ("COPY", "UNLOAD")
+
+_QUERY_HISTORY_TYPES = (
+    "CREATE_TABLE_AS_SELECT", "CREATE_VIEW", "INSERT", "MERGE", "UPDATE",
+)
+
+# Watermarks are stored by the API on the service row; the worker receives them
+# in connection_config when a run is enqueued.
+def _parse_iso_ts(value: Any) -> datetime | None:
+    raw = _norm(value)
+    if not raw:
+        return None
+    try:
+        dt = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+    except ValueError:
+        return None
+
+
+def windows_between(start: datetime, end: datetime, window_hours: int) -> list[tuple[datetime, datetime]]:
+    """Split [start, end] (ascending, start exclusive / end inclusive) into windows."""
+    windows: list[tuple[datetime, datetime]] = []
+    cursor = start
+    while cursor < end:
+        nxt = min(cursor + timedelta(hours=window_hours), end)
+        windows.append((cursor, nxt))
+        cursor = nxt
+    return windows or [(start, end)]
+
+
+def query_history_windows(lookback_hours: int, window_hours: int, now: datetime) -> list[tuple[datetime, datetime]]:
+    """Split [now - lookback, now] into ascending (start, end] windows."""
+    return windows_between(now - timedelta(hours=lookback_hours), now, window_hours)
+
+
+def effective_history_start(
+    now: datetime,
+    lookback_hours: int,
+    incremental: bool,
+    watermark: str | None,
+) -> datetime:
+    """Earliest timestamp to fetch history from.
+
+    - ``incremental`` on: resume from the stored watermark even when it is older
+      than the lookback (lets a truncated/backlog run continue from where it
+      stopped; without a watermark the full lookback is used).
+    - ``incremental`` off: start at the lookback start, but if the watermark is
+      newer (a previous run was truncated or completed recently) resume from the
+      watermark so repeated Run clicks continue instead of re-reading the oldest
+      rows. A watermark older than the lookback is ignored here.
+    """
+    lookback_start = now - timedelta(hours=lookback_hours)
+    wm = _parse_iso_ts(watermark)
+    if wm is None:
+        return lookback_start
+    if incremental:
+        return min(wm, now)
+    return max(wm, lookback_start)
+
+
+def _fmt_sf_ts(dt: datetime) -> str:
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def fetch_query_history_rows(
+    cur,
+    databases: list[str],
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    limit: int,
+    cursor: tuple[str, str] | None = None,
+    include_copy_unload: bool = False,
+    prefilter: bool = True,
+    dedupe_sql: bool = True,
+) -> list[dict[str, Any]]:
+    """Fetch one page of QUERY_HISTORY rows for a window, ordered by (START_TIME, QUERY_ID).
+
+    ``cursor`` is the last (start_time, query_id) already consumed in this window;
+    rows at or after that composite key are skipped, so a resumed run continues
+    exactly where it stopped. Query text is inlined (no %s params) because the
+    WHERE clause contains literal '%' in the ILIKE patterns.
+
+    Prefilter (default on): drops CTAS/INSERT/UPDATE statements without a SELECT
+    (INSERT ... VALUES, plain UPDATE) and MERGE without SELECT; MERGE is always
+    kept because ``MERGE USING table`` carries lineage without a SELECT. COPY and
+    UNLOAD are excluded unless ``include_copy_unload`` is set.
+    Dedupe (default on): `QUALIFY ROW_NUMBER() ... PARTITION BY hash` keeps one
+    row (latest) per QUERY_PARAMETERIZED_HASH, cutting 3.9M rows -> 348k shapes
+    before the data leaves Snowflake.
+    """
+    dbs = [str(d).strip().upper() for d in (databases or []) if str(d).strip()]
+    quoted_dbs = ", ".join("'" + d.replace("'", "''") + "'" for d in dbs)
+    cur_ts, cur_qid = (cursor or ("", ""))
+    types = list(_QUERY_HISTORY_TYPES) + (list(_QUERY_HISTORY_COPY_TYPES) if include_copy_unload else [])
+    sql = (
+        f"SELECT {_QUERY_HISTORY_COLUMNS} "
+        "FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY "
+        "WHERE EXECUTION_STATUS = 'SUCCESS' "
+        f"AND START_TIME > '{_fmt_sf_ts(window_start)}' "
+        f"AND START_TIME <= '{_fmt_sf_ts(window_end)}' "
+        f"AND QUERY_TYPE IN ({', '.join(repr(t) for t in types)}) "
+        "AND QUERY_TEXT IS NOT NULL AND QUERY_TEXT NOT ILIKE 'SHOW %' AND QUERY_TEXT NOT ILIKE 'DESC%'"
+    )
+    if prefilter:
+        sql += (
+            " AND (QUERY_TYPE = 'MERGE' OR QUERY_TYPE = 'CREATE_VIEW' "
+            "OR QUERY_TYPE = 'CREATE_TABLE_AS_SELECT' OR QUERY_TEXT ILIKE '%SELECT%')"
+        )
+    if quoted_dbs:
+        sql += f" AND UPPER(DATABASE_NAME) IN ({quoted_dbs})"
+    if cur_ts and cur_qid:
+        safe_ts = cur_ts.replace("'", "''")
+        safe_qid = cur_qid.replace("'", "''")
+        sql += f" AND (START_TIME > '{safe_ts}' OR (START_TIME = '{safe_ts}' AND QUERY_ID > '{safe_qid}'))"
+    if dedupe_sql:
+        # One row per shape (latest occurrence); rows without a hash fall back
+        # to their query id so they are not collapsed together.
+        sql += (
+            " QUALIFY ROW_NUMBER() OVER ("
+            "PARTITION BY COALESCE(QUERY_PARAMETERIZED_HASH, QUERY_ID) "
+            "ORDER BY START_TIME DESC, QUERY_ID DESC) = 1"
+        )
+    sql += f" ORDER BY START_TIME ASC, QUERY_ID ASC LIMIT {int(max(1, limit))}"
+    cur.execute(sql)
+    return _rows_as_dicts(cur)
+
+
+def _schema_map_from_objects(objects: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Build a sqlglot schema dict from extracted objects: db -> schema -> table -> columns.
+
+    Column types are taken from INFORMATION_SCHEMA DATA_TYPE; unknown types fall
+    back to VARCHAR so sqlglot's optimizer can still qualify and expand ``*``.
+    """
+    schema: dict[str, Any] = {}
+    for obj in objects or []:
+        db = _norm(obj.get("database")).upper()
+        sch = _norm(obj.get("schema")).upper()
+        name = _norm(obj.get("name")).upper()
+        if not db or not sch or not name:
+            continue
+        cols: dict[str, str] = {}
+        for cname, col in (obj.get("columns") or {}).items():
+            c = _norm(cname).upper()
+            if not c:
+                continue
+            dtype = _norm((col or {}).get("data_type")) or "VARCHAR"
+            cols[c] = dtype
+        schema.setdefault(db, {}).setdefault(sch, {})[name] = cols
+    return schema
+
+
+def _parse_query_record_task(args: tuple[Any, str, dict[str, Any] | None]) -> Any:
+    """Module-level wrapper so ProcessPoolExecutor can pickle it (a local closure
+    made the parallel path always fail and silently fall back to sequential
+    parsing, burning one core for hours)."""
+    rec, svc, schema = args
+    try:
+        from .query_history_parser import parse_query_record
+
+        return parse_query_record(rec, default_platform=svc, schema=schema)
+    except Exception:  # noqa: BLE001 - best effort
+        return None
+
+
+def parse_query_history_rows(
+    rows: list[dict[str, Any]],
+    service_name: str,
+    *,
+    workers: int = 1,
+    schema: dict[str, Any] | None = None,
+) -> list[Any]:
+    """Parse fetched QUERY_HISTORY rows into QueryLineage objects (best-effort).
+
+    Rows are deduplicated by ``QUERY_PARAMETERIZED_HASH`` (repeated ETL jobs with
+    the same SQL shape are parsed once, keeping the latest occurrence) and by
+    QUERY_ID. Rows are parsed with sqlglot in parallel when ``workers > 1``.
+    """
+    from .query_history_parser import QueryRecord
+
+    # Dedupe repeated query shapes first: pick the latest row per parameterized
+    # hash (fall back to the query text hash when the hash is absent).
+    by_hash: dict[str, dict[str, Any]] = {}
+    for r in rows:
+        qid = _norm(r.get("query_id"))
+        qtext = str(r.get("query_text") or "")
+        if not qid or not qtext:
+            continue
+        h = _norm(r.get("query_parameterized_hash"))
+        if not h:
+            h = "text:" + str(hash(" ".join(qtext.split()).lower()))
+        prev = by_hash.get(h)
+        row_ts = _iso(r.get("start_time"))
+        if prev is None or row_ts >= (_iso(prev.get("start_time")) or ""):
+            by_hash[h] = r
+    # Then dedupe by QUERY_ID (keeping the latest START_TIME).
+    by_id: dict[str, dict[str, Any]] = {}
+    for r in by_hash.values():
+        qid = _norm(r.get("query_id"))
+        if not qid:
+            continue
+        prev = by_id.get(qid)
+        row_ts = _iso(r.get("start_time"))
+        if prev is None or row_ts >= (_iso(prev.get("start_time")) or ""):
+            by_id[qid] = r
+    records = []
+    for r in by_id.values():
+        qid = _norm(r.get("query_id"))
+        qtext = str(r.get("query_text") or "")
+        if not qid or not qtext:
+            continue
+        records.append(QueryRecord(
+            query_id=qid,
+            query_text=qtext,
+            dialect="snowflake",
+            executed_at=_iso(r.get("start_time")) or None,
+            default_database=_norm(r.get("database_name")) or None,
+            default_schema=_norm(r.get("schema_name")) or None,
+            query_type=_norm(r.get("query_type")) or None,
+        ))
+    if not records:
+        return []
+
+    svc = (service_name or "snowflake").strip().lower()
+
+    workers = max(1, int(workers or 1))
+    if workers > 1 and len(records) >= workers * 4:
+        try:
+            from concurrent.futures import ProcessPoolExecutor
+
+            tasks = [(rec, svc, schema) for rec in records]
+            with ProcessPoolExecutor(max_workers=workers) as ex:
+                results = list(ex.map(_parse_query_record_task, tasks, chunksize=max(1, len(records) // (workers * 4))))
+        except Exception:  # noqa: BLE001 - fall back to in-process parsing
+            results = [_parse_query_record_task((rec, svc, schema)) for rec in records]
+    else:
+        results = [_parse_query_record_task((rec, svc, schema)) for rec in records]
+    return [r for r in results if r is not None]
+
+
 def extract_query_history_lineage(
     cur,
     cfg: dict[str, Any],
     service_name: str,
     warnings: list[str],
+    *,
+    now: datetime | None = None,
+    schema: dict[str, Any] | None = None,
 ) -> list[Any]:
-    """Optional: parse CTAS/INSERT/MERGE queries from ACCOUNT_USAGE.QUERY_HISTORY.
+    """Parse CTAS/INSERT/MERGE queries from ACCOUNT_USAGE.QUERY_HISTORY.
 
-    Returns QueryLineage objects (query_history_parser). Disabled unless
-    connection_config.include_query_history is true. Failures degrade to warnings.
+    Windowed (6h default) + bounded (``query_history_limit``, default 1000) +
+    parallel parse. Disabled unless connection_config.include_query_history is
+    true. Failures degrade to warnings.
     """
-    from .query_history_parser import QueryLineage, QueryRecord, parse_query_record
-
-    try:
-        lookback = int(cfg.get("query_history_lookback_hours") or 24)
-    except (TypeError, ValueError):
-        lookback = 24
-    lookback = max(1, min(lookback, 720))
-    databases = [str(d).strip().upper() for d in (cfg.get("databases_include") or []) if str(d).strip()]
-    base = (
-        "SELECT QUERY_ID, QUERY_TEXT, QUERY_TYPE, START_TIME, DATABASE_NAME, SCHEMA_NAME "
-        "FROM SNOWFLAKE.ACCOUNT_USAGE.QUERY_HISTORY "
-        "WHERE EXECUTION_STATUS = 'SUCCESS' "
-        f"AND START_TIME >= DATEADD(hour, -{lookback}, CURRENT_TIMESTAMP()) "
-        "AND QUERY_TYPE IN ('CREATE_TABLE_AS_SELECT', 'INSERT', 'MERGE')"
-    )
-    domain_filter = (
-        " AND QUERY_TEXT IS NOT NULL AND QUERY_TEXT NOT ILIKE 'SHOW %' AND QUERY_TEXT NOT ILIKE 'DESC%'"
-    )
+    settings = _qh_settings(cfg)
+    databases = list(cfg.get("databases_include") or [])
+    now = now or datetime.now(timezone.utc)
     rows: list[dict[str, Any]] = []
     try:
-        # Inline the escaped database list instead of %s parameters: the query
-        # contains literal '%' in ILIKE patterns, which the connector's
-        # %-formatting would reject ("not enough arguments for format string").
-        if databases:
-            quoted = ", ".join("'" + d.replace("'", "''") + "'" for d in databases)
-            sql = base + f" AND UPPER(DATABASE_NAME) IN ({quoted})" + domain_filter
-        else:
-            sql = base + domain_filter
-        cur.execute(sql)
-        rows = _rows_as_dicts(cur)
+        for win_start, win_end in query_history_windows(settings["lookback_hours"], settings["window_hours"], now):
+            remaining = settings["limit"] - len(rows)
+            if remaining <= 0:
+                break
+            rows.extend(fetch_query_history_rows(
+                cur, databases, window_start=win_start, window_end=win_end,
+                limit=remaining, cursor=None,
+                include_copy_unload=settings["include_copy_unload"],
+                prefilter=settings["prefilter_sql"],
+                dedupe_sql=settings["dedupe_sql"],
+            ))
     except Exception as exc:  # noqa: BLE001 - optional
         warnings.append(f"QUERY_HISTORY unavailable (ACCOUNT_USAGE privileges?): {_sanitize_error(str(exc))}")
         return []
+    return parse_query_history_rows(rows, service_name, workers=settings["workers"], schema=schema)
 
-    svc = (service_name or "snowflake").strip().lower()
-    seen_query_ids: set[str] = set()
-    out: list[Any] = []
-    for r in rows:
-        qid = _norm(r.get("query_id"))
-        qtext = str(r.get("query_text") or "")
-        if not qid or not qtext or qid in seen_query_ids:
-            continue
-        seen_query_ids.add(qid)
+
+# ---------------------------------------------------------------------------
+# ACCESS_HISTORY (native, edition-gated table + column lineage)
+# ---------------------------------------------------------------------------
+
+ACCESS_HISTORY_COLUMNS = (
+    "QUERY_ID, QUERY_START_TIME, DIRECT_OBJECTS_ACCESSED, BASE_OBJECTS_ACCESSED, OBJECTS_MODIFIED"
+)
+
+
+def _parse_json_array(value: Any) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return [v for v in value if isinstance(v, dict)]
+    if isinstance(value, str):
         try:
-            lineage = parse_query_record(
-                QueryRecord(
-                    query_id=qid,
-                    query_text=qtext,
-                    dialect="snowflake",
-                    executed_at=_iso(r.get("start_time")) or None,
-                    default_database=_norm(r.get("database_name")) or None,
-                    default_schema=_norm(r.get("schema_name")) or None,
-                ),
-                default_platform=svc,
-            )
-        except Exception:  # noqa: BLE001 - best effort
-            continue
-        if isinstance(lineage, QueryLineage):
-            out.append(lineage)
-    return out
+            data = json.loads(value)
+        except ValueError:
+            return []
+        return [v for v in data if isinstance(v, dict)] if isinstance(data, list) else []
+    return []
+
+
+def _access_object_name(raw: Any) -> tuple[str, str, str] | None:
+    """Parse ``DB.SCHEMA.TABLE`` (optionally quoted/with DB prefix) into parts."""
+    text = _norm(raw).strip('"')
+    if not text:
+        return None
+    parts = [p.strip().strip('"') for p in text.split(".") if p.strip()]
+    if len(parts) < 3:
+        return None
+    db, schema, name = parts[-3], parts[-2], parts[-1]
+    if not all(re.fullmatch(r"[A-Za-z0-9_$-]+", p) for p in (db, schema, name)):
+        return None
+    return db, schema, name
+
+
+def fetch_access_history_rows(
+    cur,
+    databases: list[str],
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    limit: int,
+    cursor: tuple[str, str] | None = None,
+) -> list[dict[str, Any]]:
+    """Fetch one page of ACCOUNT_USAGE.ACCESS_HISTORY rows ordered by (QUERY_START_TIME, QUERY_ID)."""
+    dbs = [str(d).strip().upper() for d in (databases or []) if str(d).strip()]
+    quoted = ", ".join("'" + d.replace("'", "''") + "'" for d in dbs)
+    cur_ts, cur_qid = (cursor or ("", ""))
+    sql = (
+        f"SELECT {ACCESS_HISTORY_COLUMNS} "
+        "FROM SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY "
+        f"WHERE QUERY_START_TIME > '{_fmt_sf_ts(window_start)}' "
+        f"AND QUERY_START_TIME <= '{_fmt_sf_ts(window_end)}' "
+        "AND ARRAY_SIZE(OBJECTS_MODIFIED) > 0"
+    )
+    if quoted:
+        # A correlated FLATTEN subquery is not portable across Snowflake editions;
+        # rows are scoped to databases_include in Python (parse_access_history_rows).
+        _ = quoted
+    if cur_ts and cur_qid:
+        safe_ts = cur_ts.replace("'", "''")
+        safe_qid = cur_qid.replace("'", "''")
+        sql += f" AND (QUERY_START_TIME > '{safe_ts}' OR (QUERY_START_TIME = '{safe_ts}' AND QUERY_ID > '{safe_qid}'))"
+    sql += f" ORDER BY QUERY_START_TIME ASC, QUERY_ID ASC LIMIT {int(max(1, limit))}"
+    cur.execute(sql)
+    return _rows_as_dicts(cur)
+
+
+def parse_access_history_rows(
+    rows: list[dict[str, Any]],
+    service_name: str,
+    *,
+    db_scope: set[str] | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Convert ACCESS_HISTORY rows into Snowflake edge dicts (table + native column edges)."""
+    svc = (service_name or "snowflake").strip().lower()
+    scope = {str(d).strip().upper() for d in (db_scope or set()) if str(d).strip()}
+    table_edges: list[dict[str, Any]] = []
+    column_edges: list[dict[str, Any]] = []
+    seen_t: set[tuple[str, str]] = set()
+    seen_c: set[tuple[str, str, str, str]] = set()
+
+    def in_scope(parts: tuple[str, str, str] | None) -> tuple[str, str, str] | None:
+        from .query_history_parser import _is_tmp_name
+
+        if parts is None:
+            return None
+        db, schema, name = parts
+        if scope and db.upper() not in scope:
+            return None
+        if _is_tmp_name(name):
+            return None
+        if "***" in (db, schema, name):
+            return None
+        return db, schema, name
+
+    for row in rows:
+        modified = _parse_json_array(row.get("objects_modified"))
+        accessed: list[dict[str, Any]] = []
+        accessed.extend(_parse_json_array(row.get("direct_objects_accessed")))
+        accessed.extend(_parse_json_array(row.get("base_objects_accessed")))
+        mod_objs: list[tuple[str, str, str, list[str]]] = []
+        for m in modified:
+            parts = in_scope(_access_object_name(m.get("objectName")))
+            if parts is None:
+                continue
+            cols = [
+                _norm(c.get("columnName")).lower() if isinstance(c, dict) else _norm(c).lower()
+                for c in (m.get("columns") or [])
+            ]
+            cols = [c for c in cols if c]
+            mod_objs.append((*parts, cols))
+        src_objs: list[tuple[str, str, str, dict[str, str]]] = []
+        for a in accessed:
+            parts = in_scope(_access_object_name(a.get("objectName")))
+            if parts is None:
+                continue
+            col_map: dict[str, str] = {}
+            for c in a.get("columns") or []:
+                if not isinstance(c, dict):
+                    continue
+                cname = _norm(c.get("columnName")).lower()
+                if cname:
+                    col_map[cname] = cname
+            src_objs.append((*parts, col_map))
+        for mdb, msch, mname, mcols in mod_objs:
+            tgt_key = build_fqn(svc, mdb, msch, mname)
+            mcols_set = set(mcols)
+            for sdb, ssch, sname, scol_map in src_objs:
+                src_key = build_fqn(svc, sdb, ssch, sname)
+                if src_key == tgt_key:
+                    continue
+                if (src_key, tgt_key) not in seen_t:
+                    seen_t.add((src_key, tgt_key))
+                    table_edges.append({
+                        "source_asset_key": src_key,
+                        "target_asset_key": tgt_key,
+                        "edge_source": "snowflake_access_history",
+                    })
+                # Native column lineage: a modified column derives from the same-named
+                # accessed column when the source table exposes it.
+                for tcol in mcols:
+                    if scol_map and tcol in scol_map:
+                        key = (src_key, tcol, tgt_key, tcol)
+                        if key in seen_c:
+                            continue
+                        seen_c.add(key)
+                        column_edges.append({
+                            "source_asset_key": src_key,
+                            "source_column": tcol,
+                            "target_asset_key": tgt_key,
+                            "target_column": tcol,
+                            "transform": "Native",
+                            "edge_source": "snowflake_access_history",
+                        })
+            # keep mcols_set referenced for clarity/debug
+            _ = mcols_set
+    return table_edges, column_edges
+
+
+def extract_access_history_lineage(
+    cur,
+    cfg: dict[str, Any],
+    service_name: str,
+    warnings: list[str],
+    *,
+    now: datetime | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Fetch + parse ACCOUNT_USAGE.ACCESS_HISTORY (Enterprise+); graceful warning on error."""
+    settings = _qh_settings(cfg)
+    databases = list(cfg.get("databases_include") or [])
+    now = now or datetime.now(timezone.utc)
+    rows: list[dict[str, Any]] = []
+    try:
+        for win_start, win_end in query_history_windows(settings["lookback_hours"], settings["window_hours"], now):
+            remaining = settings["limit"] - len(rows)
+            if remaining <= 0:
+                break
+            rows.extend(fetch_access_history_rows(
+                cur, databases, window_start=win_start, window_end=win_end,
+                limit=remaining, cursor=None,
+            ))
+    except Exception as exc:  # noqa: BLE001 - edition/privilege gated
+        warnings.append(f"ACCESS_HISTORY unavailable (Enterprise edition / privileges?): {_sanitize_error(str(exc))}")
+        return [], []
+    scope = {str(d).strip().upper() for d in databases if str(d).strip()}
+    return parse_access_history_rows(rows, service_name, db_scope=scope)
 
 
 def extract_metadata_full(
@@ -1071,8 +1853,19 @@ def extract_metadata_full(
         dep_edges = extract_object_dependencies(cur, prefix, cfg.get("databases_include") or [], warnings)
         log_event("phase_done", "info", phase="object_dependencies", edges=len(dep_edges))
         query_lineages: list[dict[str, Any]] = []
+        include_gl = _as_bool(cfg.get("include_get_lineage"), False)
+        gl_table_edges: list[dict[str, Any]] = []
+        gl_column_edges: list[dict[str, Any]] = []
+        if include_gl:
+            gl_table_edges, gl_column_edges, _ = extract_get_lineage_for_objects(
+                cfg, objects, prefix, warnings,
+            )
+            log_event("phase_done", "info", phase="get_lineage",
+                      table_edges=len(gl_table_edges), column_edges=len(gl_column_edges))
         if _as_bool(cfg.get("include_query_history"), False):
-            query_lineages = extract_query_history_lineage(cur, cfg, prefix, warnings)
+            query_lineages = extract_query_history_lineage(
+                cur, cfg, prefix, warnings, schema=_schema_map_from_objects(objects),
+            )
             log_event("phase_done", "info", phase="query_history", lineaged_queries=len(query_lineages))
     finally:
         try:
@@ -1080,8 +1873,27 @@ def extract_metadata_full(
         except Exception:  # noqa: BLE001
             pass
 
+    assets = build_assets_from_objects(objects, prefix)
+    edges, column_edges = build_snowflake_lineage(
+        assets, prefix, list(dep_edges) + gl_table_edges, warnings
+    )
+    if gl_column_edges:
+        seen_col = {
+            (c.get("source_asset_key"), c.get("source_column"), c.get("target_asset_key"), c.get("target_column"))
+            for c in column_edges
+        }
+        for ce in gl_column_edges:
+            key = (ce.get("source_asset_key"), ce.get("source_column"), ce.get("target_asset_key"), ce.get("target_column"))
+            if key in seen_col:
+                continue
+            seen_col.add(key)
+            column_edges.append(ce)
+    return assets, edges, column_edges, query_lineages, warnings
+
+
+def build_assets_from_objects(objects: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
+    """Convert raw Snowflake objects into lowercase-FQN catalog asset dicts."""
     assets: list[dict[str, Any]] = []
-    prefix = (service_name or _norm(cfg.get("service_name")) or _norm(cfg.get("account")) or "snowflake").lower()
     for obj in objects:
         asset_key = build_fqn(prefix, obj["database"], obj["schema"], obj["name"])
         cols: list[dict[str, Any]] = []
@@ -1122,8 +1934,16 @@ def extract_metadata_full(
                 "retention_time": obj["retention_time"],
             }
         )
+    return assets
 
-    # --- DDL lineage (sqlglot) for views / materialized views / dynamic tables ---
+
+def build_snowflake_lineage(
+    assets: list[dict[str, Any]],
+    prefix: str,
+    dep_edges: list[dict[str, Any]],
+    warnings: list[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Combine OBJECT_DEPENDENCIES edges with DDL (sqlglot) table/column lineage."""
     edges: list[dict[str, Any]] = list(dep_edges)
     column_edges: list[dict[str, Any]] = []
     seen_edge = {(e["source_asset_key"], e["target_asset_key"], e.get("edge_source", "snowflake_ddl")) for e in edges}
@@ -1142,7 +1962,7 @@ def extract_metadata_full(
                 continue
             seen_col.add(key)
             column_edges.append(ce)
-    return assets, edges, column_edges, query_lineages, warnings
+    return edges, column_edges
 
 
 def _chunk_assets(assets: list[dict[str, Any]], scope: dict[str, Any], service_id: str, service_name: str,
@@ -1219,6 +2039,9 @@ def build_snowflake_events(
     event_type: str = "COMPLETE",
     edges: list[dict[str, Any]] | None = None,
     column_edges: list[dict[str, Any]] | None = None,
+    finalize: bool = True,
+    batch_offset: int = 0,
+    batch_total: int | None = None,
 ) -> list[dict[str, Any]]:
     """Build chunked ingestion events for metadata.lensadata_snowflake.
 
@@ -1226,6 +2049,11 @@ def build_snowflake_events(
     any remaining edges/column_edges are emitted as metadata-only batches sharing
     the same run_id, so every event stays under the API's 1 MiB body limit.
     ``edges``/``column_edges`` are always arrays (never null).
+
+    ``finalize`` marks the last emitted batch as is_final/finalize (stale
+    detection); pass ``finalize=False`` when query-history batches follow and
+    emit the finalize marker on the last of those. ``batch_offset``/``batch_total``
+    let several build calls share one monotonically numbered batch sequence.
     """
     event_time = event_time or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     warns = list(warnings or [])
@@ -1307,9 +2135,12 @@ def build_snowflake_events(
     for group in _chunk_summary_edges(dedup_edges, dedup_cols, facet_budget):
         raw_facets.append({"assets": [], "edges": group["edges"], "column_edges": group["column_edges"]})
 
-    total = len(raw_facets)
+    local_total = len(raw_facets)
+    total = max(local_total, int(batch_total or 0) + batch_offset)
     events: list[dict[str, Any]] = []
     for idx, facet in enumerate(raw_facets):
+        abs_idx = batch_offset + idx
+        is_last = finalize and idx == local_total - 1
         events.append(
             {
                 "event_type": event_type,
@@ -1319,17 +2150,17 @@ def build_snowflake_events(
                 "job": {"namespace": "snowflake", "name": service_name or "ingest"},
                 "metadata": {
                     "lensadata_snowflake": {
-                        "batch_index": idx,
-                        "batch_total": total,
-                        "is_final": idx == total - 1,
-                        "finalize": idx == total - 1,
+                        "batch_index": abs_idx,
+                        "batch_total": max(1, total),
+                        "is_final": is_last,
+                        "finalize": is_last,
                         "service_id": service_id,
                         "service_name": service_name,
                         "scope": scope,
                         "assets": facet["assets"],
                         "edges": facet["edges"],
                         "column_edges": facet["column_edges"],
-                        "warnings": warns if idx == total - 1 else [],
+                        "warnings": warns if is_last else [],
                     }
                 },
             }
@@ -1337,7 +2168,7 @@ def build_snowflake_events(
     return events
 
 
-def run_ingest_snowflake(
+def _run_ingest_snowflake_legacy(
     payload: dict[str, Any],
     api_url: str,
     token: str,
@@ -1347,7 +2178,7 @@ def run_ingest_snowflake(
     chunk_bytes: int = DEFAULT_CHUNK_BYTES,
     chunk_assets: int = DEFAULT_CHUNK_ASSETS,
 ) -> tuple[int, dict[str, Any]]:
-    """Execute a full Snowflake extraction + chunked POST. Returns (exit_code, summary)."""
+    """Non-resumable, non-checkpointed Snowflake ingest (kept for tests/CLI use)."""
     from .client import IngestionClient
 
     cfg = dict(payload.get("connection_config") or {})
@@ -1400,6 +2231,8 @@ def run_ingest_snowflake(
                 query_lineages,
                 platform="snowflake",
                 event_time=datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+                batch_size=_qh_settings(cfg)["batch_size"],
+                run_id=run_id,
             )
         if validator is not None:
             for ev in events:
@@ -1424,14 +2257,699 @@ def run_ingest_snowflake(
             resp = client.send_raw_event(ev)
             if resp.status_code >= 300:
                 failures += 1
-                logger.error("snowflake_chunk_failed", extra={"batch_index": i, "status": resp.status_code, "body": resp.text[:300]})
+                logger.error("snowflake_chunk_failed", extra={"batch_index": i, "status": resp.status_code, "body": resp.text[:300], "kind": "snowflake_metadata"})
             else:
-                logger.debug("snowflake_chunk_sent", extra={"batch_index": i, "total": len(events), "status": resp.status_code})
+                logger.debug("snowflake_chunk_sent", extra={"batch_index": i, "total": len(events), "status": resp.status_code, "kind": "snowflake_metadata"})
         for i, ev in enumerate(query_events):
             resp = client.send_raw_event(ev)
             if resp.status_code >= 300:
+                failures += 1
                 logger.warning("snowflake_query_chunk_failed", extra={"index": i, "status": resp.status_code, "body": resp.text[:300]})
             else:
                 logger.debug("snowflake_query_chunk_sent", extra={"index": i, "total": len(query_events), "status": resp.status_code})
         summary["failures"] = failures
+        if failures:
+            summary["error"] = "one or more chunks failed"
         return (1 if failures else 0), summary
+
+
+def _post_progress(api_url: str, token: str, run_id: str, progress: dict[str, Any], *, status: str | None = None,
+                   checkpoint_path: str | None = None, best_effort: bool = True,
+                   query_history_watermark: str | None = None,
+                   access_history_watermark: str | None = None) -> None:
+    """Push progress (and optionally status) to the API control-plane endpoint."""
+    import httpx
+
+    if not api_url or not token or not run_id:
+        return
+    url = api_url.rstrip("/") + f"/api/v1/ingestion/runs/{run_id}/progress"
+    body: dict[str, Any] = {"progress": progress}
+    if status:
+        body["status"] = status
+    if checkpoint_path:
+        body["checkpoint_path"] = checkpoint_path
+    if query_history_watermark:
+        body["query_history_watermark"] = query_history_watermark
+    if access_history_watermark:
+        body["access_history_watermark"] = access_history_watermark
+    try:
+        with httpx.Client(timeout=10.0) as client:
+            resp = client.post(url, json=body, headers={"Authorization": f"Bearer {token}"})
+            if resp.status_code >= 300 and not best_effort:
+                logger.warning("snowflake_progress_failed", extra={"status": resp.status_code, "run_id": run_id})
+    except Exception as exc:  # noqa: BLE001 - progress is advisory, never fail the run
+        logger.debug("snowflake_progress_error %s", exc)
+
+
+def run_ingest_snowflake(
+    payload: dict[str, Any],
+    api_url: str,
+    token: str,
+    *,
+    validator=None,
+    dry_run: bool = False,
+    chunk_bytes: int = DEFAULT_CHUNK_BYTES,
+    chunk_assets: int = DEFAULT_CHUNK_ASSETS,
+    use_checkpoint: bool | None = None,
+) -> tuple[int, dict[str, Any]]:
+    """Execute a Snowflake extraction + chunked POST with resumable checkpoints.
+
+    State is kept under <UPLOADS_DIR>/checkpoints/<run_id>/ (phase results and
+    query-history cursor). A resumed run (same run_id, existing checkpoint) skips
+    already-finished phases and continues query-history windows from the stored
+    cursor. Set ``SNOWFLAKE_STATEFUL=0`` (or pass use_checkpoint=False) to disable.
+    """
+    if use_checkpoint is None:
+        env = os.environ.get("SNOWFLAKE_STATEFUL", "1").strip().lower()
+        use_checkpoint = env not in ("0", "false", "no", "off")
+    if not use_checkpoint:
+        return _run_ingest_snowflake_legacy(
+            payload, api_url, token, validator=validator, dry_run=dry_run,
+            chunk_bytes=chunk_bytes, chunk_assets=chunk_assets,
+        )
+    return _run_ingest_snowflake_stateful(
+        payload, api_url, token, validator=validator, dry_run=dry_run,
+        chunk_bytes=chunk_bytes, chunk_assets=chunk_assets,
+    )
+
+
+def _send_events(client, events: list[dict[str, Any]], *, kind: str, failures: list[dict[str, Any]]) -> int:
+    """POST events sequentially; record failures. Returns count of accepted events."""
+    accepted = 0
+    for i, ev in enumerate(events):
+        resp = client.send_raw_event(ev)
+        if resp.status_code >= 300:
+            failures.append({"kind": kind, "index": i, "status": resp.status_code, "body": resp.text[:300]})
+            logger.error("snowflake_chunk_failed", extra={"kind": kind, "batch_index": i, "status": resp.status_code, "body": resp.text[:300]})
+        else:
+            accepted += 1
+            logger.debug("snowflake_chunk_sent", extra={"kind": kind, "batch_index": i, "total": len(events), "status": resp.status_code})
+    return accepted
+
+
+def _lineage_to_dict(lin: Any) -> dict[str, Any]:
+    return {
+        "query_id": lin.query_id,
+        "dialect": lin.dialect,
+        "executed_at": lin.executed_at,
+        "target_asset_key": lin.target_asset_key,
+        "table_edges": list(lin.table_edges or []),
+        "column_edges": list(lin.column_edges or []),
+        "target_columns": list(lin.target_columns or []),
+        "target_table": dict(lin.target_table or {}),
+    }
+
+
+def _lineage_from_dict(d: dict[str, Any]) -> Any:
+    from .query_history_parser import QueryLineage
+
+    return QueryLineage(
+        query_id=str(d.get("query_id") or ""),
+        dialect=str(d.get("dialect") or "snowflake"),
+        executed_at=str(d.get("executed_at") or "1970-01-01T00:00:00Z"),
+        target_asset_key=str(d.get("target_asset_key") or ""),
+        table_edges=list(d.get("table_edges") or []),
+        column_edges=list(d.get("column_edges") or []),
+        target_columns=list(d.get("target_columns") or []),
+        target_table=dict(d.get("target_table") or {}) or None,
+    )
+
+
+def _run_ingest_snowflake_stateful(
+    payload: dict[str, Any],
+    api_url: str,
+    token: str,
+    *,
+    validator=None,
+    dry_run: bool = False,
+    chunk_bytes: int = DEFAULT_CHUNK_BYTES,
+    chunk_assets: int = DEFAULT_CHUNK_ASSETS,
+) -> tuple[int, dict[str, Any]]:
+    """Stateful/resumable Snowflake ingest: checkpoint per phase, cursor per query window."""
+    from . import snowflake_checkpoint as ckpt
+    from .client import IngestionClient
+
+    cfg = dict(payload.get("connection_config") or {})
+    run_id = _norm(payload.get("run_id")) or f"sf-{int(datetime.now(timezone.utc).timestamp())}"
+    service_id = _norm(payload.get("service_id"))
+    service_name = _norm(payload.get("service_name")) or _norm(cfg.get("service_name")) or "snowflake"
+    prefix = (service_name or "snowflake").lower()
+    settings = _qh_settings(cfg)
+    include_gl = _as_bool(cfg.get("include_get_lineage"), False)
+    # QUERY_HISTORY now runs alongside GET_LINEAGE (they complement each other:
+    # GET_LINEAGE catches MERGE/task/stream edges; query history adds parser
+    # column lineage and non-DDL operations). Kept opt-in via the toggle.
+    include_qh = _as_bool(cfg.get("include_query_history"), False)
+    include_ah = _as_bool(cfg.get("include_access_history"), False)
+    now = datetime.now(timezone.utc)
+    qh_start = effective_history_start(now, settings["lookback_hours"], settings["incremental"], _norm(cfg.get("query_history_watermark")) or None)
+    ah_start = effective_history_start(now, settings["lookback_hours"], True, _norm(cfg.get("access_history_watermark")) or None)
+
+    with runlog.session(run_id, api_url=api_url, token=token):
+        state = ckpt.load_state(run_id)
+        if state.get("status") == "completed":
+            ckpt.clear_run(run_id)
+            state = {}
+        resumed = bool(state)
+        phases: list[str] = list(state.get("phases") or [])
+        progress: dict[str, Any] = dict(state.get("progress") or {})
+        warnings: list[str] = list(state.get("warnings") or [])
+
+        def _persist(status: str = "running", progress_extra: dict[str, Any] | None = None) -> str:
+            payload_state: dict[str, Any] = {
+                "status": status, "phases": phases, "progress": progress, "warnings": warnings,
+                "query_history": qh_state,
+                "access_history": ah_state,
+            }
+            path = ckpt.save_state(run_id, payload_state)
+            p = progress if progress_extra is None else {**progress, **progress_extra}
+            _post_progress(
+                api_url, token, run_id, p,
+                status="completed" if status == "completed" else None,
+                checkpoint_path=path,
+                query_history_watermark=qh_state.get("completed_through") if qh_state.get("done") else None,
+                access_history_watermark=ah_state.get("completed_through") if ah_state.get("done") else None,
+            )
+            return path
+
+        def _mark(phase: str, **info: Any) -> None:
+            if phase not in phases:
+                phases.append(phase)
+            progress["phase"] = phase
+            progress["phases_done"] = list(phases)
+            progress["updated_at"] = _now_iso()
+            if info:
+                progress.update(info)
+            _persist()
+
+        qh_state: dict[str, Any] = dict(state.get("query_history") or {})
+        ah_state: dict[str, Any] = dict(state.get("access_history") or {})
+        objects: list[dict[str, Any]] = ckpt.load_json(run_id, "objects.json", []) or []
+        dep_edges: list[dict[str, Any]] = ckpt.load_json(run_id, "deps.json", []) or []
+        gl_cached = ckpt.load_json(run_id, "get_lineage.json", {}) or {}
+        gl_table_edges: list[dict[str, Any]] = list(gl_cached.get("table_edges") or [])
+        gl_column_edges: list[dict[str, Any]] = list(gl_cached.get("column_edges") or [])
+        cached_extract = ckpt.load_json(run_id, "extract.json", {}) or {}
+        assets: list[dict[str, Any]] = cached_extract.get("assets") or []
+        edges: list[dict[str, Any]] = cached_extract.get("edges") or []
+        column_edges: list[dict[str, Any]] = cached_extract.get("column_edges") or []
+        query_lineages: list[Any] = []
+        if "query_history" in phases and include_qh:
+            for line in ckpt.load_jsonl(run_id, "queries.jsonl"):
+                lin = _lineage_from_dict(line)
+                if lin.query_id:
+                    query_lineages.append(lin)
+
+        scope = {"databases": cfg.get("databases_include") or [], "schemas": cfg.get("schemas_exclude") or [],
+                 "include_views": _as_bool(cfg.get("include_views"), True)}
+
+        # --- Phase 1: metadata extract (resumable phase by phase) ------------------
+        needs_metadata = any(
+            p not in phases
+            for p in ("tables", "columns", "constraints_ddl", "tags", "object_dependencies")
+        )
+        if needs_metadata:
+            log_event("snowflake_run_started", "info", run_id=run_id, service_id=service_id,
+                      service_name=service_name, resumed=resumed,
+                      databases_include=list(cfg.get("databases_include") or []))
+            progress["message"] = "extracting metadata"
+            _persist()
+            conn = build_connection(cfg)
+            log_event("snowflake_connected", "info")
+            try:
+                cur = _LoggingCursor(conn.cursor())
+                if "tables" not in phases:
+                    t0 = time.monotonic()
+                    objects = _extract_objects(cur, cfg, warnings)
+                    log_event("phase_done", "info", phase="tables", objects=len(objects),
+                              duration_ms=round((time.monotonic() - t0) * 1000, 1))
+                    ckpt.save_json(run_id, "objects.json", objects)
+                    _mark("tables", tables_total=len(objects))
+                else:
+                    log_event("phase_resumed", "info", phase="tables", objects=len(objects))
+
+                if "columns" not in phases:
+                    t0 = time.monotonic()
+                    _attach_columns(cur, cfg, objects, warnings)
+                    cols_total = sum(len(o["columns"]) for o in objects)
+                    log_event("phase_done", "info", phase="columns", columns=cols_total,
+                              duration_ms=round((time.monotonic() - t0) * 1000, 1))
+                    ckpt.save_json(run_id, "objects.json", objects)
+                    _mark("columns", columns_total=cols_total)
+                else:
+                    log_event("phase_resumed", "info", phase="columns")
+
+                if "constraints_ddl" not in phases:
+                    t0 = time.monotonic()
+                    _attach_constraints(cur, cfg, objects, warnings)
+                    _attach_ddl(cur, cfg, objects, warnings)
+                    log_event("phase_done", "info", phase="constraints_ddl",
+                              duration_ms=round((time.monotonic() - t0) * 1000, 1))
+                    ckpt.save_json(run_id, "objects.json", objects)
+                    _mark("constraints_ddl")
+                else:
+                    log_event("phase_resumed", "info", phase="constraints_ddl")
+
+                if "tags" not in phases:
+                    t0 = time.monotonic()
+                    _attach_tags(cur, cfg, objects, warnings)
+                    tags_total = sum(len(o["tags"]) for o in objects)
+                    log_event("phase_done", "info", phase="tags", tags=tags_total,
+                              duration_ms=round((time.monotonic() - t0) * 1000, 1))
+                    ckpt.save_json(run_id, "objects.json", objects)
+                    _mark("tags", tags_total=tags_total)
+                else:
+                    log_event("phase_resumed", "info", phase="tags")
+
+                if "object_dependencies" not in phases:
+                    dep_edges = extract_object_dependencies(cur, prefix, cfg.get("databases_include") or [], warnings)
+                    log_event("phase_done", "info", phase="object_dependencies", edges=len(dep_edges))
+                    ckpt.save_json(run_id, "deps.json", dep_edges)
+                    _mark("object_dependencies", dependencies_total=len(dep_edges))
+                else:
+                    log_event("phase_resumed", "info", phase="object_dependencies", edges=len(dep_edges))
+            finally:
+                try:
+                    conn.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+        # --- Phase 1b: GET_LINEAGE (opt-in, expensive; chunked checkpoint) ----------
+        if include_gl and "get_lineage" not in phases and "get_lineage_unavailable" not in phases:
+            gl_state = dict(state.get("get_lineage") or {})
+            start_index = int(gl_state.get("next_index", 0) or 0)
+            progress["phase"] = "get_lineage"
+            progress["get_lineage_done"] = start_index
+            progress["get_lineage_total"] = len(objects)
+            progress["updated_at"] = _now_iso()
+            _persist()
+
+            def _on_gl_chunk(done: int, total: int, t_edges: list[dict[str, Any]], c_edges: list[dict[str, Any]]) -> None:
+                ckpt.save_json(run_id, "get_lineage.json", {
+                    "next_index": done, "table_edges": t_edges, "column_edges": c_edges,
+                })
+                progress["get_lineage_done"] = done
+                progress["get_lineage_total"] = total
+                progress["get_lineage_table_edges"] = len(t_edges)
+                progress["get_lineage_column_edges"] = len(c_edges)
+                progress["updated_at"] = _now_iso()
+                _persist()
+
+            try:
+                if not objects:
+                    _mark("get_lineage", get_lineage_done=0, get_lineage_total=0)
+                else:
+                    t_edges, c_edges, _done = extract_get_lineage_for_objects(
+                        cfg, objects, prefix, warnings,
+                        start_index=start_index,
+                        on_chunk=_on_gl_chunk,
+                        initial_table_edges=gl_table_edges,
+                        initial_column_edges=gl_column_edges,
+                    )
+                    gl_table_edges, gl_column_edges = t_edges, c_edges
+                    ckpt.save_json(run_id, "get_lineage.json", {
+                        "next_index": len(objects), "table_edges": t_edges, "column_edges": c_edges,
+                    })
+                    log_event("phase_done", "info", phase="get_lineage", objects=len(objects),
+                              table_edges=len(t_edges), column_edges=len(c_edges))
+                    _mark("get_lineage", get_lineage_done=len(objects), get_lineage_total=len(objects),
+                          get_lineage_table_edges=len(t_edges), get_lineage_column_edges=len(c_edges))
+            except Exception as exc:  # noqa: BLE001 - opt-in capability degrades to warning
+                warnings.append(f"GET_LINEAGE unavailable: {_sanitize_error(str(exc))}")
+                log_event("get_lineage_failed", "warning", error=_sanitize_error(str(exc)))
+                _mark("get_lineage_unavailable")
+        elif include_gl and "get_lineage" in phases:
+            log_event("phase_resumed", "info", phase="get_lineage", table_edges=len(gl_table_edges),
+                      column_edges=len(gl_column_edges))
+
+        if "extract" not in phases:
+            t0 = time.monotonic()
+            assets = build_assets_from_objects(objects, prefix)
+            edges, column_edges = build_snowflake_lineage(
+                assets, prefix, list(dep_edges) + gl_table_edges, warnings
+            )
+            # GET_LINEAGE / ACCESS_HISTORY table edges are additive (supplement DDL).
+            if gl_table_edges:
+                seen_edge = {
+                    (e.get("source_asset_key"), e.get("target_asset_key"), e.get("edge_source", "snowflake_ddl"))
+                    for e in edges
+                }
+                for te in gl_table_edges:
+                    key = (te.get("source_asset_key"), te.get("target_asset_key"), te.get("edge_source", "snowflake_ddl"))
+                    if key in seen_edge:
+                        continue
+                    seen_edge.add(key)
+                    edges.append(te)
+            # GET_LINEAGE / ACCESS_HISTORY column edges (from COLUMN calls) supplement DDL column lineage.
+            if gl_column_edges:
+                seen_col = {
+                    (c.get("source_asset_key"), c.get("source_column"), c.get("target_asset_key"), c.get("target_column"), c.get("edge_source", "snowflake_ddl"))
+                    for c in column_edges
+                }
+                for ce in gl_column_edges:
+                    key = (ce.get("source_asset_key"), ce.get("source_column"), ce.get("target_asset_key"), ce.get("target_column"), ce.get("edge_source", "snowflake_ddl"))
+                    if key in seen_col:
+                        continue
+                    seen_col.add(key)
+                    column_edges.append(ce)
+            ckpt.save_json(run_id, "extract.json", {
+                "assets": assets, "edges": edges, "column_edges": column_edges,
+            })
+            log_event("snowflake_extract_done", "info", assets=len(assets), edges=len(edges),
+                      column_edges=len(column_edges), warnings=len(warnings),
+                      duration_ms=round((time.monotonic() - t0) * 1000, 1))
+            _mark("extract", assets_total=len(assets), edges_total=len(edges),
+                  column_edges_total=len(column_edges))
+        else:
+            log_event("phase_resumed", "info", phase="extract", assets=len(assets), edges=len(edges))
+
+        # --- Phase 2: query history (windowed + cursor + checkpoint) ---------------
+        # Incremental: start from the stored watermark (or lookback when absent).
+        # The watermark only advances when every window was fully consumed; if the
+        # query `limit` stopped early, the next run re-reads the remaining window.
+        qh_done = ("query_history" in phases) or ("query_history_unavailable" in phases) or (not include_qh)
+        if not qh_done:
+            if not qh_state:
+                qh_state = {
+                    "lookback_hours": settings["lookback_hours"],
+                    "window_hours": settings["window_hours"],
+                    "limit": settings["limit"],
+                    "batch_size": settings["batch_size"],
+                    "workers": settings["workers"],
+                    "incremental": settings["incremental"],
+                    "windows": [
+                        {"start": _fmt_sf_ts(ws), "end": _fmt_sf_ts(we)}
+                        for ws, we in windows_between(qh_start, now, settings["window_hours"])
+                    ],
+                    "window_index": 0,
+                    "cursor": None,
+                    "fetched": 0,
+                    "parsed_shapes": [],
+                    "done": False,
+                    "completed_through": None,
+                    "truncated": False,
+                }
+                progress["message"] = "query history"
+                progress["phase"] = "query_history"
+                progress["updated_at"] = _now_iso()
+                _persist()
+            if not qh_state.get("done"):
+                qconn = None
+                qcur = None
+                try:
+                    qconn = build_connection(cfg)
+                    qcur = _LoggingCursor(qconn.cursor())
+                except Exception as exc:  # noqa: BLE001
+                    warnings.append(f"QUERY_HISTORY connection failed: {_sanitize_error(str(exc))}")
+                    log_event("query_history_connection_failed", "warning", error=_sanitize_error(str(exc)))
+                if qcur is not None:
+                    try:
+                        windows = qh_state.get("windows") or []
+                        schema = _schema_map_from_objects(objects)
+                        seen_shapes = set(qh_state.get("parsed_shapes") or [])
+                        last_seen_ts: str | None = None
+                        while qh_state["window_index"] < len(windows) and qh_state["fetched"] < qh_state["limit"]:
+                            win = windows[qh_state["window_index"]]
+                            win_start = datetime.fromisoformat(win["start"].replace("Z", "+00:00"))
+                            win_end = datetime.fromisoformat(win["end"].replace("Z", "+00:00"))
+                            remaining = qh_state["limit"] - qh_state["fetched"]
+                            rows = fetch_query_history_rows(
+                                qcur, cfg.get("databases_include") or [],
+                                window_start=win_start, window_end=win_end,
+                                limit=remaining,
+                                cursor=tuple(qh_state["cursor"]) if qh_state.get("cursor") else None,
+                                include_copy_unload=settings["include_copy_unload"],
+                                prefilter=settings["prefilter_sql"],
+                                dedupe_sql=settings["dedupe_sql"],
+                            )
+                            if not rows:
+                                qh_state["window_index"] += 1
+                                qh_state["cursor"] = None
+                            else:
+                                last = rows[-1]
+                                qh_state["cursor"] = [_iso(last.get("start_time")), _norm(last.get("query_id"))]
+                                last_seen_ts = _iso(last.get("start_time")) or None
+                                qh_state["fetched"] += len(rows)
+                                if len(rows) < remaining:
+                                    qh_state["window_index"] += 1
+                                    qh_state["cursor"] = None
+                                # Cross-window shape dedupe: a shape already parsed
+                                # earlier in this run is skipped (the SQL QUALIFY
+                                # already collapses repeated shapes inside a window).
+                                fresh = []
+                                for r in rows:
+                                    h = _norm(r.get("query_parameterized_hash")) or ("text:" + str(hash(" ".join(str(r.get("query_text") or "").split()).lower())))
+                                    if h in seen_shapes:
+                                        continue
+                                    seen_shapes.add(h)
+                                    fresh.append(r)
+                                if fresh:
+                                    batch_lineages = parse_query_history_rows(
+                                        fresh, prefix, workers=qh_state.get("workers", 1), schema=schema,
+                                    )
+                                    query_lineages.extend(batch_lineages)
+                                    ckpt.append_jsonl(run_id, "queries.jsonl", [_lineage_to_dict(l) for l in batch_lineages])
+                            progress["query_history"] = {
+                                "fetched": qh_state.get("fetched", 0),
+                                "limit": qh_state.get("limit", settings["limit"]),
+                                "window_index": qh_state.get("window_index", 0),
+                                "windows_total": len(windows),
+                                "parsed": len(query_lineages),
+                                "distinct_shapes": len(seen_shapes),
+                                "incremental": bool(qh_state.get("incremental")),
+                            }
+                            progress["updated_at"] = _now_iso()
+                            _persist(progress_extra={})
+                        qh_state["parsed_shapes"] = sorted(seen_shapes)
+                        qh_state["done"] = True
+                        if qh_state["window_index"] >= len(windows):
+                            # All windows consumed: advance the watermark to the run's end.
+                            qh_state["completed_through"] = _fmt_sf_ts(now)
+                        else:
+                            # Truncated by the shape limit: advance the watermark to the
+                            # last processed row so the next run continues from there
+                            # instead of re-reading the same oldest rows.
+                            qh_state["truncated"] = True
+                            qh_state["completed_through"] = last_seen_ts or _fmt_sf_ts(now)
+                            warnings.append(
+                                f"QUERY_HISTORY hit the limit ({qh_state['limit']} shapes); "
+                                "watermark advanced to the last processed query — run again to continue"
+                            )
+                    except Exception as exc:  # noqa: BLE001 - degrade gracefully
+                        warnings.append(f"QUERY_HISTORY unavailable (ACCOUNT_USAGE privileges?): {_sanitize_error(str(exc))}")
+                        log_event("query_history_failed", "warning", error=_sanitize_error(str(exc)))
+                        qh_state["done"] = True
+                        _mark("query_history_unavailable")
+                    finally:
+                        try:
+                            if qconn is not None:
+                                qconn.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                else:
+                    qh_state["done"] = True
+                if qh_state.get("done") and "query_history" not in phases and "query_history_unavailable" not in phases:
+                    log_event("phase_done", "info", phase="query_history", lineaged_queries=len(query_lineages),
+                              fetched=qh_state.get("fetched", 0), limit=qh_state.get("limit", settings["limit"]),
+                              watermark=qh_state.get("completed_through"))
+                    _mark("query_history", lineaged_queries_total=len(query_lineages))
+        _persist(progress_extra={})
+
+        # --- Phase 2b: ACCESS_HISTORY (native table + column lineage) ---------------
+        ah_done = ("access_history" in phases) or ("access_history_unavailable" in phases) or (not include_ah)
+        if not ah_done:
+            if not ah_state:
+                ah_state = {
+                    "lookback_hours": settings["lookback_hours"],
+                    "window_hours": settings["window_hours"],
+                    "limit": settings["limit"],
+                    "windows": [
+                        {"start": _fmt_sf_ts(ws), "end": _fmt_sf_ts(we)}
+                        for ws, we in windows_between(ah_start, now, settings["window_hours"])
+                    ],
+                    "window_index": 0,
+                    "cursor": None,
+                    "fetched": 0,
+                    "done": False,
+                    "completed_through": None,
+                }
+                progress["message"] = "access history"
+                progress["phase"] = "access_history"
+                progress["updated_at"] = _now_iso()
+                _persist()
+            if not ah_state.get("done"):
+                aconn = None
+                acur = None
+                try:
+                    aconn = build_connection(cfg)
+                    acur = _LoggingCursor(aconn.cursor())
+                except Exception as exc:  # noqa: BLE001
+                    warnings.append(f"ACCESS_HISTORY connection failed: {_sanitize_error(str(exc))}")
+                if acur is not None:
+                    try:
+                        windows = ah_state.get("windows") or []
+                        scope_dbs = {str(d).strip().upper() for d in (cfg.get("databases_include") or []) if str(d).strip()}
+                        while ah_state["window_index"] < len(windows) and ah_state["fetched"] < ah_state["limit"]:
+                            win = windows[ah_state["window_index"]]
+                            win_start = datetime.fromisoformat(win["start"].replace("Z", "+00:00"))
+                            win_end = datetime.fromisoformat(win["end"].replace("Z", "+00:00"))
+                            remaining = ah_state["limit"] - ah_state["fetched"]
+                            rows = fetch_access_history_rows(
+                                acur, cfg.get("databases_include") or [],
+                                window_start=win_start, window_end=win_end,
+                                limit=remaining,
+                                cursor=tuple(ah_state["cursor"]) if ah_state.get("cursor") else None,
+                            )
+                            if not rows:
+                                ah_state["window_index"] += 1
+                                ah_state["cursor"] = None
+                            else:
+                                last = rows[-1]
+                                ah_state["cursor"] = [_iso(last.get("query_start_time")), _norm(last.get("query_id"))]
+                                ah_state["fetched"] += len(rows)
+                                if len(rows) < remaining:
+                                    ah_state["window_index"] += 1
+                                    ah_state["cursor"] = None
+                                t_edges, c_edges = parse_access_history_rows(rows, prefix, db_scope=scope_dbs)
+                                gl_table_edges.extend(t_edges)
+                                gl_column_edges.extend(c_edges)
+                            progress["access_history"] = {
+                                "fetched": ah_state.get("fetched", 0),
+                                "limit": ah_state.get("limit", settings["limit"]),
+                                "window_index": ah_state.get("window_index", 0),
+                                "windows_total": len(windows),
+                            }
+                            progress["updated_at"] = _now_iso()
+                            _persist(progress_extra={})
+                        ah_state["done"] = True
+                        if ah_state["window_index"] >= len(windows):
+                            ah_state["completed_through"] = _fmt_sf_ts(now)
+                    except Exception as exc:  # noqa: BLE001
+                        warnings.append(f"ACCESS_HISTORY unavailable (Enterprise edition / privileges?): {_sanitize_error(str(exc))}")
+                        log_event("access_history_failed", "warning", error=_sanitize_error(str(exc)))
+                        ah_state["done"] = True
+                        _mark("access_history_unavailable")
+                    finally:
+                        try:
+                            if aconn is not None:
+                                aconn.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+                else:
+                    ah_state["done"] = True
+                if ah_state.get("done") and "access_history" not in phases and "access_history_unavailable" not in phases:
+                    log_event("phase_done", "info", phase="access_history", fetched=ah_state.get("fetched", 0),
+                              watermark=ah_state.get("completed_through"))
+                    _mark("access_history")
+        _persist(progress_extra={})
+
+        # --- Phase 3: POST all events (idempotent on resume) ------------------------
+        if "send" not in phases:
+            from .query_history_parser import build_query_events
+
+            total_qh_batches = 0
+            if query_lineages:
+                total_qh_batches = len(build_query_events(
+                    query_lineages, platform="snowflake",
+                    event_time=_now_iso(), batch_size=settings["batch_size"], run_id=run_id,
+                ))
+            snow_events = build_snowflake_events(
+                assets, run_id=run_id, service_id=service_id, service_name=service_name,
+                scope=scope, chunk_bytes=chunk_bytes, chunk_assets=chunk_assets,
+                warnings=warnings, edges=edges, column_edges=column_edges,
+                finalize=total_qh_batches == 0,
+            )
+            all_events = list(snow_events)
+            if total_qh_batches > 0:
+                q_events = build_query_events(
+                    query_lineages, platform="snowflake",
+                    event_time=_now_iso(), batch_size=settings["batch_size"], run_id=run_id,
+                )
+                all_events.extend(q_events)
+                all_events.append({
+                    "event_type": "COMPLETE",
+                    "event_time": _now_iso(),
+                    "producer": PRODUCER,
+                    "run_id": run_id,
+                    "job": {"namespace": "snowflake", "name": service_name or "ingest"},
+                    "metadata": {
+                        "lensadata_snowflake": {
+                            "batch_index": len(snow_events) + len(q_events),
+                            "batch_total": len(snow_events) + len(q_events) + 1,
+                            "is_final": True,
+                            "finalize": True,
+                            "service_id": service_id,
+                            "service_name": service_name,
+                            "scope": scope,
+                            "assets": [],
+                            "edges": [],
+                            "column_edges": [],
+                            "warnings": warnings,
+                        }
+                    },
+                })
+            if validator is not None:
+                for ev in all_events:
+                    validator.validate(ev)
+            if dry_run:
+                return 0, {
+                    "run_id": run_id, "assets": len(assets), "edges": len(edges),
+                    "column_edges": len(column_edges), "query_lineages": len(query_lineages),
+                    "events": len(all_events), "warnings": warnings, "failures": 0,
+                }
+
+            progress["events_total"] = len(all_events)
+            progress["events_sent"] = 0
+            progress["message"] = "sending events"
+            progress["updated_at"] = _now_iso()
+            _persist()
+            client = IngestionClient(api_url, token, timeout=60.0)
+            failures: list[dict[str, Any]] = []
+            for idx, ev in enumerate(all_events):
+                resp = client.send_raw_event(ev)
+                if resp.status_code >= 300:
+                    failures.append({"index": idx, "status": resp.status_code, "body": resp.text[:300]})
+                    logger.error("snowflake_chunk_failed", extra={"batch_index": idx, "status": resp.status_code, "body": resp.text[:300]})
+                else:
+                    logger.debug("snowflake_chunk_sent", extra={"batch_index": idx, "total": len(all_events), "status": resp.status_code})
+                progress["events_sent"] = idx + 1
+                if (idx + 1) % 5 == 0 or idx == len(all_events) - 1:
+                    progress["updated_at"] = _now_iso()
+                    _persist()
+            if failures:
+                err = "; ".join(f"#{f['index']} HTTP {f['status']}: {f['body']}" for f in failures[:5])
+                log_event("snowflake_send_failed", "error", failures=len(failures), error=err)
+                progress["message"] = "send failed"
+                progress["send_failures"] = len(failures)
+                progress["updated_at"] = _now_iso()
+                _persist()
+                return 1, {
+                    "run_id": run_id, "assets": len(assets), "edges": len(edges),
+                    "column_edges": len(column_edges), "query_lineages": len(query_lineages),
+                    "events": len(all_events), "warnings": warnings, "failures": failures,
+                    "error": "one or more chunks failed",
+                }
+            phases.append("send")
+            phases.append("finalize")
+            progress["phase"] = "completed"
+            progress["phases_done"] = list(phases)
+            progress["message"] = "completed"
+            progress["updated_at"] = _now_iso()
+            _persist(status="completed")
+            return 0, {
+                "run_id": run_id, "assets": len(assets), "edges": len(edges),
+                "column_edges": len(column_edges), "query_lineages": len(query_lineages),
+                "events": len(all_events), "warnings": warnings, "failures": 0,
+            }
+
+        # Resume path: send+finalize already completed.
+        progress["phase"] = "completed"
+        progress["message"] = "completed"
+        progress["updated_at"] = _now_iso()
+        _persist(status="completed")
+        return 0, {
+            "run_id": run_id, "assets": len(assets), "edges": len(edges),
+            "column_edges": len(column_edges), "query_lineages": len(query_lineages),
+            "events": int(progress.get("events_total", 0) or 0),
+            "warnings": warnings, "failures": 0,
+        }

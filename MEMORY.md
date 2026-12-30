@@ -818,3 +818,40 @@ Satu event = satu batch. `metadata.lensadata_dbt` = `{batch_index, batch_total, 
 - Note: the dev DB was nuked again via the UI button (18:12) before this fix; seed data restored again via the goose Up SQL (`00003/00006/00012/00013`), duplicate admin global binding + leftover `testf4c-sf` removed.
 - Second bug in the same run: `extract_query_history_lineage` built SQL containing literal `%` (`ILIKE 'SHOW %'`) and passed `%s` params to snowflake-connector → `sql_error: not enough arguments for format string`. Fixed by inlining the escaped database list (no `%s` params); regression test `test_query_history_sql_is_executed_without_percent_params`.
 - After the failed job, the Python extraction thread kept running orphaned (CPU 100%); restarting `ingestion-worker` clears it.
+
+
+---
+
+# FASE 4F — Query History / ACCESS_HISTORY Parity (schema-aware, dedupe, watermark)
+
+Ditambahkan 2026-12-30. Menjawab pertanyaan "kenapa lineage query history LensaData tidak selengkap OpenMetadata/DataHub".
+
+## Garis besar implementasi
+- **Migration `00020_lineage_history_watermarks.sql`**: `services.query_history_watermark TIMESTAMPTZ NULL`, `services.access_history_watermark TIMESTAMPTZ NULL`; sqlc regen (`GetServiceLineageWatermarks`, `UpdateServiceQueryHistoryWatermark`, `UpdateServiceAccessHistoryWatermark`).
+- **API**:
+  - `POST /ingestion/runs/{run_id}/progress` menerima `query_history_watermark` / `access_history_watermark` (RFC3339) dan menulisnya ke baris `services` milik run.
+  - `services.attachLineageWatermarks(ctx, serviceID, cfg)` menyuntikkan watermark ke `connection_config` worker saat `Run Now` / `retry` (`handleRunService`, `handleRetryRun`).
+  - `catalog/snowflake.go`: `processSnowflakeEdges` menerima `edge_source=snowflake_access_history` / `query_history` dan `transform=Native`; `httpapi/catalog.go` prioritas graph: `dbt 5 > snowflake_ddl 4 > snowflake_dependency 3 > query_history 2 = snowflake_access_history 2 > snowflake_get_lineage 1`.
+  - `api/ingestion-schema.json` (+ embed copy): enum `snowflake_edge.edge_source` dan `snowflake_column_edge.edge_source` + `snowflake_access_history`, `snowflake_column_edge.transform` + `Native`.
+- **Worker `sql_lineage.py`**: schema-aware via `sqlglot.optimizer.qualify` + `sqlglot.lineage(..., schema=...)`; `expand_target_columns()` mengekspansi `SELECT *`; dukungan `CREATE VIEW`, `UPDATE ... SET ... FROM` (`_update_column_edges`), `MERGE` (`_merge_column_edges` untuk SET/INSERT).
+- **Worker `query_history_parser.py`**: `parse_query_record(record, schema=None)`; casing kolom dinormalkan lowercase; target columns diekspansi via schema; `UPDATE`/`MERGE` path khusus.
+- **Worker `snowflake_extractor.py`**:
+  - `_schema_map_from_objects()` membangun schema `{DB:{SCH:{TABLE:{COL:TYPE}}}}` dari objects.
+  - `parse_query_history_rows(..., schema=None)` dedupe by `QUERY_PARAMETERIZED_HASH` (fallback hash teks) lalu `QUERY_ID`.
+  - **Prefilter SQL** (`query_history_prefilter`, default true): buang `INSERT`/`UPDATE` tanpa `SELECT`; `MERGE` dan view/CTAS selalu diambil; `COPY`/`UNLOAD` default OFF (`query_history_include_copy_unload`).
+  - **Dedupe shape di Snowflake** (`query_history_dedupe_sql`, default true): `QUALIFY ROW_NUMBER() OVER (PARTITION BY COALESCE(QUERY_PARAMETERIZED_HASH, QUERY_ID) ORDER BY START_TIME DESC, QUERY_ID DESC) = 1`.
+  - **`query_history_limit` menghitung shape unik** (default 1000, max **100000**); cross-window `seen_shapes` di state.
+  - **Watermark parsial**: run terpotong → `completed_through = last_seen_ts`; run selesai → `now`. `effective_history_start(now, lookback, incremental, watermark)`: incremental on → `min(wm, now)` (backlog resume); off → `max(wm, lookback_start)` sehingga klik Run berikutnya melanjutkan.
+  - **ACCESS_HISTORY** (opt-in `include_access_history`): fase `access_history` stateful dengan cursor `(query_start_time, query_id)`; `fetch_access_history_rows` / `parse_access_history_rows` menghasilkan table + native column edges (`transform=Native`, `edge_source=snowflake_access_history`), filter scope db + tmp + `***`; graceful warning jika edition/privilege tidak mendukung.
+  - **QUERY_HISTORY + GET_LINEAGE berjalan bersamaan** (guard skip dihapus; test `test_get_lineage_phase_checkpointed_in_stateful_run` diubah).
+  - Progress `query_history` kini memuat `distinct_shapes` dan `incremental`.
+- **Frontend** `service-editor-drawer.tsx`: field Lookback (hours, default 24), Shape limit (default 1000, max 100000), toggle Incremental, toggle Include COPY/UNLOAD, toggle Include ACCESS_HISTORY; `badges.ts` label/colour `snowflake_access_history`; `ingestion.tsx` progress menampilkan shapes & fase access_history.
+- **Tests**: worker 80 passed (schema-aware star/join, hash dedupe, UPDATE, watermark, ACCESS_HISTORY, prefilter+QUALIFY SQL); backend integration `TestFase4F_HistoryWatermarks` + full suite on scratch DB ok; frontend lint/tsc/build ok.
+
+## Data produksi AMMAN (2026-12-30, DEV_ENT_AMMAN_DATA, 30 hari)
+- Total 3.962.357 baris cocok, 16.859 MB QUERY_TEXT, 348.590 shape unik, 6 tipe.
+- 68,3% baris = `INSERT` tanpa `SELECT` (2,7 juta, hanya 6.201 shape) → dibuang prefilter.
+- `COPY` = 97.047 baris = 97.047 shape unik (sumber `@stage`/`write_pandas`, lineage ~nol) → default OFF.
+- `UPDATE` tanpa `SELECT` 106.426 baris (18.028 shape) → dibuang prefilter.
+- Volume 24 jam: 127.239 baris / 15.773 shape / 637 MB → setelah filter+dedupe SQL ≈ 7–10k shape, ~50–80 MB.
+- Rekomendasi config: backfill 30 hari bertahap (lookback 168h, shape limit 100000, 8–16 worker, incremental ON) lalu operasional harian (lookback 24h, limit 1000–5000, incremental ON).

@@ -228,8 +228,23 @@ export const api = {
     request<void>(`/admin/users/${userId}/bindings/${bindingId}`, { method: 'DELETE' }),
   ingestionRuns: (p: { limit?: number; offset?: number; source_type?: string; status?: string; service_id?: string; platform?: string } = {}) =>
     request<{ runs: IngestionRun[]; total: number; limit: number; offset: number }>(`/ingestion/runs${toQuery({ ...p })}`),
-  ingestionRunLogs: (runId: string, p: { limit?: number; after_id?: number } = {}) =>
+  ingestionRunLogs: (runId: string, p: { limit?: number; after_id?: number; tail?: boolean } = {}) =>
     request<{ run_id: string; logs: IngestionRunLog[]; total: number }>(`/ingestion/runs/${encodeURIComponent(runId)}/logs${toQuery({ ...p })}`),
+  ingestionRunLogsAll: async (runId: string): Promise<{ run_id: string; logs: IngestionRunLog[]; total: number }> => {
+    const pageSize = 2000
+    const logs: IngestionRunLog[] = []
+    let afterId = 0
+    let total = 0
+    for (let page = 0; page < 100; page++) {
+      const res = await api.ingestionRunLogs(runId, { limit: pageSize, after_id: afterId })
+      total = res.total
+      logs.push(...res.logs)
+      const lastId = res.logs[res.logs.length - 1]?.id
+      if (res.logs.length < pageSize || !lastId || lastId <= afterId) break
+      afterId = lastId
+    }
+    return { run_id: runId, logs, total }
+  },
   // Services & connectors (Fase 4A)
   services: (p: { platform?: string; q?: string; limit?: number; offset?: number } = {}) =>
     request<{ services: Service[]; total: number; limit: number; offset: number }>(`/services${toQuery({ ...p })}`),
@@ -251,8 +266,18 @@ export const api = {
       method: 'POST',
       body: JSON.stringify(body),
     }),
-  serviceRun: (id: string) =>
-    request<{ run_id: string; job_id: number; status: string }>(`/services/${id}/run`, { method: 'POST' }),
+  serviceRun: (id: string, body?: { resume?: boolean }) =>
+    request<{ run_id: string; job_id: number; status: string }>(`/services/${id}/run`, {
+      method: 'POST',
+      body: JSON.stringify(body ?? {}),
+    }),
+  ingestionRunProgress: (runId: string) =>
+    request<IngestionRunProgress>(`/ingestion/runs/${encodeURIComponent(runId)}/progress`),
+  ingestionRunRetry: (runId: string) =>
+    request<{ run_id: string; job_id: number; status: string; resumed: boolean }>(
+      `/ingestion/runs/${encodeURIComponent(runId)}/retry`,
+      { method: 'POST' },
+    ),
   ingestionDbtUpload: async (form: FormData) => {
     const res = await fetch('/api/v1/ingestion/dbt/upload', { method: 'POST', credentials: 'include', body: form })
     const text = await res.text()
@@ -333,6 +358,7 @@ export type AdminDomain = Schema['AdminDomain']
 export type DomainCreate = Schema['DomainCreate']
 export type DomainPatch = Schema['DomainPatch']
 export type IngestionRun = Schema['IngestionRun']
+export type IngestionRunProgress = Schema['IngestionRunProgress']
 export type IngestionRunLog = Schema['IngestionRunLog']
 export type ServiceTestResult = {
   ok: boolean

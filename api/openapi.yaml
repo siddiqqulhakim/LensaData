@@ -1228,6 +1228,7 @@ paths:
         - { name: run_id, in: path, required: true, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, default: 500, maximum: 2000 } }
         - { name: after_id, in: query, schema: { type: integer, format: int64 } }
+        - { name: tail, in: query, description: "When true, return the latest `limit` entries (oldest of the latest first) instead of the earliest entries after `after_id`. Ignores `after_id`. Default false.", schema: { type: boolean, default: false } }
       responses:
         '200':
           description: Run logs
@@ -1406,14 +1407,74 @@ paths:
     post:
       tags: [Services]
       summary: Trigger a Snowflake ingestion run (requires ingestion:run or admin:manage)
+      description: "Starts an async, checkpointed Snowflake ingestion run. Returns 409 while another run for the same service is queued or running. Body {resume:true} continues the most recent failed/partial run from its checkpoint."
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                resume: { type: boolean, default: false }
       responses:
         '202':
           description: Accepted
           content:
             application/json:
               schema: { $ref: '#/components/schemas/ServiceRunAccepted' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /ingestion/runs/{run_id}/progress:
+    get:
+      tags: [Ingestion]
+      summary: Get stateful progress for one ingestion run
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Run progress
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionRunProgress' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    post:
+      tags: [Ingestion]
+      summary: Report stateful progress from the ingestion worker (service token)
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                progress: { type: object, additionalProperties: true }
+                status: { type: string }
+                checkpoint_path: { type: string }
+                warnings: { type: array, items: { type: string } }
+      responses:
+        '202': { description: Accepted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /ingestion/runs/{run_id}/retry:
+    post:
+      tags: [Ingestion]
+      summary: Resume a failed/partial Snowflake run from its checkpoint
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '202':
+          description: Resumed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceRunAccepted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationError' }
@@ -2944,6 +3005,17 @@ components:
         logger: { type: string }
         message: { type: string }
         extra: { type: object, additionalProperties: true }
+    IngestionRunProgress:
+      type: object
+      required: [run_id, status]
+      properties:
+        run_id: { type: string }
+        status: { type: string }
+        service_id: { type: string, format: uuid, nullable: true }
+        progress: { type: object, additionalProperties: true }
+        checkpoint_path: { type: string, nullable: true }
+        error_message: { type: string, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
     IngestionRun:
       type: object
       required: [id, source_type, run_id, status, assets_upserted, edges_upserted, started_at]
@@ -2967,6 +3039,7 @@ components:
           type: array
           items: { type: string }
         summary: { type: object, additionalProperties: true }
+        progress: { type: object, additionalProperties: true }
         started_at: { type: string, format: date-time }
         finished_at: { type: string, format: date-time, nullable: true }
         error_message: { type: string, nullable: true }

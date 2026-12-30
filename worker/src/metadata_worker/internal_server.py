@@ -10,7 +10,11 @@ Endpoints (all require Authorization: Bearer <INGESTION_SERVICE_TOKEN>):
     -> validates connectivity + metadata privileges; returns capabilities.
   POST /internal/ingest-snowflake
     Body: {"run_id": "...", "service_id": "...", "service_name": "...", "connection_config": {...}}
-    -> extracts Snowflake metadata and posts chunked lensadata_snowflake events.
+    -> starts the Snowflake extraction in a background thread and returns 202
+       {"ok": true, "run_id": "...", "status": "accepted"}. Poll
+       GET /internal/ingest-status/{run_id} for progress/results.
+  GET  /internal/ingest-status/{run_id}
+    -> {"run_id", "active", "status", "progress", "summary", "error", "updated_at"}
 """
 
 from __future__ import annotations
@@ -20,19 +24,69 @@ import json
 import logging
 import os
 import threading
+import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
 from .main import run_ingest_dbt
 from .main import self_check
+from .snowflake_checkpoint import load_state
 from .snowflake_extractor import SnowflakeConfigError, run_ingest_snowflake, test_connection
 
 logger = logging.getLogger("metadata_worker.internal")
 
+# Active Snowflake runs in this worker process: run_id -> {"active": bool, "status": str,
+# "progress": dict, "summary": dict, "error": str, "started_at": float, "finished_at": float}
+_snowflake_tasks: dict[str, dict[str, Any]] = {}
+_snowflake_lock = threading.Lock()
+
+
+def _task_snapshot(run_id: str) -> dict[str, Any] | None:
+    with _snowflake_lock:
+        t = _snowflake_tasks.get(run_id)
+        return dict(t) if t else None
+
+
+def _update_task(run_id: str, **fields: Any) -> None:
+    with _snowflake_lock:
+        t = _snowflake_tasks.get(run_id)
+        if t is not None:
+            t.update(fields)
+
+
+def _run_snowflake_task(run_id: str, payload: dict[str, Any], api_url: str, token: str, validator) -> None:
+    try:
+        code, summary = run_ingest_snowflake(
+            payload, api_url, token, validator=validator,  # type: ignore[attr-defined]
+        )
+        warnings = list(summary.get("warnings") or [])
+        if code != 0:
+            err = str(summary.get("error") or "one or more chunks failed")
+            _update_task(
+                run_id, active=False, status="failed", error=err,
+                summary={"assets": summary.get("assets", 0), "edges": summary.get("edges", 0),
+                         "column_edges": summary.get("column_edges", 0), "warnings": warnings},
+                finished_at=time.time(),
+            )
+        else:
+            _update_task(
+                run_id, active=False, status="completed", error="",
+                summary={"ok": True, "assets": summary.get("assets", 0), "edges": summary.get("edges", 0),
+                         "column_edges": summary.get("column_edges", 0), "warnings": warnings},
+                finished_at=time.time(),
+            )
+    except SnowflakeConfigError as exc:
+        logger.error("snowflake_ingest_config_error", extra={"error": str(exc)})
+        _update_task(run_id, active=False, status="failed", error=str(exc), warnings=[], finished_at=time.time())
+    except Exception as exc:  # noqa: BLE001
+        logger.error("snowflake_ingest_failed", extra={"error": str(exc)})
+        _update_task(run_id, active=False, status="failed", error=f"{type(exc).__name__}: {exc}",
+                     warnings=[], finished_at=time.time())
+
 
 class _Handler(BaseHTTPRequestHandler):
-    server_version = "LensaDataIngestionWorker/1.0"
+    server_version = "LensaDataIngestionWorker/2.0"
 
     def log_message(self, fmt: str, *args: Any) -> None:  # noqa: A003 - quiet default logging
         logger.debug("internal_http: " + fmt, *args)
@@ -45,9 +99,22 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorized(self) -> bool:
+        expected = os.environ.get("INGESTION_SERVICE_TOKEN", "")
+        header = self.headers.get("Authorization", "")
+        provided = header[7:].strip() if header.lower().startswith("bearer ") else ""
+        return bool(expected and provided and hmac.compare_digest(provided, expected))
+
     def do_GET(self) -> None:  # noqa: N802
         if self.path == "/healthz":
             self._send(200, {"status": "ok"})
+            return
+        if self.path.startswith("/internal/ingest-status/"):
+            if not self._authorized():
+                self._send(401, {"error": "unauthorized"})
+                return
+            run_id = self.path[len("/internal/ingest-status/"):].split("?", 1)[0].strip()
+            self._handle_ingest_status(run_id)
             return
         self._send(404, {"error": "not_found"})
 
@@ -55,10 +122,7 @@ class _Handler(BaseHTTPRequestHandler):
         if self.path not in ("/internal/ingest-dbt", "/internal/test-snowflake", "/internal/ingest-snowflake"):
             self._send(404, {"error": "not_found"})
             return
-        expected = os.environ.get("INGESTION_SERVICE_TOKEN", "")
-        header = self.headers.get("Authorization", "")
-        provided = header[7:].strip() if header.lower().startswith("bearer ") else ""
-        if not expected or not provided or not hmac.compare_digest(provided, expected):
+        if not self._authorized():
             self._send(401, {"error": "unauthorized"})
             return
         length = int(self.headers.get("Content-Length") or 0)
@@ -150,34 +214,74 @@ class _Handler(BaseHTTPRequestHandler):
         if not isinstance(cfg, dict):
             self._send(422, {"ok": False, "error": "connection_config must be an object"})
             return
+        with _snowflake_lock:
+            existing = _snowflake_tasks.get(run_id)
+            if existing and existing.get("active"):
+                # Idempotent accept: the run is already being processed in this worker.
+                self._send(202, {"ok": True, "run_id": run_id, "status": "accepted", "already_running": True})
+                return
+            _snowflake_tasks[run_id] = {
+                "active": True, "status": "running", "progress": {}, "summary": {}, "error": "",
+                "warnings": [], "started_at": time.time(), "finished_at": 0.0,
+            }
         api_url = os.environ.get("INGESTION_API_URL", "http://api:8080")
         token = os.environ.get("INGESTION_SERVICE_TOKEN", "")
-        try:
-            code, summary = run_ingest_snowflake(
-                payload, api_url, token, validator=self.server.validator,  # type: ignore[attr-defined]
-            )
-        except SnowflakeConfigError as exc:
-            logger.error("snowflake_ingest_config_error", extra={"error": str(exc)})
-            self._send(200, {"ok": False, "error": str(exc), "warnings": []})
+        validator = getattr(self.server, "validator", None)
+        thread = threading.Thread(
+            target=_run_snowflake_task, args=(run_id, payload, api_url, token, validator),
+            name=f"snowflake-run-{run_id[:16]}", daemon=True,
+        )
+        thread.start()
+        self._send(202, {"ok": True, "run_id": run_id, "status": "accepted"})
+
+    def _handle_ingest_status(self, run_id: str) -> None:
+        if not run_id:
+            self._send(400, {"error": "run_id is required"})
             return
-        except Exception as exc:  # noqa: BLE001
-            logger.error("snowflake_ingest_failed", extra={"error": str(exc)})
-            self._send(200, {"ok": False, "error": f"{type(exc).__name__}: {exc}", "warnings": []})
+        snap = _task_snapshot(run_id)
+        ckpt = load_state(run_id)
+        if snap is not None:
+            # Prefer the live in-memory snapshot; merge the latest checkpoint progress.
+            progress = dict(snap.get("progress") or {})
+            if ckpt.get("progress"):
+                progress = {**ckpt.get("progress", {}), **progress}
+            out = {
+                "ok": not bool(snap.get("error")),
+                "run_id": run_id,
+                "active": bool(snap.get("active")),
+                "status": snap.get("status") or "running",
+                "progress": progress,
+                "summary": snap.get("summary") or {},
+                "warnings": snap.get("warnings") or (snap.get("summary") or {}).get("warnings") or [],
+                "error": snap.get("error") or "",
+                "updated_at": snap.get("finished_at") or snap.get("started_at") or time.time(),
+            }
+            if not out["active"]:
+                out.update({k: v for k, v in (snap.get("summary") or {}).items() if k not in ("warnings",)})
+            self._send(200, out)
             return
-        warnings = list(summary.get("warnings") or [])
-        out = {
-            "ok": code == 0,
-            "run_id": run_id,
-            "assets": summary.get("assets", 0),
-            "edges": summary.get("edges", 0),
-            "column_edges": summary.get("column_edges", 0),
-            "warnings": warnings,
-        }
-        if code != 0:
-            out["error"] = "one or more chunks failed"
-            self._send(502, out)
+        # No live task in this process: report what the checkpoint on the volume says.
+        if ckpt:
+            status = str(ckpt.get("status") or "unknown")
+            if status == "running":
+                # Checkpoint says running but this worker process has no live task:
+                # the worker was restarted (or crashed) mid-run.
+                status = "interrupted"
+            out = {
+                "ok": status == "completed",
+                "run_id": run_id,
+                "active": False,
+                "status": status,
+                "progress": ckpt.get("progress") or {},
+                "summary": {},
+                "warnings": ckpt.get("warnings") or [],
+                "error": "ingestion-worker restarted or lost run state" if status == "interrupted" else "",
+                "updated_at": ckpt.get("updated_at") or 0,
+                "from_checkpoint": True,
+            }
+            self._send(200, out)
             return
-        self._send(200, out)
+        self._send(404, {"ok": False, "run_id": run_id, "error": "run not found"})
 
 
 class InternalServer(ThreadingHTTPServer):

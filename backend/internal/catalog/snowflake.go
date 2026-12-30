@@ -349,7 +349,9 @@ func processSnowflakeEdges(
 			continue
 		}
 		edgeSource := strings.TrimSpace(e.EdgeSource)
-		if edgeSource != "snowflake_dependency" {
+		switch edgeSource {
+		case "snowflake_dependency", "snowflake_get_lineage", "snowflake_access_history", "query_history":
+		default:
 			edgeSource = "snowflake_ddl"
 		}
 		sourceID, serr := ensureSnowflakeEdgeAsset(ctx, q, sourceKey, serviceID, serviceName, defaultDomainID, runID)
@@ -401,7 +403,7 @@ func processSnowflakeEdges(
 			continue
 		}
 		transform := strings.TrimSpace(ce.Transform)
-		if transform != "Direct" && transform != "Derived" && transform != "SQL" {
+		if transform != "Direct" && transform != "Derived" && transform != "SQL" && transform != "Native" {
 			transform = "SQL"
 		}
 		sourceCol := strings.ToLower(strings.TrimSpace(ce.SourceColumn))
@@ -410,7 +412,9 @@ func processSnowflakeEdges(
 			continue
 		}
 		edgeSource := strings.TrimSpace(ce.EdgeSource)
-		if edgeSource != "snowflake_ddl" && edgeSource != "snowflake_dependency" {
+		switch edgeSource {
+		case "snowflake_ddl", "snowflake_dependency", "snowflake_get_lineage", "snowflake_access_history", "query_history":
+		default:
 			edgeSource = "snowflake_ddl"
 		}
 		if _, ierr := q.InsertLineageColumnEdge(ctx, sqlcdb.InsertLineageColumnEdgeParams{

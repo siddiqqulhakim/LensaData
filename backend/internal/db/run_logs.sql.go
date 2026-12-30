@@ -101,3 +101,48 @@ func (q *Queries) ListIngestionRunLogs(ctx context.Context, arg ListIngestionRun
 	}
 	return items, nil
 }
+
+const listIngestionRunLogsTail = `-- name: ListIngestionRunLogsTail :many
+SELECT id, run_id, ts, level, logger, message, extra
+FROM (
+  SELECT id, run_id, ts, level, logger, message, extra
+  FROM ingestion_run_logs
+  WHERE run_id = $1::text
+  ORDER BY id DESC
+  LIMIT $2::int
+) recent
+ORDER BY id ASC
+`
+
+type ListIngestionRunLogsTailParams struct {
+	RunID string `json:"run_id"`
+	Lim   int32  `json:"lim"`
+}
+
+func (q *Queries) ListIngestionRunLogsTail(ctx context.Context, arg ListIngestionRunLogsTailParams) ([]IngestionRunLog, error) {
+	rows, err := q.db.Query(ctx, listIngestionRunLogsTail, arg.RunID, arg.Lim)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []IngestionRunLog{}
+	for rows.Next() {
+		var i IngestionRunLog
+		if err := rows.Scan(
+			&i.ID,
+			&i.RunID,
+			&i.Ts,
+			&i.Level,
+			&i.Logger,
+			&i.Message,
+			&i.Extra,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

@@ -262,6 +262,10 @@ export function edgeSourceLabel(source?: string | null): string {
       return 'Snowflake DDL'
     case 'snowflake_dependency':
       return 'Snowflake Dep'
+    case 'snowflake_get_lineage':
+      return 'Snowflake GET_LINEAGE'
+    case 'snowflake_access_history':
+      return 'Snowflake ACCESS_HISTORY'
     case 'query_history':
       return 'Query History'
     default:
@@ -277,6 +281,10 @@ export function edgeSourceBadgeClass(source?: string | null): string {
       return 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800'
     case 'snowflake_dependency':
       return 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
+    case 'snowflake_get_lineage':
+      return 'bg-fuchsia-50 text-fuchsia-700 border-fuchsia-200 dark:bg-fuchsia-950/40 dark:text-fuchsia-300 dark:border-fuchsia-800'
+    case 'snowflake_access_history':
+      return 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
     case 'query_history':
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
     default:

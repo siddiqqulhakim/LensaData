@@ -33,6 +33,14 @@ type ServiceFormState = {
   include_constraints: boolean
   include_object_tags: boolean
   include_query_history: boolean
+  include_access_history: boolean
+  include_get_lineage: boolean
+  include_get_lineage_column: boolean
+  get_lineage_max_distance: string
+  query_history_lookback_hours: string
+  query_history_limit: string
+  query_history_incremental: boolean
+  query_history_include_copy_unload: boolean
 }
 
 const emptyForm: ServiceFormState = {
@@ -59,6 +67,14 @@ const emptyForm: ServiceFormState = {
   include_constraints: true,
   include_object_tags: true,
   include_query_history: false,
+  include_access_history: false,
+  include_get_lineage: false,
+  include_get_lineage_column: false,
+  get_lineage_max_distance: '10',
+  query_history_lookback_hours: '24',
+  query_history_limit: '1000',
+  query_history_incremental: false,
+  query_history_include_copy_unload: false,
 }
 
 function formFromService(s: Service): ServiceFormState {
@@ -66,6 +82,8 @@ function formFromService(s: Service): ServiceFormState {
   const str = (k: string) => (typeof cfg[k] === 'string' ? (cfg[k] as string) : '')
   const list = (k: string) => (Array.isArray(cfg[k]) ? (cfg[k] as unknown[]).map(String).join(', ') : '')
   const bool = (k: string, dflt: boolean) => (typeof cfg[k] === 'boolean' ? (cfg[k] as boolean) : dflt)
+  const num = (k: string, dflt: number) =>
+    typeof cfg[k] === 'number' || typeof cfg[k] === 'string' ? String(cfg[k]) : String(dflt)
   return {
     ...emptyForm,
     platform: s.platform === 'dbt' ? 'dbt' : 'snowflake',
@@ -91,6 +109,14 @@ function formFromService(s: Service): ServiceFormState {
     include_constraints: bool('include_constraints', true),
     include_object_tags: bool('include_object_tags', true),
     include_query_history: bool('include_query_history', false),
+    include_access_history: bool('include_access_history', false),
+    include_get_lineage: bool('include_get_lineage', false),
+    include_get_lineage_column: bool('include_get_lineage_column', false),
+    get_lineage_max_distance: str('get_lineage_max_distance') || '10',
+    query_history_lookback_hours: num('query_history_lookback_hours', 24),
+    query_history_limit: num('query_history_limit', 1000),
+    query_history_incremental: bool('query_history_incremental', false),
+    query_history_include_copy_unload: bool('query_history_include_copy_unload', false),
   }
 }
 
@@ -116,6 +142,14 @@ function buildConnectionConfig(f: ServiceFormState): Record<string, unknown> {
     include_constraints: f.include_constraints,
     include_object_tags: f.include_object_tags,
     include_query_history: f.include_query_history,
+    include_access_history: f.include_access_history,
+    include_get_lineage: f.include_get_lineage,
+    include_get_lineage_column: f.include_get_lineage_column,
+    get_lineage_max_distance: f.get_lineage_max_distance.trim() || '10',
+    query_history_lookback_hours: f.query_history_lookback_hours.trim() || '24',
+    query_history_limit: f.query_history_limit.trim() || '1000',
+    query_history_incremental: f.query_history_incremental,
+    query_history_include_copy_unload: f.query_history_include_copy_unload,
   }
   return cfg
 }
@@ -213,6 +247,7 @@ const CAPABILITY_ROWS: { key: string; label: string; help: string }[] = [
   { key: 'get_ddl_accessible', label: 'GET_DDL', help: 'Object DDL for SQL preview and lineage parsing' },
   { key: 'tag_references_accessible', label: 'TAG_REFERENCES', help: 'Snowflake object tags for governance' },
   { key: 'object_dependencies', label: 'OBJECT_DEPENDENCIES', help: 'Snowsight-style table lineage (ACCOUNT_USAGE)' },
+  { key: 'get_lineage', label: 'GET_LINEAGE', help: 'SNOWFLAKE.CORE.GET_LINEAGE capability (opt-in, expensive)' },
   { key: 'constraints_accessible', label: 'PRIMARY / FOREIGN KEYS', help: 'SHOW PRIMARY KEYS and SHOW IMPORTED KEYS' },
 ]
 
@@ -714,11 +749,75 @@ export function ServiceEditorDrawer({
                         onChange={(v) => set('include_object_tags', v)}
                       />
                       <ToggleRow
-                        label="Include Query History Lineage (24h)"
-                        description="Parse CTAS/INSERT/MERGE from ACCOUNT_USAGE.QUERY_HISTORY (uses extra warehouse credits & 45–180m latency)."
+                        label="Include Query History Lineage"
+                        description="Parse CTAS/CREATE VIEW/INSERT/MERGE/UPDATE from ACCOUNT_USAGE.QUERY_HISTORY (uses extra warehouse credits & 45–180m latency). Runs alongside GET_LINEAGE; SELECT * and unqualified columns are resolved from catalog schema."
                         checked={form.include_query_history}
                         onChange={(v) => set('include_query_history', v)}
                       />
+                      {form.include_query_history && (
+                        <>
+                          <div className="grid grid-cols-2 gap-4 py-2.5">
+                            <Field label="Lookback (hours)" hint="Default 24; max 720 (30 days).">
+                              <Input
+                                value={form.query_history_lookback_hours}
+                                onChange={(e) => set('query_history_lookback_hours', e.target.value)}
+                                inputMode="numeric"
+                                className="h-9 w-28"
+                              />
+                            </Field>
+                            <Field label="Shape limit" hint="Max unique query shapes per run (default 1000, max 100000). Repeated shapes are deduped in Snowflake; truncated runs resume from the last processed query on the next Run.">
+                              <Input
+                                value={form.query_history_limit}
+                                onChange={(e) => set('query_history_limit', e.target.value)}
+                                inputMode="numeric"
+                                className="h-9 w-32"
+                              />
+                            </Field>
+                          </div>
+                          <ToggleRow
+                            label="Incremental (watermark)"
+                            description="Only fetch queries newer than the last completed window instead of re-reading the full lookback on every run."
+                            checked={form.query_history_incremental}
+                            onChange={(v) => set('query_history_incremental', v)}
+                          />
+                          <ToggleRow
+                            label="Include COPY / UNLOAD queries"
+                            description="Off by default: Snowflake stage loads (COPY INTO ... FROM @stage / write_pandas) rarely reference catalog tables and produce thousands of unique shapes with little lineage value."
+                            checked={form.query_history_include_copy_unload}
+                            onChange={(v) => set('query_history_include_copy_unload', v)}
+                          />
+                        </>
+                      )}
+                      <ToggleRow
+                        label="Include ACCESS_HISTORY Native Column Lineage"
+                        description="Read SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY for native table + column lineage (Enterprise edition+, uses extra credits & latency). Complements SQL parsing."
+                        checked={form.include_access_history}
+                        onChange={(v) => set('include_access_history', v)}
+                      />
+                      <ToggleRow
+                        label="Include Table Lineage via GET_LINEAGE (EXPENSIVE)"
+                        description="Calls SNOWFLAKE.CORE.GET_LINEAGE once per object (UPSTREAM + DOWNSTREAM) inside databases_include. Requires an active warehouse and costs significantly more credits/time than the other lineage sources."
+                        checked={form.include_get_lineage}
+                        onChange={(v) => set('include_get_lineage', v)}
+                      />
+                      {form.include_get_lineage && (
+                        <>
+                          <Field label="GET_LINEAGE Max Distance" hint="1–100; only direct (distance=1) edges are stored.">
+                            <Input
+                              value={form.get_lineage_max_distance}
+                              onChange={(e) => set('get_lineage_max_distance', e.target.value)}
+                              inputMode="numeric"
+                              className="h-9 w-28"
+                            />
+                          </Field>
+                          <ToggleRow
+                            label="Include Column Lineage via GET_LINEAGE (VERY EXPENSIVE)"
+                            description="Additionally calls SNOWFLAKE.CORE.GET_LINEAGE per column (object_domain='COLUMN'). Thousands of warehouse calls on a large account — enable only for small scopes."
+                            checked={form.include_get_lineage_column}
+                            onChange={(v) => set('include_get_lineage_column', v)}
+                          />
+                        </>
+                      )}
                     </div>
                   </SectionCard>
 

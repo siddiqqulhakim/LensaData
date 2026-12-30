@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"strings"
 	"testing"
+	"time"
 )
 
 func cleanupFase4A(t *testing.T, env *testEnv) {
@@ -578,4 +579,187 @@ func TestFase4A_ManualOverrideAndStale(t *testing.T) {
 	}
 
 	_ = fmt.Sprintf("")
+}
+
+// Fase 4D: single-flight per service + stateful progress/resume endpoints.
+func TestFase4D_RunProgressAndResume(t *testing.T) {
+	env := setupEnv(t, "development")
+	cleanupFase4A(t, env)
+	t.Cleanup(func() { cleanupFase4A(t, env) })
+	admin := env.login("admin@lensadata.local")
+	engineer := env.login("engineer@lensadata.local")
+	viewer := env.login("viewer@lensadata.local")
+
+	svcID, _ := createServiceHelper(t, env, admin, map[string]any{
+		"name": "testf4a-sf", "display_name": "Test SF", "platform": "snowflake",
+		"connection_config": map[string]any{
+			"account": "acct.example", "username": "SVC_X", "auth_type": "password",
+			"password": "pw", "role": "R", "warehouse": "W",
+			"databases_include": []string{"TESTF4A_DB"},
+		},
+	})
+
+	// Seed a failed Snowflake run with a checkpoint path for the service.
+	ctx := context.Background()
+	runID := "sf-test-resume-1"
+	if _, err := env.pool.Exec(ctx, `INSERT INTO ingestion_runs (source_type, run_id, producer, status, service_id, error_message, started_at, finished_at)
+		VALUES ('snowflake', $1, 'lensadata-ui', 'failed', $2::uuid, 'context deadline exceeded', now(), now())`, runID, svcID); err != nil {
+		t.Fatalf("seed failed run: %v", err)
+	}
+
+	// Progress POST requires the service token; GET requires ingestion:run.
+	if rec := env.do(http.MethodPost, "/api/v1/ingestion/runs/"+runID+"/progress", map[string]any{
+		"progress": map[string]any{"phase": "query_history", "query_history": map[string]any{"fetched": 250, "limit": 1000}},
+	}, nil, nil); rec.Code != http.StatusUnauthorized {
+		t.Fatalf("progress without token: %d, want 401", rec.Code)
+	}
+	rec := env.do(http.MethodPost, "/api/v1/ingestion/runs/"+runID+"/progress", map[string]any{
+		"progress":        map[string]any{"phase": "query_history", "query_history": map[string]any{"fetched": 250, "limit": 1000}},
+		"checkpoint_path": "/data/uploads/checkpoints/" + runID + "/state.json",
+	}, nil, map[string]string{"Authorization": "Bearer " + testServiceToken})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("progress post: %d %s", rec.Code, rec.Body.String())
+	}
+	if rec := env.do(http.MethodGet, "/api/v1/ingestion/runs/"+runID+"/progress", nil, viewer, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("viewer progress get: %d, want 403", rec.Code)
+	}
+	rec = env.do(http.MethodGet, "/api/v1/ingestion/runs/"+runID+"/progress", nil, engineer, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("engineer progress get: %d %s", rec.Code, rec.Body.String())
+	}
+	var prog map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &prog)
+	if prog["checkpoint_path"] == nil {
+		t.Fatalf("checkpoint_path missing: %v", prog)
+	}
+	p, _ := prog["progress"].(map[string]any)
+	if p["phase"] != "query_history" {
+		t.Fatalf("progress phase = %v, want query_history", p["phase"])
+	}
+
+	// Resume via retry: re-queues the same run_id and resets status to running.
+	rec = env.do(http.MethodPost, "/api/v1/ingestion/runs/"+runID+"/retry", nil, engineer, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("retry: %d %s", rec.Code, rec.Body.String())
+	}
+	var retried map[string]any
+	_ = json.Unmarshal(rec.Body.Bytes(), &retried)
+	if retried["resumed"] != true || retried["run_id"] != runID {
+		t.Fatalf("retry body = %v", retried)
+	}
+	var status string
+	var progRaw []byte
+	if err := env.pool.QueryRow(ctx, `SELECT status, progress FROM ingestion_runs WHERE run_id=$1`, runID).Scan(&status, &progRaw); err != nil {
+		t.Fatalf("reload run: %v", err)
+	}
+	if status != "running" {
+		t.Fatalf("status after retry = %q, want running", status)
+	}
+	var progAfter map[string]any
+	_ = json.Unmarshal(progRaw, &progAfter)
+	if len(progAfter) != 0 {
+		t.Fatalf("progress should reset on retry, got %v", progAfter)
+	}
+
+	// Single-flight: a second retry while the run is queued/running -> 409.
+	if rec := env.do(http.MethodPost, "/api/v1/ingestion/runs/"+runID+"/retry", nil, engineer, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("second retry: %d, want 409", rec.Code)
+	}
+	if rec := env.do(http.MethodPost, "/api/v1/services/"+svcID+"/run", map[string]any{}, engineer, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("run while active: %d, want 409", rec.Code)
+	}
+
+	// Partial status from the worker sets finished_at + error_message.
+	rec = env.do(http.MethodPost, "/api/v1/ingestion/runs/"+runID+"/progress", map[string]any{
+		"progress": map[string]any{"phase": "send_failed", "error": "one or more chunks failed"},
+		"status":   "failed",
+	}, nil, map[string]string{"Authorization": "Bearer " + testServiceToken})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("progress terminal: %d %s", rec.Code, rec.Body.String())
+	}
+	var em *string
+	var fin *time.Time
+	if err := env.pool.QueryRow(ctx, `SELECT error_message, finished_at FROM ingestion_runs WHERE run_id=$1`, runID).Scan(&em, &fin); err != nil {
+		t.Fatalf("reload terminal run: %v", err)
+	}
+	if em == nil || *em != "one or more chunks failed" || fin == nil {
+		t.Fatalf("terminal update: error=%v finished=%v", em, fin)
+	}
+
+	// The run list exposes progress for the UI.
+	rec = env.do(http.MethodGet, "/api/v1/ingestion/runs?service_id="+svcID, nil, engineer, nil)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list runs: %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), `"progress"`) {
+		t.Fatalf("run list missing progress: %s", rec.Body.String())
+	}
+}
+
+
+// Fase 4F: query/access history watermarks persist on the service and are
+// injected into the worker connection_config on the next run.
+func TestFase4F_HistoryWatermarks(t *testing.T) {
+	env := setupEnv(t, "development")
+	cleanupFase4A(t, env)
+	t.Cleanup(func() { cleanupFase4A(t, env) })
+	admin := env.login("admin@lensadata.local")
+	engineer := env.login("engineer@lensadata.local")
+
+	svcID, _ := createServiceHelper(t, env, admin, map[string]any{
+		"name": "testf4f-sf", "display_name": "Test SF 4F", "platform": "snowflake",
+		"connection_config": map[string]any{
+			"account": "acct.example", "username": "SVC_X", "auth_type": "password",
+			"password": "pw", "role": "R", "warehouse": "W",
+			"databases_include": []string{"TESTF4F_DB"},
+			"include_query_history": true, "include_access_history": true,
+		},
+	})
+	ctx := context.Background()
+	runID := "sf-test-wm-1"
+	if _, err := env.pool.Exec(ctx, `INSERT INTO ingestion_runs (source_type, run_id, producer, status, service_id, started_at)
+		VALUES ('snowflake', $1, 'lensadata-ui', 'running', $2::uuid, now())`, runID, svcID); err != nil {
+		t.Fatalf("seed run: %v", err)
+	}
+	rec := env.do(http.MethodPost, "/api/v1/ingestion/runs/"+runID+"/progress", map[string]any{
+		"progress":                map[string]any{"phase": "query_history"},
+		"query_history_watermark": "2026-12-30T10:00:00Z",
+		"access_history_watermark": "2026-12-30T09:00:00Z",
+	}, nil, map[string]string{"Authorization": "Bearer " + testServiceToken})
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("progress post: %d %s", rec.Code, rec.Body.String())
+	}
+	var qwm, awm *time.Time
+	if err := env.pool.QueryRow(ctx,
+		`SELECT query_history_watermark, access_history_watermark FROM services WHERE id=$1::uuid`, svcID,
+	).Scan(&qwm, &awm); err != nil {
+		t.Fatalf("load watermarks: %v", err)
+	}
+	if qwm == nil || awm == nil || qwm.UTC().Format(time.RFC3339) != "2026-12-30T10:00:00Z" || awm.UTC().Format(time.RFC3339) != "2026-12-30T09:00:00Z" {
+		t.Fatalf("watermarks not persisted: q=%v a=%v", qwm, awm)
+	}
+	// Clear the active run so Run Now can enqueue, then verify the queued job
+	// carries the watermarks in its connection_config.
+	if _, err := env.pool.Exec(ctx, `UPDATE ingestion_runs SET status='failed' WHERE run_id=$1`, runID); err != nil {
+		t.Fatalf("reset run: %v", err)
+	}
+	rec = env.do(http.MethodPost, "/api/v1/services/"+svcID+"/run", map[string]any{}, engineer, nil)
+	if rec.Code != http.StatusAccepted {
+		t.Fatalf("run: %d %s", rec.Code, rec.Body.String())
+	}
+	var argsRaw []byte
+	if err := env.pool.QueryRow(ctx,
+		`SELECT args FROM river_job WHERE kind='snowflake_ingest' ORDER BY id DESC LIMIT 1`,
+	).Scan(&argsRaw); err != nil {
+		t.Fatalf("load river args: %v", err)
+	}
+	var args struct {
+		Config map[string]any `json:"connection_config"`
+	}
+	if err := json.Unmarshal(argsRaw, &args); err != nil {
+		t.Fatalf("decode args: %v", err)
+	}
+	if args.Config["query_history_watermark"] != "2026-12-30T10:00:00Z" || args.Config["access_history_watermark"] != "2026-12-30T09:00:00Z" {
+		t.Fatalf("job config missing watermarks: %v", args.Config)
+	}
 }

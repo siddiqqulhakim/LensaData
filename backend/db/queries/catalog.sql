@@ -768,3 +768,11 @@ WHERE asset_id = @asset_id AND lower(name) = lower(@name::text);
 SELECT id, asset_key, service_name, platform, database_name, schema_name, name
 FROM catalog_assets
 WHERE service_id IS NULL OR platform = 'unknown';
+
+-- Fase 4E — Fold query-history batches into the parent run without touching its status.
+-- name: AddQueryHistoryRunCounters :execrows
+UPDATE ingestion_runs
+SET edges_upserted = edges_upserted + @edges_inc::int,
+    column_edges_upserted = column_edges_upserted + @column_edges_inc::int,
+    summary = jsonb_set(COALESCE(summary, '{}'::jsonb), '{query_history}', @query_history::jsonb, true)
+WHERE run_id = @run_id;

@@ -185,6 +185,8 @@ type IngestionRun struct {
 	Warnings            []byte             `json:"warnings"`
 	TriggeredBy         pgtype.UUID        `json:"triggered_by"`
 	ColumnEdgesUpserted int32              `json:"column_edges_upserted"`
+	Progress            []byte             `json:"progress"`
+	CheckpointPath      pgtype.Text        `json:"checkpoint_path"`
 }
 
 type IngestionRunLog struct {
@@ -273,24 +275,26 @@ type RolePermission struct {
 }
 
 type Service struct {
-	ID               pgtype.UUID        `json:"id"`
-	Name             string             `json:"name"`
-	DisplayName      string             `json:"display_name"`
-	Platform         string             `json:"platform"`
-	Description      string             `json:"description"`
-	TargetServiceID  pgtype.UUID        `json:"target_service_id"`
-	ConnectionConfig []byte             `json:"connection_config"`
-	IsEnabled        bool               `json:"is_enabled"`
-	LastTestedAt     pgtype.Timestamptz `json:"last_tested_at"`
-	LastTestStatus   pgtype.Text        `json:"last_test_status"`
-	LastTestMessage  pgtype.Text        `json:"last_test_message"`
-	LastRunAt        pgtype.Timestamptz `json:"last_run_at"`
-	LastRunStatus    pgtype.Text        `json:"last_run_status"`
-	CreatedBy        pgtype.UUID        `json:"created_by"`
-	CreatedAt        pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt        pgtype.Timestamptz `json:"updated_at"`
-	LastTestResult   []byte             `json:"last_test_result"`
-	SecretsEnc       []byte             `json:"secrets_enc"`
+	ID                     pgtype.UUID        `json:"id"`
+	Name                   string             `json:"name"`
+	DisplayName            string             `json:"display_name"`
+	Platform               string             `json:"platform"`
+	Description            string             `json:"description"`
+	TargetServiceID        pgtype.UUID        `json:"target_service_id"`
+	ConnectionConfig       []byte             `json:"connection_config"`
+	IsEnabled              bool               `json:"is_enabled"`
+	LastTestedAt           pgtype.Timestamptz `json:"last_tested_at"`
+	LastTestStatus         pgtype.Text        `json:"last_test_status"`
+	LastTestMessage        pgtype.Text        `json:"last_test_message"`
+	LastRunAt              pgtype.Timestamptz `json:"last_run_at"`
+	LastRunStatus          pgtype.Text        `json:"last_run_status"`
+	CreatedBy              pgtype.UUID        `json:"created_by"`
+	CreatedAt              pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt              pgtype.Timestamptz `json:"updated_at"`
+	LastTestResult         []byte             `json:"last_test_result"`
+	SecretsEnc             []byte             `json:"secrets_enc"`
+	QueryHistoryWatermark  pgtype.Timestamptz `json:"query_history_watermark"`
+	AccessHistoryWatermark pgtype.Timestamptz `json:"access_history_watermark"`
 }
 
 type Tag struct {
@@ -327,6 +331,10 @@ type TagGroup struct {
 	SortOrder         int32              `json:"sort_order"`
 	CreatedAt         pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type TmpAssetID struct {
+	ID pgtype.UUID `json:"id"`
 }
 
 type User struct {
