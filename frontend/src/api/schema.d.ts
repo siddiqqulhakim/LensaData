@@ -3725,6 +3725,12 @@ export interface components {
             asset_key: string;
             name: string;
             asset_type: string;
+            platform?: string;
+            source_origin?: string[];
+            service_name?: string;
+            database_name?: string;
+            schema_name?: string;
+            is_stub?: boolean;
             /** Format: uuid */
             domain_id?: string | null;
             domain_slug?: string | null;

@@ -1448,6 +1448,8 @@ def fetch_query_history_rows(
         sql += (
             " AND (QUERY_TYPE = 'MERGE' OR QUERY_TYPE = 'CREATE_VIEW' "
             "OR QUERY_TYPE = 'CREATE_TABLE_AS_SELECT' OR QUERY_TEXT ILIKE '%SELECT%')"
+            " AND QUERY_TEXT NOT ILIKE '%__dbt_tmp%'"
+            " AND LENGTH(QUERY_TEXT) <= 65536"
         )
     if quoted_dbs:
         sql += f" AND UPPER(DATABASE_NAME) IN ({quoted_dbs})"
@@ -1492,10 +1494,30 @@ def _schema_map_from_objects(objects: list[dict[str, Any]] | None) -> dict[str, 
     return schema
 
 
+_QH_WORKER_SVC: str = "snowflake"
+_QH_WORKER_SCHEMA: dict[str, Any] | None = None
+
+
+def _init_qh_worker(svc: str, schema: dict[str, Any] | None) -> None:
+    """ProcessPoolExecutor initializer: transmit the catalog schema ONCE per
+    worker process instead of pickling 28k+ columns into every task tuple."""
+    global _QH_WORKER_SVC, _QH_WORKER_SCHEMA
+    _QH_WORKER_SVC = svc
+    _QH_WORKER_SCHEMA = schema
+
+
+def _parse_query_record_pool_task(rec: Any) -> Any:
+    """Module-level worker entry point reading process-local svc + schema."""
+    try:
+        from .query_history_parser import parse_query_record
+
+        return parse_query_record(rec, default_platform=_QH_WORKER_SVC, schema=_QH_WORKER_SCHEMA)
+    except Exception:  # noqa: BLE001 - best effort
+        return None
+
+
 def _parse_query_record_task(args: tuple[Any, str, dict[str, Any] | None]) -> Any:
-    """Module-level wrapper so ProcessPoolExecutor can pickle it (a local closure
-    made the parallel path always fail and silently fall back to sequential
-    parsing, burning one core for hours)."""
+    """Direct single-task wrapper kept for in-process fallback and tests."""
     rec, svc, schema = args
     try:
         from .query_history_parser import parse_query_record
@@ -1570,9 +1592,14 @@ def parse_query_history_rows(
         try:
             from concurrent.futures import ProcessPoolExecutor
 
-            tasks = [(rec, svc, schema) for rec in records]
-            with ProcessPoolExecutor(max_workers=workers) as ex:
-                results = list(ex.map(_parse_query_record_task, tasks, chunksize=max(1, len(records) // (workers * 4))))
+            chunk = max(1, min(25, len(records) // (workers * 4)))
+            with ProcessPoolExecutor(
+                max_workers=workers,
+                initializer=_init_qh_worker,
+                initargs=(svc, schema),
+                max_tasks_per_child=200,
+            ) as ex:
+                results = list(ex.map(_parse_query_record_pool_task, records, chunksize=chunk))
         except Exception:  # noqa: BLE001 - fall back to in-process parsing
             results = [_parse_query_record_task((rec, svc, schema)) for rec in records]
     else:
@@ -1685,6 +1712,128 @@ def fetch_access_history_rows(
     sql += f" ORDER BY QUERY_START_TIME ASC, QUERY_ID ASC LIMIT {int(max(1, limit))}"
     cur.execute(sql)
     return _rows_as_dicts(cur)
+
+
+def fetch_access_history_edges_pushdown(
+    cur,
+    databases: list[str],
+    *,
+    window_start: datetime,
+    window_end: datetime,
+    service_name: str,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Extract deduplicated table + native column lineage directly in Snowflake SQL.
+
+    Pushes ``LATERAL FLATTEN`` (over both ``directSources`` and ``baseSources``)
+    + ``SELECT DISTINCT`` + ``INNER JOIN <db>.INFORMATION_SCHEMA.TABLES`` into
+    Snowflake so millions of ACCESS_HISTORY rows and ephemeral/Spark/dbt_tmp
+    objects collapse into only real, active catalog edges before leaving Snowflake.
+    """
+    from .query_history_parser import _is_tmp_name
+
+    dbs = [str(d).strip().upper() for d in (databases or []) if str(d).strip()]
+    if not dbs:
+        return [], []
+    svc = (service_name or "snowflake").strip().lower()
+    real_selects = [
+        (
+            "SELECT UPPER(TABLE_CATALOG || '.' || TABLE_SCHEMA || '.' || TABLE_NAME) AS fqn "
+            f'FROM "{d.replace(chr(34), chr(34) * 2)}".INFORMATION_SCHEMA.TABLES '
+            "WHERE TABLE_SCHEMA <> 'INFORMATION_SCHEMA'"
+        )
+        for d in dbs
+    ]
+    real_objs_sql = " UNION ALL ".join(real_selects)
+    sql = (
+        f"WITH real_objs AS ({real_objs_sql}), "
+        "ah AS ("
+        " SELECT OBJECTS_MODIFIED"
+        " FROM SNOWFLAKE.ACCOUNT_USAGE.ACCESS_HISTORY"
+        f" WHERE QUERY_START_TIME > '{_fmt_sf_ts(window_start)}'"
+        f" AND QUERY_START_TIME <= '{_fmt_sf_ts(window_end)}'"
+        " AND ARRAY_SIZE(OBJECTS_MODIFIED) > 0"
+        "), "
+        "direct_edges AS ("
+        " SELECT"
+        "  UPPER(src.value:objectName::STRING) AS src_obj,"
+        "  UPPER(src.value:columnName::STRING) AS src_col,"
+        "  UPPER(tgt.value:objectName::STRING) AS tgt_obj,"
+        "  UPPER(tcol.value:columnName::STRING) AS tgt_col"
+        " FROM ah,"
+        "  LATERAL FLATTEN(input => ah.OBJECTS_MODIFIED) tgt,"
+        "  LATERAL FLATTEN(input => tgt.value:columns) tcol,"
+        "  LATERAL FLATTEN(input => tcol.value:directSources) src"
+        " WHERE src.value:objectName IS NOT NULL AND tgt.value:objectName IS NOT NULL"
+        "), "
+        "base_edges AS ("
+        " SELECT"
+        "  UPPER(src.value:objectName::STRING) AS src_obj,"
+        "  UPPER(src.value:columnName::STRING) AS src_col,"
+        "  UPPER(tgt.value:objectName::STRING) AS tgt_obj,"
+        "  UPPER(tcol.value:columnName::STRING) AS tgt_col"
+        " FROM ah,"
+        "  LATERAL FLATTEN(input => ah.OBJECTS_MODIFIED) tgt,"
+        "  LATERAL FLATTEN(input => tgt.value:columns) tcol,"
+        "  LATERAL FLATTEN(input => tcol.value:baseSources) src"
+        " WHERE src.value:objectName IS NOT NULL AND tgt.value:objectName IS NOT NULL"
+        "), "
+        "unioned AS ("
+        " SELECT src_obj, src_col, tgt_obj, tgt_col FROM direct_edges"
+        " UNION ALL"
+        " SELECT src_obj, src_col, tgt_obj, tgt_col FROM base_edges"
+        ") "
+        "SELECT DISTINCT e.src_obj, e.src_col, e.tgt_obj, e.tgt_col "
+        "FROM unioned e "
+        "JOIN real_objs rt ON rt.fqn = e.tgt_obj "
+        "JOIN real_objs rs ON rs.fqn = e.src_obj "
+        "WHERE e.src_obj <> e.tgt_obj"
+    )
+    cur.execute(sql)
+    rows = _rows_as_dicts(cur)
+    scope = set(dbs)
+    table_edges: list[dict[str, Any]] = []
+    column_edges: list[dict[str, Any]] = []
+    seen_t: set[tuple[str, str]] = set()
+    seen_c: set[tuple[str, str, str, str]] = set()
+    for row in rows:
+        src_parts = _access_object_name(row.get("src_obj"))
+        tgt_parts = _access_object_name(row.get("tgt_obj"))
+        if src_parts is None or tgt_parts is None:
+            continue
+        sdb, ssch, sname = src_parts
+        tdb, tsch, tname = tgt_parts
+        if sdb.upper() not in scope or tdb.upper() not in scope:
+            continue
+        if _is_tmp_name(sname) or _is_tmp_name(tname):
+            continue
+        if "***" in (sdb, ssch, sname, tdb, tsch, tname):
+            continue
+        src_key = build_fqn(svc, sdb, ssch, sname)
+        tgt_key = build_fqn(svc, tdb, tsch, tname)
+        if src_key == tgt_key:
+            continue
+        if (src_key, tgt_key) not in seen_t:
+            seen_t.add((src_key, tgt_key))
+            table_edges.append({
+                "source_asset_key": src_key,
+                "target_asset_key": tgt_key,
+                "edge_source": "snowflake_access_history",
+            })
+        scol = _norm(row.get("src_col")).lower()
+        tcol = _norm(row.get("tgt_col")).lower()
+        if scol and tcol and "***" not in (scol, tcol):
+            ck = (src_key, scol, tgt_key, tcol)
+            if ck not in seen_c:
+                seen_c.add(ck)
+                column_edges.append({
+                    "source_asset_key": src_key,
+                    "source_column": scol,
+                    "target_asset_key": tgt_key,
+                    "target_column": tcol,
+                    "transform": "Native",
+                    "edge_source": "snowflake_access_history",
+                })
+    return table_edges, column_edges
 
 
 def parse_access_history_rows(
@@ -1943,8 +2092,28 @@ def build_snowflake_lineage(
     dep_edges: list[dict[str, Any]],
     warnings: list[str],
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """Combine OBJECT_DEPENDENCIES edges with DDL (sqlglot) table/column lineage."""
-    edges: list[dict[str, Any]] = list(dep_edges)
+    """Combine OBJECT_DEPENDENCIES edges with DDL (sqlglot) table/column lineage.
+
+    ACCOUNT_USAGE.OBJECT_DEPENDENCIES is account-wide and includes dropped or
+    privilege-inaccessible objects inside scanned databases. When ``assets`` is
+    non-empty, any ``snowflake_dependency`` edge whose source or target belongs
+    to a scanned database yet is absent from ``assets`` is dropped so ghost
+    stub assets without schemas are not created.
+    """
+    known_keys = {_norm(a.get("asset_key")).lower() for a in assets if _norm(a.get("asset_key"))}
+    known_dbs = {_norm(a.get("database")).lower() for a in assets if _norm(a.get("database"))}
+    edges: list[dict[str, Any]] = []
+    for e in dep_edges:
+        if known_keys and e.get("edge_source") == "snowflake_dependency":
+            src = _norm(e.get("source_asset_key")).lower()
+            tgt = _norm(e.get("target_asset_key")).lower()
+            src_parts = src.split(".")
+            tgt_parts = tgt.split(".")
+            src_in_scanned_db = len(src_parts) >= 2 and src_parts[1] in known_dbs
+            tgt_in_scanned_db = len(tgt_parts) >= 2 and tgt_parts[1] in known_dbs
+            if (src_in_scanned_db and src not in known_keys) or (tgt_in_scanned_db and tgt not in known_keys):
+                continue
+        edges.append(e)
     column_edges: list[dict[str, Any]] = []
     seen_edge = {(e["source_asset_key"], e["target_asset_key"], e.get("edge_source", "snowflake_ddl")) for e in edges}
     seen_col = set()
@@ -1999,22 +2168,25 @@ def _chunk_summary_edges(
     edges: list[dict[str, Any]],
     col_edges: list[dict[str, Any]],
     facet_budget: int,
+    max_edges: int = 2000,
+    max_col_edges: int = 5000,
 ) -> list[dict[str, Any]]:
-    """Pack edges/column_edges into metadata-only facets whose JSON stays under facet_budget."""
+    """Pack edges/column_edges into metadata-only facets whose JSON stays under
+    both facet_budget (bytes) and the API schema maxItems caps."""
     groups: list[dict[str, Any]] = []
     cur_edges: list[dict[str, Any]] = []
     cur_cols: list[dict[str, Any]] = []
     used = 2
     for edge in edges:
         size = len(json.dumps(edge, ensure_ascii=False).encode("utf-8")) + 2
-        if (cur_edges or cur_cols) and used + size > facet_budget:
+        if (cur_edges or cur_cols) and (used + size > facet_budget or len(cur_edges) >= max_edges):
             groups.append({"edges": cur_edges, "column_edges": cur_cols})
             cur_edges, cur_cols, used = [], [], 2
         cur_edges.append(edge)
         used += size
     for ce in col_edges:
         size = len(json.dumps(ce, ensure_ascii=False).encode("utf-8")) + 2
-        if (cur_edges or cur_cols) and used + size > facet_budget:
+        if (cur_edges or cur_cols) and (used + size > facet_budget or len(cur_cols) >= max_col_edges):
             groups.append({"edges": cur_edges, "column_edges": cur_cols})
             cur_edges, cur_cols, used = [], [], 2
         cur_cols.append(ce)
@@ -2091,14 +2263,14 @@ def build_snowflake_events(
         used = base_size + 2
         for e in kept_edges:
             sz = len(json.dumps(e, ensure_ascii=False).encode("utf-8")) + 2
-            if used + sz <= facet_budget:
+            if used + sz <= facet_budget and len(kept_e2) < 2000:
                 kept_e2.append(e)
                 used += sz
             else:
                 overflow_edges.append(e)
         for ce in kept_cols:
             sz = len(json.dumps(ce, ensure_ascii=False).encode("utf-8")) + 2
-            if used + sz <= facet_budget:
+            if used + sz <= facet_budget and len(kept_c2) < 5000:
                 kept_c2.append(ce)
                 used += sz
             else:
@@ -2449,6 +2621,9 @@ def _run_ingest_snowflake_stateful(
         gl_cached = ckpt.load_json(run_id, "get_lineage.json", {}) or {}
         gl_table_edges: list[dict[str, Any]] = list(gl_cached.get("table_edges") or [])
         gl_column_edges: list[dict[str, Any]] = list(gl_cached.get("column_edges") or [])
+        ah_cached = ckpt.load_json(run_id, "access_history.json", {}) or {}
+        ah_table_edges: list[dict[str, Any]] = list(ah_cached.get("table_edges") or [])
+        ah_column_edges: list[dict[str, Any]] = list(ah_cached.get("column_edges") or [])
         cached_extract = ckpt.load_json(run_id, "extract.json", {}) or {}
         assets: list[dict[str, Any]] = cached_extract.get("assets") or []
         edges: list[dict[str, Any]] = cached_extract.get("edges") or []
@@ -2755,21 +2930,17 @@ def _run_ingest_snowflake_stateful(
                     _mark("query_history", lineaged_queries_total=len(query_lineages))
         _persist(progress_extra={})
 
-        # --- Phase 2b: ACCESS_HISTORY (native table + column lineage) ---------------
+        # --- Phase 2b: ACCESS_HISTORY (SQL pushdown native table + column lineage) --
         ah_done = ("access_history" in phases) or ("access_history_unavailable" in phases) or (not include_ah)
         if not ah_done:
             if not ah_state:
                 ah_state = {
                     "lookback_hours": settings["lookback_hours"],
-                    "window_hours": settings["window_hours"],
-                    "limit": settings["limit"],
-                    "windows": [
-                        {"start": _fmt_sf_ts(ws), "end": _fmt_sf_ts(we)}
-                        for ws, we in windows_between(ah_start, now, settings["window_hours"])
-                    ],
-                    "window_index": 0,
-                    "cursor": None,
-                    "fetched": 0,
+                    "mode": "sql_pushdown",
+                    "start": _fmt_sf_ts(ah_start),
+                    "end": _fmt_sf_ts(now),
+                    "table_edges": 0,
+                    "column_edges": 0,
                     "done": False,
                     "completed_through": None,
                 }
@@ -2787,43 +2958,36 @@ def _run_ingest_snowflake_stateful(
                     warnings.append(f"ACCESS_HISTORY connection failed: {_sanitize_error(str(exc))}")
                 if acur is not None:
                     try:
-                        windows = ah_state.get("windows") or []
-                        scope_dbs = {str(d).strip().upper() for d in (cfg.get("databases_include") or []) if str(d).strip()}
-                        while ah_state["window_index"] < len(windows) and ah_state["fetched"] < ah_state["limit"]:
-                            win = windows[ah_state["window_index"]]
-                            win_start = datetime.fromisoformat(win["start"].replace("Z", "+00:00"))
-                            win_end = datetime.fromisoformat(win["end"].replace("Z", "+00:00"))
-                            remaining = ah_state["limit"] - ah_state["fetched"]
-                            rows = fetch_access_history_rows(
-                                acur, cfg.get("databases_include") or [],
-                                window_start=win_start, window_end=win_end,
-                                limit=remaining,
-                                cursor=tuple(ah_state["cursor"]) if ah_state.get("cursor") else None,
+                        dbs_inc = list(cfg.get("databases_include") or [])
+                        t_ah = time.monotonic()
+                        if dbs_inc:
+                            t_edges, c_edges = fetch_access_history_edges_pushdown(
+                                acur, dbs_inc, window_start=ah_start, window_end=now, service_name=prefix,
                             )
-                            if not rows:
-                                ah_state["window_index"] += 1
-                                ah_state["cursor"] = None
-                            else:
-                                last = rows[-1]
-                                ah_state["cursor"] = [_iso(last.get("query_start_time")), _norm(last.get("query_id"))]
-                                ah_state["fetched"] += len(rows)
-                                if len(rows) < remaining:
-                                    ah_state["window_index"] += 1
-                                    ah_state["cursor"] = None
-                                t_edges, c_edges = parse_access_history_rows(rows, prefix, db_scope=scope_dbs)
-                                gl_table_edges.extend(t_edges)
-                                gl_column_edges.extend(c_edges)
-                            progress["access_history"] = {
-                                "fetched": ah_state.get("fetched", 0),
-                                "limit": ah_state.get("limit", settings["limit"]),
-                                "window_index": ah_state.get("window_index", 0),
-                                "windows_total": len(windows),
-                            }
-                            progress["updated_at"] = _now_iso()
-                            _persist(progress_extra={})
+                        else:
+                            raw_rows = fetch_access_history_rows(
+                                acur, dbs_inc, window_start=ah_start, window_end=now,
+                                limit=settings["limit"], cursor=None,
+                            )
+                            t_edges, c_edges = parse_access_history_rows(raw_rows, prefix, db_scope=set())
+                        ah_table_edges = list(t_edges)
+                        ah_column_edges = list(c_edges)
+                        ckpt.save_json(run_id, "access_history.json", {
+                            "table_edges": ah_table_edges,
+                            "column_edges": ah_column_edges,
+                        })
+                        ah_state["table_edges"] = len(ah_table_edges)
+                        ah_state["column_edges"] = len(ah_column_edges)
                         ah_state["done"] = True
-                        if ah_state["window_index"] >= len(windows):
-                            ah_state["completed_through"] = _fmt_sf_ts(now)
+                        ah_state["completed_through"] = _fmt_sf_ts(now)
+                        progress["access_history"] = {
+                            "mode": "sql_pushdown" if dbs_inc else "row_scan",
+                            "table_edges": len(ah_table_edges),
+                            "column_edges": len(ah_column_edges),
+                            "duration_ms": round((time.monotonic() - t_ah) * 1000, 1),
+                        }
+                        progress["updated_at"] = _now_iso()
+                        _persist(progress_extra={})
                     except Exception as exc:  # noqa: BLE001
                         warnings.append(f"ACCESS_HISTORY unavailable (Enterprise edition / privileges?): {_sanitize_error(str(exc))}")
                         log_event("access_history_failed", "warning", error=_sanitize_error(str(exc)))
@@ -2838,10 +3002,35 @@ def _run_ingest_snowflake_stateful(
                 else:
                     ah_state["done"] = True
                 if ah_state.get("done") and "access_history" not in phases and "access_history_unavailable" not in phases:
-                    log_event("phase_done", "info", phase="access_history", fetched=ah_state.get("fetched", 0),
+                    log_event("phase_done", "info", phase="access_history",
+                              table_edges=len(ah_table_edges), column_edges=len(ah_column_edges),
                               watermark=ah_state.get("completed_through"))
                     _mark("access_history")
         _persist(progress_extra={})
+
+        # Merge ACCESS_HISTORY edges into the outbound snowflake edge lists (deduped).
+        if ah_table_edges:
+            seen_e = {
+                (e.get("source_asset_key"), e.get("target_asset_key"), e.get("edge_source", "snowflake_ddl"))
+                for e in edges
+            }
+            for te in ah_table_edges:
+                k = (te.get("source_asset_key"), te.get("target_asset_key"), te.get("edge_source", "snowflake_access_history"))
+                if k not in seen_e:
+                    seen_e.add(k)
+                    edges.append(te)
+            progress["edges_total"] = len(edges)
+        if ah_column_edges:
+            seen_c = {
+                (c.get("source_asset_key"), c.get("source_column"), c.get("target_asset_key"), c.get("target_column"), c.get("edge_source", "snowflake_ddl"))
+                for c in column_edges
+            }
+            for ce in ah_column_edges:
+                k = (ce.get("source_asset_key"), ce.get("source_column"), ce.get("target_asset_key"), ce.get("target_column"), ce.get("edge_source", "snowflake_access_history"))
+                if k not in seen_c:
+                    seen_c.add(k)
+                    column_edges.append(ce)
+            progress["column_edges_total"] = len(column_edges)
 
         # --- Phase 3: POST all events (idempotent on resume) ------------------------
         if "send" not in phases:

@@ -2418,6 +2418,20 @@ components:
           type: string
         asset_type:
           type: string
+        platform:
+          type: string
+        source_origin:
+          type: array
+          items:
+            type: string
+        service_name:
+          type: string
+        database_name:
+          type: string
+        schema_name:
+          type: string
+        is_stub:
+          type: boolean
         domain_id:
           type: string
           format: uuid

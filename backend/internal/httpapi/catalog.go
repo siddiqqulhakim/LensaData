@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -415,7 +416,11 @@ func (s *Server) handleCatalogAssetByFQN(w http.ResponseWriter, r *http.Request)
 	if !ok {
 		return
 	}
-	fqn := strings.TrimSpace(chi.URLParam(r, "fqn"))
+	rawFQN := chi.URLParam(r, "fqn")
+	if decoded, err := url.PathUnescape(rawFQN); err == nil {
+		rawFQN = decoded
+	}
+	fqn := strings.TrimSpace(rawFQN)
 	if !fqnRe.MatchString(strings.ToLower(fqn)) {
 		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid FQN (expected <service>.<database>.<schema>.<name>)")
 		return
@@ -650,6 +655,12 @@ type graphNodeDTO struct {
 	AssetKey            string           `json:"asset_key"`
 	Name                string           `json:"name"`
 	AssetType           string           `json:"asset_type"`
+	Platform            string           `json:"platform,omitempty"`
+	SourceOrigin        []string         `json:"source_origin,omitempty"`
+	ServiceName         string           `json:"service_name,omitempty"`
+	DatabaseName        string           `json:"database_name,omitempty"`
+	SchemaName          string           `json:"schema_name,omitempty"`
+	IsStub              bool             `json:"is_stub,omitempty"`
 	DomainID            *string          `json:"domain_id"`
 	DomainSlug          *string          `json:"domain_slug"`
 	DomainName          *string          `json:"domain_name"`
@@ -803,6 +814,12 @@ func (s *Server) buildLineageGraph(
 				}
 				nodes[idx].CertificationStatus = f.CertificationStatus
 				nodes[idx].HasPii = f.HasPii
+				nodes[idx].Platform = f.Platform
+				nodes[idx].SourceOrigin = f.SourceOrigin
+				nodes[idx].ServiceName = f.ServiceName
+				nodes[idx].DatabaseName = f.DatabaseName
+				nodes[idx].SchemaName = f.SchemaName
+				nodes[idx].IsStub = f.IsStub
 				if f.Tier.Valid {
 					t := f.Tier.String
 					nodes[idx].Tier = &t

@@ -1225,6 +1225,8 @@ func (q *Queries) ListActiveApprovalTypesForAsset(ctx context.Context, targetID 
 
 const listAssetFlagsForGraph = `-- name: ListAssetFlagsForGraph :many
 SELECT a.id, a.certification_status, a.tier,
+       a.platform, a.source_origin, a.service_name, a.database_name, a.schema_name,
+       (COALESCE((a.meta->>'stub')::boolean, false))::bool AS is_stub,
        (EXISTS(SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS(SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii'))::bool AS has_pii
 FROM catalog_assets a
 WHERE a.id = ANY($1::uuid[])
@@ -1234,6 +1236,12 @@ type ListAssetFlagsForGraphRow struct {
 	ID                  pgtype.UUID `json:"id"`
 	CertificationStatus string      `json:"certification_status"`
 	Tier                pgtype.Text `json:"tier"`
+	Platform            string      `json:"platform"`
+	SourceOrigin        []string    `json:"source_origin"`
+	ServiceName         string      `json:"service_name"`
+	DatabaseName        string      `json:"database_name"`
+	SchemaName          string      `json:"schema_name"`
+	IsStub              bool        `json:"is_stub"`
 	HasPii              bool        `json:"has_pii"`
 }
 
@@ -1250,6 +1258,12 @@ func (q *Queries) ListAssetFlagsForGraph(ctx context.Context, assetIds []pgtype.
 			&i.ID,
 			&i.CertificationStatus,
 			&i.Tier,
+			&i.Platform,
+			&i.SourceOrigin,
+			&i.ServiceName,
+			&i.DatabaseName,
+			&i.SchemaName,
+			&i.IsStub,
 			&i.HasPii,
 		); err != nil {
 			return nil, err

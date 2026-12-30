@@ -22,6 +22,7 @@ import { Link } from 'react-router-dom'
 import type { ImpactSummary, LineageGraph, GraphNode, ImpactedAsset } from '@/api/client'
 import { SelectMenu } from '@/components/ui/pickers'
 import { Badge, Button } from '@/components/ui'
+import { PlatformIcon, platformLabel } from '@/components/platform-icon'
 import { certificationBadgeClass, domainBadgeClass, edgeSourceBadgeClass, edgeSourceLabel, piiBadgeClass, tierBadgeClass, typeBadgeClass } from '@/lib/badges'
 
 // ----------------------------------------------------------------------------
@@ -44,11 +45,20 @@ interface FlowAssetNodeData extends Record<string, unknown> {
 
 type FlowNode = Node<FlowAssetNodeData, 'asset'>
 
-const NODE_W = 280
-const HEADER_H = 60
+const NODE_W = 320
+const HEADER_H = 96
 const ROW_H = 30
 
 function colKey(node: string, col: string) { return `${node}::${col}` }
+
+function assetAddressPath(asset: GraphNode): string {
+  const parts = [asset.service_name, asset.database_name, asset.schema_name].filter(
+    (p): p is string => Boolean(p && p.trim()),
+  )
+  if (parts.length > 0) return parts.join(' > ')
+  const segs = (asset.asset_key || '').split('.').filter(Boolean)
+  return segs.length >= 4 ? segs.slice(0, 3).join(' > ') : asset.asset_key
+}
 
 function AssetNode({ data, selected }: NodeProps<FlowNode>) {
   const { asset, expanded, columnMode, selectedColumn, traceNodes, traceColumns, searchQuery, onToggleExpand, onSelectNode, onSelectColumn, highlightColumns } = data
@@ -57,6 +67,8 @@ function AssetNode({ data, selected }: NodeProps<FlowNode>) {
   const q = searchQuery.trim().toLowerCase()
   const matchNode = q !== '' && (asset.name.toLowerCase().includes(q) || asset.asset_key.toLowerCase().includes(q))
   const matchColumnCount = q ? asset.columns.filter((c) => c.name.toLowerCase().includes(q)).length : 0
+  const addressPath = assetAddressPath(asset)
+  const hasDbtOrigin = (asset.source_origin ?? []).some((o) => o.toLowerCase() === 'dbt') && (asset.platform ?? '').toLowerCase() !== 'dbt'
   return (
     <div
       className={`rounded-xl border bg-white text-left shadow-sm transition-opacity dark:bg-slate-900 ${
@@ -69,14 +81,34 @@ function AssetNode({ data, selected }: NodeProps<FlowNode>) {
       <button
         type="button"
         onClick={() => onSelectNode(asset.id)}
-        className="flex w-full items-center gap-2 px-3 text-left"
-        style={{ height: HEADER_H }}
+        className="flex w-full items-center gap-2 px-3 py-2 text-left"
+        style={{ minHeight: HEADER_H }}
       >
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className={`truncate text-sm font-semibold ${asset.name.includes('_') ? 'font-mono' : ''}`}>{asset.name}</span>
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex min-w-0 items-center gap-1.5 text-[10px] font-medium text-slate-500 dark:text-slate-400">
+              <PlatformIcon platform={asset.platform} className="h-3.5 w-3.5" />
+              <span className="truncate">{platformLabel(asset.platform)}</span>
+              {hasDbtOrigin && (
+                <span className="inline-flex items-center gap-0.5 rounded bg-sky-50 px-1 py-0 text-[9px] font-medium text-sky-700 dark:bg-sky-950/50 dark:text-sky-300">
+                  <PlatformIcon platform="dbt" className="h-2.5 w-2.5" />
+                  dbt
+                </span>
+              )}
+            </span>
+            {asset.is_stub && (
+              <Badge variant="palette" className="border-amber-200 bg-amber-50 !px-1.5 !py-0 !text-[9px] text-amber-700 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                stub
+              </Badge>
+            )}
           </div>
-          <div className="mt-0.5 flex items-center gap-1">
+          <div className="mt-0.5 flex items-center gap-1.5">
+            <span title={asset.name} className={`truncate text-sm font-semibold ${asset.name.includes('_') ? 'font-mono' : ''}`}>{asset.name}</span>
+          </div>
+          <div title={addressPath} className="mt-0.5 truncate font-mono text-[10px] text-slate-500 dark:text-slate-400">
+            {addressPath}
+          </div>
+          <div className="mt-1 flex flex-wrap items-center gap-1">
             <Badge variant="palette" className={`${typeBadgeClass(asset.asset_type)} !px-1.5 !py-0 !text-[10px]`}>{asset.asset_type}</Badge>
             {asset.domain_slug && <Badge variant="palette" className={`${domainBadgeClass(asset.domain_slug)} !px-1.5 !py-0 !text-[10px]`}>{asset.domain_name || asset.domain_slug}</Badge>}
             {asset.has_pii && <Badge variant="palette" className={`${piiBadgeClass} !px-1.5 !py-0 !text-[10px]`}>PII</Badge>}
@@ -313,11 +345,9 @@ function buildFlowGraph(
         sourceHandle: `out-${ce.from}-${ce.from_column}`,
         target: ce.to,
         targetHandle: `in-${ce.to}-${ce.to_column}`,
-        label: ce.edge_source ? `${ce.transform} � ${edgeSourceLabel(ce.edge_source)}` : ce.transform,
         data: { edgeSource: ce.edge_source },
         animated: active,
         style: { stroke: trace ? (active ? highLightColor : dimColor) : '#94a3b8', strokeWidth: active ? 2.5 : 1.5 },
-        labelStyle: { fontSize: 10, fill: '#64748b' },
         markerEnd: { type: MarkerType.ArrowClosed, width: 14, height: 14, color: trace ? (active ? highLightColor : dimColor) : '#94a3b8' },
       })
     }
@@ -500,12 +530,17 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
           <aside className="z-40 flex w-80 shrink-0 flex-col overflow-y-auto border-l border-slate-200 bg-white dark:border-slate-700 dark:bg-slate-900 max-md:absolute max-md:inset-y-0 max-md:right-0">
             <div className="flex items-start justify-between gap-2 border-b border-slate-200 p-4 dark:border-slate-700">
               <div className="min-w-0">
-                <div className="text-xs font-medium text-slate-500">{selected?.col ? 'Column' : 'Asset'}</div>
+                <div className="flex items-center gap-1.5 text-xs font-medium text-slate-500">
+                  <PlatformIcon platform={selNode.platform} className="h-3.5 w-3.5" />
+                  <span>{platformLabel(selNode.platform)}</span>
+                  <span>·</span>
+                  <span>{selected?.col ? 'Column' : 'Asset'}</span>
+                </div>
                 <h4 className={`mt-0.5 break-words text-base font-semibold ${selected?.col ? 'font-mono' : ''}`}>
                   {selected?.col ?? selNode.name}
                 </h4>
-                <p className="mt-0.5 break-words text-xs text-slate-500">
-                  {selected?.col ? `In ${selNode.name}` : selNode.asset_key}
+                <p className="mt-0.5 break-words font-mono text-[11px] text-slate-500">
+                  {selected?.col ? `In ${selNode.name}` : assetAddressPath(selNode)}
                 </p>
               </div>
               <Button variant="ghost" size="icon" onClick={() => setSelected(null)} aria-label="Close details">
@@ -525,7 +560,6 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
                           <ArrowRight className="h-3 w-3" />
                           <span>{ce.to_column}</span>
                           <Badge variant="outline" className="ml-auto !text-[9px]">{ce.transform}</Badge>
-                          {ce.edge_source && <Badge variant="palette" className={`${edgeSourceBadgeClass(ce.edge_source)} !px-1 !py-0 !text-[9px]`}>{edgeSourceLabel(ce.edge_source)}</Badge>}
                         </div>
                         <div className="mt-1 text-slate-500">{nameOf(ce.from)} → {nameOf(ce.to)}</div>
                       </div>

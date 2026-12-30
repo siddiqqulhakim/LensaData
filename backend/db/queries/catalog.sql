@@ -673,6 +673,8 @@ WHERE target_type = 'catalog_asset' AND target_id = $1
 
 -- name: ListAssetFlagsForGraph :many
 SELECT a.id, a.certification_status, a.tier,
+       a.platform, a.source_origin, a.service_name, a.database_name, a.schema_name,
+       (COALESCE((a.meta->>'stub')::boolean, false))::bool AS is_stub,
        (EXISTS(SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS(SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii'))::bool AS has_pii
 FROM catalog_assets a
 WHERE a.id = ANY(sqlc.arg(asset_ids)::uuid[]);

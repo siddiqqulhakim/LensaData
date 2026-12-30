@@ -1538,3 +1538,257 @@ def test_qh_settings_prefilter_and_copy_toggles():
     s2 = sx._qh_settings({"query_history_include_copy_unload": True, "query_history_dedupe_sql": False})
     assert s2["include_copy_unload"] is True
     assert s2["dedupe_sql"] is False
+
+
+def test_fetch_access_history_edges_pushdown_sql_and_filtering():
+    """SQL pushdown joins INFORMATION_SCHEMA.TABLES and flattens directSources + baseSources."""
+    from datetime import datetime, timezone
+
+    class Cap:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            self.sql = sql
+            assert params is None and "%s" not in sql
+            self.description = [(c,) for c in ["src_obj", "src_col", "tgt_obj", "tgt_col"]]
+            self._rows = [
+                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
+                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A", "AMT", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "TOTAL_AMT"),
+                # Duplicate should dedupe cleanly
+                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
+                # Tmp / masked / self-loop rows must be filtered out
+                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A__DBT_TMP", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
+                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A", "***", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
+                ("DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
+            ]
+
+        def fetchall(self):
+            return list(self._rows)
+
+    cur = Cap()
+    ws = datetime(2026, 11, 30, 0, 0, tzinfo=timezone.utc)
+    we = datetime(2026, 12, 30, 0, 0, tzinfo=timezone.utc)
+    t_edges, c_edges = sx.fetch_access_history_edges_pushdown(
+        cur, ["DEV_ENT_AMMAN_DATA"], window_start=ws, window_end=we, service_name="amman_snowflake"
+    )
+    up = cur.sql.upper()
+    assert "LATERAL FLATTEN" in up
+    assert "DIRECTSOURCES" in up and "BASESOURCES" in up
+    assert '"DEV_ENT_AMMAN_DATA".INFORMATION_SCHEMA.TABLES' in up
+    assert "SELECT DISTINCT" in up
+    assert t_edges == [{
+        "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_bronze.stg_a",
+        "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_a",
+        "edge_source": "snowflake_access_history",
+    }]
+    assert len(c_edges) == 2
+    assert {(e["source_column"], e["target_column"], e["transform"], e["edge_source"]) for e in c_edges} == {
+        ("id", "id", "Native", "snowflake_access_history"),
+        ("amt", "total_amt", "Native", "snowflake_access_history"),
+    }
+
+
+def test_stateful_run_merges_and_ships_access_history_pushdown_edges(tmp_path, monkeypatch):
+    """Regression: ACCESS_HISTORY pushdown edges must be checkpointed AND shipped in events."""
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+    import threading
+    from metadata_worker import snowflake_checkpoint as ckpt
+
+    monkeypatch.setenv("SNOWFLAKE_CHECKPOINT_DIR", str(tmp_path / "ckpts"))
+    monkeypatch.setenv("INGESTION_SERVICE_TOKEN", "tok")
+    monkeypatch.setenv("SNOWFLAKE_STATEFUL", "1")
+
+    objects = [
+        {
+            "database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_BRONZE", "name": "STG_SRC",
+            "table_type": "BASE TABLE", "columns": {"id": {"name": "id", "data_type": "NUMBER", "ordinal_position": 1, "is_nullable": False, "default_value": None, "comment": ""}}, "pk": [], "fk": {}, "tags": [],
+            "comment": "", "row_count": None, "bytes": None, "created_at": "", "last_altered_at": "",
+            "ddl": "", "owner": "", "clustering_key": "", "retention_time": None,
+        },
+        {
+            "database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_SILVER", "name": "TBL_TGT",
+            "table_type": "BASE TABLE", "columns": {"id": {"name": "id", "data_type": "NUMBER", "ordinal_position": 1, "is_nullable": False, "default_value": None, "comment": ""}}, "pk": [], "fk": {}, "tags": [],
+            "comment": "", "row_count": None, "bytes": None, "created_at": "", "last_altered_at": "",
+            "ddl": "", "owner": "", "clustering_key": "", "retention_time": None,
+        },
+    ]
+    ckpt.save_state("sf-ah-1", {
+        "status": "running",
+        "phases": ["tables", "columns", "constraints_ddl", "tags", "object_dependencies"],
+        "progress": {"phase": "object_dependencies"},
+        "warnings": [],
+    })
+    ckpt.save_json("sf-ah-1", "objects.json", objects)
+    ckpt.save_json("sf-ah-1", "deps.json", [])
+
+    class FakeCur:
+        description = None
+        _rows: list[tuple] = []
+
+        def execute(self, sql, params=None):
+            if "ACCESS_HISTORY" in sql.upper():
+                self.description = [(c,) for c in ["src_obj", "src_col", "tgt_obj", "tgt_col"]]
+                self._rows = [
+                    ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_SRC", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_TGT", "ID"),
+                ]
+            else:
+                self.description = None
+                self._rows = []
+
+        def fetchall(self):
+            return list(self._rows)
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCur()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sx, "build_connection", lambda cfg: FakeConn())
+
+    received: list[dict] = []
+
+    class H(BaseHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+        def do_POST(self):
+            import json as _j
+            length = int(self.headers.get("Content-Length") or 0)
+            body = _j.loads(self.rfile.read(length) or b"{}")
+            if not self.path.endswith("/progress") and not self.path.endswith("/logs"):
+                received.append(body)
+            self.send_response(202)
+            self.end_headers()
+            self.wfile.write(b'{"accepted":true}')
+
+        def do_GET(self):
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(b'{"status":"ok"}')
+
+    api = ThreadingHTTPServer(("127.0.0.1", 0), H)
+    threading.Thread(target=api.serve_forever, daemon=True).start()
+    try:
+        url = f"http://127.0.0.1:{api.server_address[1]}"
+        code, summary = sx.run_ingest_snowflake({
+            "run_id": "sf-ah-1", "service_id": "svc-id", "service_name": "amman_snowflake",
+            "connection_config": {
+                "databases_include": ["DEV_ENT_AMMAN_DATA"],
+                "include_access_history": True,
+                "include_query_history": False,
+                "include_ddl": False, "include_object_tags": False,
+            },
+        }, url, "tok")
+        assert code == 0, summary
+        assert summary["edges"] >= 1 and summary["column_edges"] >= 1
+        ah_ckpt = ckpt.load_json("sf-ah-1", "access_history.json", {})
+        assert len(ah_ckpt.get("table_edges") or []) == 1
+        assert len(ah_ckpt.get("column_edges") or []) == 1
+        facets = [ev["metadata"]["lensadata_snowflake"] for ev in received if "lensadata_snowflake" in ev.get("metadata", {})]
+        all_edges = [e for f in facets for e in f.get("edges", [])]
+        all_col_edges = [c for f in facets for c in f.get("column_edges", [])]
+        assert any(e["edge_source"] == "snowflake_access_history" for e in all_edges)
+        assert any(c["edge_source"] == "snowflake_access_history" and c["source_column"] == "id" for c in all_col_edges)
+    finally:
+        api.shutdown()
+
+
+def test_sql_lineage_subset_schema_and_huge_sql_guard():
+    from metadata_worker.sql_lineage import (
+        MAX_SQL_CHARS_FOR_COLUMN_LINEAGE,
+        _parse,
+        _subset_schema,
+        extract_column_edges,
+    )
+
+    big_schema = {
+        "DB": {
+            "SCH": {f"TBL_{i}": {"COL_A": "VARCHAR", "COL_B": "NUMBER"} for i in range(500)}
+        }
+    }
+    parsed = _parse("SELECT a.COL_A, b.COL_B FROM DB.SCH.TBL_1 a JOIN DB.SCH.TBL_2 b ON a.COL_A = b.COL_A", "snowflake")
+    assert parsed is not None
+    mini = _subset_schema(parsed, big_schema)
+    assert set(mini["DB"]["SCH"].keys()) == {"TBL_1", "TBL_2"}
+
+    # Oversized SQL safely returns [] instead of hanging sqlglot.
+    huge_sql = "SELECT " + ", ".join(f"c{i}" for i in range(20_000)) + " FROM DB.SCH.TBL_1"
+    assert len(huge_sql) > MAX_SQL_CHARS_FOR_COLUMN_LINEAGE
+    assert extract_column_edges(huge_sql, {"unique_id": "t", "columns": [{"name": "c0"}]}, lambda _: None, dialect="snowflake", schema=big_schema) == []
+
+
+def test_parse_query_history_rows_parallel_pool_with_initializer():
+    """Parallel ProcessPoolExecutor uses initializer (no per-task schema pickling)."""
+    schema = {
+        "DEV_DB": {
+            "SCH": {
+                "SRC": {"ID": "NUMBER", "VAL": "VARCHAR"},
+                "TGT": {"ID": "NUMBER", "VAL": "VARCHAR"},
+            }
+        }
+    }
+    rows = [
+        {
+            "query_id": f"qp-{i}",
+            "query_text": f"CREATE TABLE DEV_DB.SCH.TGT_{i} AS SELECT * FROM DEV_DB.SCH.SRC",
+            "query_parameterized_hash": f"h-{i}",
+            "start_time": f"2026-12-30T00:{i:02d}:00Z",
+            "database_name": "DEV_DB", "schema_name": "SCH",
+        }
+        for i in range(12)
+    ]
+    lins = sx.parse_query_history_rows(rows, "svc", workers=2, schema=schema)
+    assert len(lins) == 12
+    assert all(len(l.column_edges) == 2 for l in lins)
+
+
+def test_chunk_summary_edges_respects_max_items_caps():
+    col_edges = [
+        {
+            "source_asset_key": "s.d.sc.a", "source_column": f"c{i}",
+            "target_asset_key": "s.d.sc.b", "target_column": f"c{i}",
+            "transform": "Native", "edge_source": "snowflake_access_history",
+        }
+        for i in range(6000)
+    ]
+    groups = sx._chunk_summary_edges([], col_edges, facet_budget=50_000_000, max_col_edges=5000)
+    assert len(groups) == 2
+    assert len(groups[0]["column_edges"]) == 5000
+    assert len(groups[1]["column_edges"]) == 1000
+
+
+def test_build_snowflake_lineage_drops_inaccessible_object_dependency_stubs():
+    """OBJECT_DEPENDENCIES edges pointing to dropped/inaccessible objects in a
+    scanned DB must be dropped so ghost stub assets (0 columns) are not created."""
+    assets = [
+        {
+            "asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_a",
+            "database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_SILVER", "name": "TBL_A",
+            "table_type": "BASE TABLE", "ddl": "", "columns": [],
+        },
+        {
+            "asset_key": "amman_snowflake.dev_ent_amman_data.sch_gold.vw_b",
+            "database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_GOLD", "name": "VW_B",
+            "table_type": "VIEW", "ddl": "", "columns": [],
+        },
+    ]
+    dep_edges = [
+        # Valid edge between two accessible objects in scanned DB -> kept
+        {
+            "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_a",
+            "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_gold.vw_b",
+            "edge_source": "snowflake_dependency",
+        },
+        # Ghost target in same scanned DB not present in INFORMATION_SCHEMA.TABLES -> dropped
+        {
+            "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_a",
+            "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_data_marketplace_poc.v_quality",
+            "edge_source": "snowflake_dependency",
+        },
+    ]
+    edges, _ = sx.build_snowflake_lineage(assets, "amman_snowflake", dep_edges, [])
+    assert len(edges) == 1
+    assert edges[0]["target_asset_key"].endswith(".sch_gold.vw_b")

@@ -422,7 +422,7 @@ func TestFase38_ByFQNAndExploreFilters(t *testing.T) {
 	viewer := env.login("viewer@lensadata.local")
 	ctx := context.Background()
 	t.Cleanup(func() {
-		_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key IN ('amman_snowflake.test_db.test_sch.tbl_fqn','amman_snowflake.test_db.test_sch.tbl_q')`)
+		_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key IN ('amman_snowflake.test_db.test_sch.tbl_fqn','amman_snowflake.test_db.test_sch.fv_test$1','amman_snowflake.test_db.test_sch.tbl_q')`)
 		_, _ = env.pool.Exec(ctx, `DELETE FROM ingestion_runs WHERE run_id IN ('dbt-test-f38-fqn','dbt-test-f38-quality')`)
 	})
 
@@ -431,7 +431,11 @@ func TestFase38_ByFQNAndExploreFilters(t *testing.T) {
 		"schema": "TEST_SCH", "name": "TBL_FQN", "asset_type": "model", "domain_slug": "mining",
 		"meta": map[string]any{"data_product": "DP-FQN-TEST", "data_owner": "owner@lensadata.local"},
 	}
-	if code, body := ingestDbt(env, dbtBatch("dbt-test-f38-fqn", 0, 1, true, []map[string]any{asset}, nil)); code != http.StatusAccepted {
+	dollarAsset := map[string]any{
+		"asset_key": "amman_snowflake.test_db.test_sch.fv_test$1", "platform": "snowflake", "database": "TEST_DB",
+		"schema": "TEST_SCH", "name": "FV_TEST$1", "asset_type": "table", "domain_slug": "mining",
+	}
+	if code, body := ingestDbt(env, dbtBatch("dbt-test-f38-fqn", 0, 1, true, []map[string]any{asset, dollarAsset}, nil)); code != http.StatusAccepted {
 		t.Fatalf("ingest: %d %v", code, body)
 	}
 	var assetID string
@@ -454,6 +458,10 @@ func TestFase38_ByFQNAndExploreFilters(t *testing.T) {
 		if out.Asset.ID != assetID || out.Asset.FQN != "amman_snowflake.test_db.test_sch.tbl_fqn" || out.Asset.Service != "amman_snowflake" {
 			t.Fatalf("by-fqn payload = %+v", out.Asset)
 		}
+	}
+	// URL-encoded '$' (%24) in FQN (e.g. Snowflake Feature Views like fv_spo_refined_12h$1)
+	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/amman_snowflake.test_db.test_sch.fv_test%241", nil, viewer, nil); rec.Code != http.StatusOK {
+		t.Fatalf("by-fqn %%24 encoded: %d %s", rec.Code, rec.Body.String())
 	}
 	// invalid FQN and missing
 	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/not-an-fqn", nil, viewer, nil); rec.Code != http.StatusBadRequest {

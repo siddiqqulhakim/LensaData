@@ -117,7 +117,7 @@ def load_jsonl(run_id: str, name: str) -> list[dict[str, Any]]:
 def clear_run(run_id: str) -> None:
     """Remove cached artifacts but keep the checkpoint directory itself."""
     d = run_dir(run_id)
-    for name in ("objects.json", "extract.json", "queries.jsonl", "deps.json"):
+    for name in ("objects.json", "extract.json", "queries.jsonl", "deps.json", "get_lineage.json", "access_history.json"):
         try:
             os.remove(os.path.join(d, name))
         except OSError:

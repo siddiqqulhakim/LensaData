@@ -23,6 +23,12 @@ import sqlglot
 from sqlglot import exp
 from sqlglot.lineage import lineage
 from sqlglot.optimizer.qualify import qualify
+from sqlglot.optimizer.scope import build_scope
+
+# Safety guards for pathological generated SQL (e.g. massive SAP/ETL statements)
+# so column-level sqlglot analysis never hangs or explodes worker memory.
+MAX_SQL_CHARS_FOR_COLUMN_LINEAGE = 65_536
+MAX_TARGET_COLS_FOR_LINEAGE = 150
 
 _DIALECT_MAP = {
     "snowflake": "snowflake",
@@ -175,7 +181,8 @@ def expand_target_columns(
         if not has_star:
             return _dedupe([c for c in out if c])
     if schema:
-        qualified = _qualify_select(select, schema, _resolve_dialect(dialect))
+        mini_schema = _subset_schema(parsed, schema)
+        qualified = _qualify_select(select, mini_schema, _resolve_dialect(dialect))
         if qualified is not None:
             return _dedupe([p.alias_or_name for p in qualified.expressions if p.alias_or_name])
     if explicit:
@@ -213,11 +220,46 @@ def _target_table_expr(parsed: exp.Expression) -> exp.Table | None:
     return None
 
 
-def _qualify_select(select: exp.Select | None, schema: dict[str, Any], dialect: str | None) -> exp.Select | None:
+def _subset_schema(parsed: exp.Expression, schema: dict[str, Any] | None) -> dict[str, Any] | None:
+    """Slice a full catalog schema (potentially tens of thousands of columns) down
+    to only the tables referenced in ``parsed``.
+
+    This cuts ``sqlglot.optimizer.qualify`` time and memory by 10-100x on large
+    warehouses (e.g. 585 tables / 28k+ columns -> 2-8 tables / ~100 columns).
+    """
+    if not schema or not isinstance(schema, dict):
+        return schema
+    referenced: set[str] = set()
+    for t in parsed.find_all(exp.Table):
+        name = (t.name or "").strip().upper()
+        if name:
+            referenced.add(name)
+    if not referenced:
+        return {}
+    mini: dict[str, Any] = {}
+    for db, schemas in schema.items():
+        if not isinstance(schemas, dict):
+            continue
+        for sch, tables in schemas.items():
+            if not isinstance(tables, dict):
+                continue
+            for tname, cols in tables.items():
+                if str(tname).strip().upper() in referenced:
+                    mini.setdefault(db, {}).setdefault(sch, {})[tname] = cols
+    return mini
+
+
+def _qualify_select(select: exp.Select | None, schema: dict[str, Any] | None, dialect: str | None) -> exp.Select | None:
     if select is None:
         return None
     try:
-        q = qualify(select.copy(), schema=schema, dialect=dialect or "snowflake")
+        q = qualify(
+            select.copy(),
+            schema=schema,
+            dialect=dialect or "snowflake",
+            quote_identifiers=False,
+            validate_qualify_columns=False,
+        )
         return q if isinstance(q, exp.Select) else None
     except Exception:  # noqa: BLE001 - best effort
         return None
@@ -252,7 +294,7 @@ def _edge_from_leaf(leaf: Any, self_asset: dict[str, Any], col_name: str, resolv
     if not asset or asset["unique_id"] == self_asset["unique_id"]:
         return None
     leaf_name = str(getattr(leaf, "name", "") or "")
-    src_col = leaf_name.rsplit(".", 1)[-1] if "." in leaf_name else leaf_name
+    src_col = (leaf_name.rsplit(".", 1)[-1] if "." in leaf_name else leaf_name).strip().strip('"')
     if not src_col:
         return None
     return {
@@ -337,8 +379,14 @@ def extract_column_edges(
     dialect: str | None = None,
     schema: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
-    """Return column edges: [{fromAsset, fromColumn, toColumn, transform}]."""
-    if not sql:
+    """Return column edges: [{fromAsset, fromColumn, toColumn, transform}].
+
+    Parses and qualifies the query ONCE (against a schema subset limited to the
+    tables referenced in the SQL) and reuses the compiled ``Scope`` across all
+    target columns, avoiding O(columns * catalog_size) re-parsing and memory
+    blow-ups on wide tables.
+    """
+    if not sql or len(sql) > MAX_SQL_CHARS_FOR_COLUMN_LINEAGE:
         return []
     resolved_dialect = _resolve_dialect(dialect)
     edges: list[dict[str, Any]] = []
@@ -348,10 +396,14 @@ def extract_column_edges(
     if parsed is None:
         return []
 
-    # Expand SELECT * / unknown target columns using the schema map.
+    mini_schema = _subset_schema(parsed, schema) if schema else None
+
+    # Expand SELECT * / unknown target columns using the sliced schema map.
     target_cols = [str(c.get("name") or "").strip() for c in (self_asset.get("columns") or []) if str(c.get("name") or "").strip()]
     if not target_cols:
-        target_cols = expand_target_columns(sql, dialect=resolved_dialect, schema=schema)
+        target_cols = expand_target_columns(sql, dialect=resolved_dialect, schema=mini_schema)
+    if len(target_cols) > MAX_TARGET_COLS_FOR_LINEAGE:
+        target_cols = target_cols[:MAX_TARGET_COLS_FOR_LINEAGE]
 
     if isinstance(parsed, exp.Merge):
         for e in _merge_column_edges(parsed, self_asset, resolve_base, resolved_dialect):
@@ -363,22 +415,50 @@ def extract_column_edges(
         # MERGE table lineage is covered separately; column edges only from SET/VALUES.
         return edges
 
+    # Qualify and build the Scope ONCE per query instead of once per column.
+    base_expr: exp.Expression = parsed
+    root_scope = None
+    select_expr = _select_of(parsed)
+    if select_expr is not None:
+        try:
+            q_expr = qualify(
+                select_expr.copy(),
+                schema=mini_schema,
+                dialect=resolved_dialect or "snowflake",
+                quote_identifiers=False,
+                validate_qualify_columns=False,
+            )
+            if isinstance(q_expr, exp.Expression):
+                base_expr = q_expr
+                root_scope = build_scope(q_expr)
+        except Exception:  # noqa: BLE001 - fall back to unqualified expression
+            try:
+                root_scope = build_scope(select_expr)
+                base_expr = select_expr
+            except Exception:  # noqa: BLE001
+                root_scope = None
+
     for col_name in target_cols:
         try:
-            root = lineage(col_name, sql, schema=schema, dialect=resolved_dialect)
-        except Exception:  # noqa: BLE001 - best effort
-            # Try schema-qualified SQL fallback for unqualified/star variants.
-            if schema:
-                try:
-                    q_sql = _qualify_statement(sql, schema, resolved_dialect)
-                    if q_sql:
-                        root = lineage(col_name, q_sql, schema=schema, dialect=resolved_dialect)
-                    else:
-                        continue
-                except Exception:  # noqa: BLE001
-                    continue
+            if root_scope is not None:
+                root = lineage(
+                    col_name,
+                    base_expr,
+                    schema=mini_schema,
+                    dialect=resolved_dialect,
+                    scope=root_scope,
+                    copy=False,
+                )
             else:
-                continue
+                root = lineage(
+                    col_name,
+                    parsed,
+                    schema=mini_schema,
+                    dialect=resolved_dialect,
+                    copy=True,
+                )
+        except Exception:  # noqa: BLE001 - best effort
+            continue
 
         leaves = list(_leaves(root))
         inner = root.expression.this if isinstance(root.expression, exp.Alias) else root.expression
