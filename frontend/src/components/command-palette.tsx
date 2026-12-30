@@ -1,15 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
-import { BookOpen, CornerDownLeft, Search, X } from 'lucide-react'
+import { BookOpen, CornerDownLeft, Search, Store, X } from 'lucide-react'
 import { api } from '@/api/client'
-import type { CatalogAssetListItem, GlossaryTerm } from '@/api/client'
+import type { CatalogAssetListItem, GlossaryTerm, MarketplaceProductCard } from '@/api/client'
 import { Badge } from '@/components/ui'
-import { certificationBadgeClass, domainBadgeClass, glossaryStatusBadgeClass, piiBadgeClass, typeBadgeClass } from '@/lib/badges'
+import { certificationBadgeClass, domainBadgeClass, glossaryStatusBadgeClass, piiBadgeClass, qualityStatusBadgeClass, typeBadgeClass } from '@/lib/badges'
 
 interface PaletteItem {
   id: string
-  group: 'Assets' | 'Glossary'
+  group: 'Data Products' | 'Assets' | 'Glossary'
   label: string
   sublabel: string
   to: string
@@ -33,6 +33,12 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const debounced = useDebounced(query.trim(), 250)
   const enabled = open && debounced.length > 0
 
+  const products = useQuery({
+    queryKey: ['palette-products', debounced],
+    queryFn: () => api.marketplaceProducts({ q: debounced, page_size: 5 }),
+    enabled,
+    retry: false,
+  })
   const assets = useQuery({
     queryKey: ['palette-assets', debounced],
     queryFn: () => api.catalogAssets({ q: debounced, limit: 6 }),
@@ -56,6 +62,30 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   const items = useMemo<PaletteItem[]>(() => {
     const out: PaletteItem[] = []
+    for (const p of (products.data?.items ?? []) as MarketplaceProductCard[]) {
+      out.push({
+        id: `product-${p.id}`,
+        group: 'Data Products',
+        label: p.title,
+        sublabel: p.subtitle || p.listing_name,
+        to: `/marketplace/${encodeURIComponent(p.slug)}`,
+        render: () => (
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1.5">
+              <Store className="h-3.5 w-3.5 text-emerald-600" />
+              <span className="truncate text-sm font-medium">{p.title}</span>
+              {p.domain_slug && <Badge variant="palette" className={`${domainBadgeClass(p.domain_slug)} !px-1.5 !py-0 !text-[10px]`}>{p.domain_name || p.domain_slug}</Badge>}
+              {p.dq_overall_score_pct != null && (
+                <Badge variant="palette" className={`${qualityStatusBadgeClass(p.dq_status)} !px-1.5 !py-0 !text-[10px]`}>
+                  DQ {p.dq_overall_score_pct.toFixed(0)}%
+                </Badge>
+              )}
+            </div>
+            <div className="truncate text-[11px] text-slate-500">{p.subtitle || `${p.asset_count} assets`}</div>
+          </div>
+        ),
+      })
+    }
     for (const a of (assets.data?.assets ?? []) as CatalogAssetListItem[]) {
       out.push({
         id: `asset-${a.id}`,
@@ -100,7 +130,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       })
     }
     return out
-  }, [assets.data, terms.data])
+  }, [products.data, assets.data, terms.data])
 
   useEffect(() => {
     setActiveIndex(0)
@@ -138,7 +168,7 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       onClose()
     }
   }
-  const isLoading = enabled && (assets.isLoading || terms.isLoading)
+  const isLoading = enabled && (products.isLoading || assets.isLoading || terms.isLoading)
 
   let flatIndex = 0
   let lastGroup = ''

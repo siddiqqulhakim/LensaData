@@ -228,6 +228,7 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
             "semantic_views_accessible": False,
             "policy_references_accessible": False,
             "grants_accessible": False,
+            "internal_marketplace_accessible": False,
         },
     }
     try:
@@ -384,6 +385,22 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
             caps.setdefault("warnings", []).append(
                 f"ACCOUNT_USAGE.GRANTS_TO_ROLES unavailable (IMPORTED PRIVILEGES on SNOWFLAKE?): {_sanitize_error(str(exc))}"
             )
+
+        # Internal Marketplace / Organizational Listings probe (Milestone 3)
+        try:
+            cur.execute("SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE")
+            cur.fetchall()
+            caps["internal_marketplace_accessible"] = True
+        except Exception:  # noqa: BLE001 - try INFORMATION_SCHEMA.LISTINGS fallback
+            try:
+                cur.execute("SELECT COUNT(*) FROM INFORMATION_SCHEMA.LISTINGS WHERE 1=0")
+                cur.fetchone()
+                caps["internal_marketplace_accessible"] = True
+            except Exception as exc2:  # noqa: BLE001
+                caps["internal_marketplace_accessible"] = False
+                caps.setdefault("warnings", []).append(
+                    f"Snowflake Internal Marketplace listings unavailable (Organizational Listings / privileges?): {_sanitize_error(str(exc2))}"
+                )
 
         result["ok"] = True
         if not result["message"]:
@@ -1960,6 +1977,590 @@ def extract_dq_current_scores(
     return out
 
 
+# ---------------------------------------------------------------------------
+# Milestone 3: Snowflake Internal Marketplace / Organizational Listings
+# ---------------------------------------------------------------------------
+
+
+def _unquote_yaml_scalar(val: str) -> str:
+    s = val.strip()
+    if len(s) >= 2 and ((s[0] == '"' and s[-1] == '"') or (s[0] == "'" and s[-1] == "'")):
+        return s[1:-1]
+    return s
+
+
+def parse_listing_manifest(raw: Any) -> dict[str, Any]:
+    """Parse a Snowflake listing manifest (YAML or JSON) safely without requiring pyyaml.
+
+    Tries ``json.loads``, then ``yaml.safe_load`` if installed, and falls back to
+    an indentation-aware parser for Snowflake listing manifest sections.
+    """
+    if isinstance(raw, dict):
+        return dict(raw)
+    text = str(raw or "").strip()
+    if not text:
+        return {}
+    if text.startswith("{"):
+        try:
+            obj = json.loads(text)
+            if isinstance(obj, dict):
+                return obj
+        except ValueError:
+            pass
+    try:
+        import yaml  # type: ignore
+
+        loaded = yaml.safe_load(text)
+        if isinstance(loaded, dict):
+            return loaded
+    except Exception:  # noqa: BLE001
+        pass
+
+    lines = text.splitlines()
+    out: dict[str, Any] = {}
+    i = 0
+    n = len(lines)
+
+    def _read_block(start_idx: int, min_indent: int) -> tuple[str, int]:
+        buf: list[str] = []
+        j = start_idx
+        block_indent: int | None = None
+        while j < n:
+            ln = lines[j]
+            if not ln.strip():
+                buf.append("")
+                j += 1
+                continue
+            ind = len(ln) - len(ln.lstrip(" "))
+            if ind < min_indent:
+                break
+            if block_indent is None:
+                block_indent = ind
+            buf.append(ln[block_indent:] if len(ln) >= block_indent else ln.lstrip())
+            j += 1
+        return "\n".join(buf).strip(), j
+
+    while i < n:
+        line = lines[i]
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            i += 1
+            continue
+        indent = len(line) - len(line.lstrip(" "))
+        if indent > 0 or ":" not in stripped:
+            i += 1
+            continue
+        key, _, rest = stripped.partition(":")
+        key = key.strip().lower()
+        rest = rest.strip()
+        if rest in ("|", ">", "|-", ">-"):
+            val, i = _read_block(i + 1, indent + 1)
+            out[key] = val
+            continue
+        if rest.startswith("[") and rest.endswith("]"):
+            inner = rest[1:-1].strip()
+            out[key] = [_unquote_yaml_scalar(p) for p in inner.split(",") if _unquote_yaml_scalar(p)] if inner else []
+            i += 1
+            continue
+        if rest != "":
+            out[key] = _unquote_yaml_scalar(rest)
+            i += 1
+            continue
+
+        i += 1
+        list_items: list[Any] = []
+        dict_items: dict[str, Any] = {}
+        is_list = False
+        cur_item: dict[str, Any] | None = None
+        while i < n:
+            sub = lines[i]
+            s_strip = sub.strip()
+            if not s_strip or s_strip.startswith("#"):
+                i += 1
+                continue
+            s_ind = len(sub) - len(sub.lstrip(" "))
+            if s_ind <= indent:
+                break
+            if s_strip.startswith("- "):
+                is_list = True
+                body = s_strip[2:].strip()
+                if ":" in body and not body.startswith(("'", '"')):
+                    k2, _, r2 = body.partition(":")
+                    k2 = k2.strip().lower()
+                    r2 = r2.strip()
+                    cur_item = {}
+                    list_items.append(cur_item)
+                    if r2 in ("|", ">", "|-", ">-"):
+                        blk, i = _read_block(i + 1, s_ind + 2)
+                        cur_item[k2] = blk
+                        continue
+                    cur_item[k2] = _unquote_yaml_scalar(r2)
+                else:
+                    cur_item = None
+                    list_items.append(_unquote_yaml_scalar(body))
+                i += 1
+                continue
+            if ":" in s_strip:
+                k2, _, r2 = s_strip.partition(":")
+                k2 = k2.strip().lower()
+                r2 = r2.strip()
+                target = cur_item if (is_list and cur_item is not None) else dict_items
+                if r2 in ("|", ">", "|-", ">-"):
+                    blk, i = _read_block(i + 1, s_ind + 1)
+                    target[k2] = blk
+                    continue
+                if r2.startswith("[") and r2.endswith("]"):
+                    inner = r2[1:-1].strip()
+                    target[k2] = [_unquote_yaml_scalar(p) for p in inner.split(",") if _unquote_yaml_scalar(p)] if inner else []
+                else:
+                    target[k2] = _unquote_yaml_scalar(r2)
+            i += 1
+        out[key] = list_items if is_list else dict_items
+    return out
+
+
+def _to_str_list(val: Any) -> list[str]:
+    if val is None:
+        return []
+    if isinstance(val, list):
+        return [str(x).strip() for x in val if str(x).strip()]
+    if isinstance(val, str):
+        raw = val.strip()
+        if not raw:
+            return []
+        if raw.startswith("["):
+            try:
+                parsed = json.loads(raw)
+                if isinstance(parsed, list):
+                    return [str(x).strip() for x in parsed if str(x).strip()]
+            except ValueError:
+                pass
+        return [p.strip() for p in raw.split(",") if p.strip()]
+    return []
+
+
+def _to_json_obj(val: Any) -> dict[str, Any]:
+    if isinstance(val, dict):
+        return dict(val)
+    if isinstance(val, str) and val.strip().startswith("{"):
+        try:
+            parsed = json.loads(val)
+            if isinstance(parsed, dict):
+                return parsed
+        except ValueError:
+            pass
+    return {}
+
+
+def _to_json_arr(val: Any) -> list[Any]:
+    if isinstance(val, list):
+        return list(val)
+    if isinstance(val, str) and val.strip().startswith("["):
+        try:
+            parsed = json.loads(val)
+            if isinstance(parsed, list):
+                return parsed
+        except ValueError:
+            pass
+    return []
+
+
+def _extract_usage_examples(manifest: dict[str, Any]) -> list[dict[str, str]]:
+    raw = manifest.get("usage_examples") or []
+    if not isinstance(raw, list):
+        return []
+    out: list[dict[str, str]] = []
+    for idx, item in enumerate(raw):
+        if not isinstance(item, dict):
+            continue
+        title = _norm(item.get("title")) or f"Usage Example #{idx + 1}"
+        sql_text = _norm(item.get("query") or item.get("sql") or item.get("sql_text"))
+        if not sql_text:
+            continue
+        desc = _norm(item.get("description"))
+        out.append({"title": title, "description": desc, "sql_text": sql_text})
+    return out
+
+
+def _resolve_share_member_keys(
+    cur,
+    *,
+    service_name: str,
+    share_name: str,
+    provider_account: str,
+    imported_database: str,
+    is_consumer: bool,
+    objects: list[dict[str, Any]],
+) -> list[str]:
+    """Resolve member catalog asset keys (4-seg lowercase FQNs) for a Snowflake Share."""
+    from .query_history_parser import _is_tmp_name
+
+    svc = (service_name or "snowflake").strip().lower()
+    keys: list[str] = []
+    seen: set[str] = set()
+    allowed_kinds = {"TABLE", "VIEW", "MATERIALIZED VIEW", "DYNAMIC TABLE", "SEMANTIC VIEW"}
+
+    def _add_fqn(db: str, sch: str, tbl: str) -> None:
+        if not db or not sch or not tbl or _is_tmp_name(tbl):
+            return
+        fqn = build_fqn(svc, db, sch, tbl)
+        if fqn not in seen:
+            seen.add(fqn)
+            keys.append(fqn)
+
+    if is_consumer:
+        imp_db = _norm(imported_database).upper()
+        if imp_db:
+            for o in objects:
+                if _norm(o.get("database")).upper() == imp_db:
+                    _add_fqn(o["database"], o["schema"], o["name"])
+        if not keys and share_name:
+            target = f"{provider_account}.{share_name}" if provider_account and "." not in share_name else share_name
+            try:
+                cur.execute(f"DESC SHARE {target}")
+                for r in _rows_as_dicts(cur):
+                    kind = _norm(r.get("kind")).upper()
+                    if kind not in allowed_kinds:
+                        continue
+                    parts = _unquote_fqn_parts(str(r.get("name") or ""))
+                    if len(parts) >= 3:
+                        _add_fqn(parts[-3], parts[-2], parts[-1])
+            except Exception:  # noqa: BLE001
+                pass
+        return keys
+
+    if share_name:
+        try:
+            cur.execute(f"SHOW GRANTS TO SHARE {_quote_ident(share_name)}")
+            for r in _rows_as_dicts(cur):
+                granted_on = _norm(r.get("granted_on")).upper()
+                if granted_on not in allowed_kinds:
+                    continue
+                parts = _unquote_fqn_parts(str(r.get("name") or ""))
+                if len(parts) >= 3:
+                    _add_fqn(parts[-3], parts[-2], parts[-1])
+        except Exception:  # noqa: BLE001
+            pass
+    return keys
+
+
+def _extract_marketplace_listings(
+    cur,
+    cfg: dict[str, Any],
+    service_name: str,
+    objects: list[dict[str, Any]],
+    warnings: list[str],
+) -> list[dict[str, Any]]:
+    """Extract Snowflake Internal Marketplace / Organizational Listings (and opt-in tag fallback)."""
+    if not _as_bool(cfg.get("include_marketplace_listings"), True):
+        return []
+    svc = (service_name or "snowflake").strip().lower()
+    listings_by_global: dict[str, dict[str, Any]] = {}
+
+    def _merge_listing(gname: str, patch: dict[str, Any]) -> dict[str, Any]:
+        key = gname.strip().upper()
+        cur_rec = listings_by_global.setdefault(
+            key,
+            {
+                "global_name": gname.strip(),
+                "listing_name": gname.strip(),
+                "title": gname.strip(),
+                "source_system": "snowflake_marketplace",
+                "subtitle": "",
+                "description": "",
+                "state": "PUBLISHED",
+                "distribution": "ORGANIZATION",
+                "owner_name": None,
+                "approver_contact": None,
+                "support_contact": None,
+                "share_name": None,
+                "provider_account": "",
+                "imported_database": "",
+                "is_consumer": False,
+                "categories": [],
+                "business_needs": [],
+                "data_attributes": {},
+                "target_accounts": [],
+                "manifest": {},
+                "visibility": "public",
+                "published_on": None,
+                "source_updated_at": None,
+                "member_asset_keys": [],
+                "usage_examples": [],
+            },
+        )
+        for k, v in patch.items():
+            if v is None:
+                continue
+            if isinstance(v, str) and not v.strip():
+                continue
+            if isinstance(v, (list, dict)) and not v:
+                continue
+            cur_rec[k] = v
+        return cur_rec
+
+    def _apply_describe_row(rec: dict[str, Any], row: dict[str, Any]) -> None:
+        manifest_raw = row.get("manifest_yaml") or row.get("manifest")
+        manifest = parse_listing_manifest(manifest_raw)
+        if manifest:
+            rec["manifest"] = manifest
+        title = _norm(row.get("title") or manifest.get("title"))
+        subtitle = _norm(row.get("subtitle") or manifest.get("subtitle"))
+        desc = _norm(row.get("description") or manifest.get("description"))
+        state = _norm(row.get("state")).upper()
+        dist = _norm(row.get("distribution") or (manifest.get("organization_profile") if isinstance(manifest.get("organization_profile"), str) else "")).upper()
+        owner = _norm(row.get("owner") or row.get("provider_name") or manifest.get("owner")) or None
+        approver = _norm(row.get("approver_contact") or manifest.get("approver_contact")) or None
+        support = _norm(row.get("support_contact") or manifest.get("support_contact")) or None
+        share = _norm(row.get("share") or row.get("share_name") or manifest.get("share")) or None
+        provider_acct = _norm(row.get("provider_account") or row.get("account"))
+        imp_db = _norm(row.get("database_name") or row.get("imported_database"))
+        cats = _to_str_list(row.get("categories") or manifest.get("categories"))
+        needs = _to_str_list(row.get("business_needs") or manifest.get("business_needs"))
+        attrs = _to_json_obj(row.get("data_attributes") or manifest.get("data_attributes"))
+        targets = _to_json_arr(row.get("target_accounts") or manifest.get("target_accounts"))
+        examples = _extract_usage_examples(manifest)
+        pub_on = _iso(row.get("published_on")) or None
+        upd_on = _iso(row.get("updated_on") or row.get("last_altered")) or None
+        _merge_listing(
+            rec["global_name"],
+            {
+                "listing_name": _norm(row.get("name")) or rec["listing_name"],
+                "title": title,
+                "subtitle": subtitle,
+                "description": desc,
+                "state": state,
+                "distribution": dist or rec["distribution"],
+                "owner_name": owner,
+                "approver_contact": approver,
+                "support_contact": support,
+                "share_name": share,
+                "provider_account": provider_acct,
+                "imported_database": imp_db,
+                "categories": cats,
+                "business_needs": needs,
+                "data_attributes": attrs,
+                "target_accounts": targets,
+                "published_on": pub_on,
+                "source_updated_at": upd_on,
+                "usage_examples": examples,
+            },
+        )
+
+    # 1. Consumer side: SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE
+    try:
+        cur.execute("SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE")
+        avail_rows = _rows_as_dicts(cur)
+        for r in avail_rows:
+            gname = _norm(r.get("global_name") or r.get("name"))
+            if not gname:
+                continue
+            rec = _merge_listing(
+                gname,
+                {
+                    "listing_name": _norm(r.get("name")) or gname,
+                    "title": _norm(r.get("title")) or _norm(r.get("name")) or gname,
+                    "subtitle": _norm(r.get("subtitle")),
+                    "state": _norm(r.get("state")).upper() or "PUBLISHED",
+                    "distribution": "ORGANIZATION",
+                    "owner_name": _norm(r.get("provider_name") or r.get("owner")) or None,
+                    "share_name": _norm(r.get("share") or r.get("share_name")) or None,
+                    "provider_account": _norm(r.get("provider_account")),
+                    "imported_database": _norm(r.get("database_name") or r.get("imported_database")),
+                    "is_consumer": True,
+                    "published_on": _iso(r.get("published_on")) or None,
+                },
+            )
+            try:
+                cur.execute(f"DESCRIBE AVAILABLE LISTING {_quote_ident(gname)}")
+                for dr in _rows_as_dicts(cur):
+                    _apply_describe_row(rec, dr)
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(f"DESCRIBE AVAILABLE LISTING {gname} skipped: {_sanitize_error(str(exc))}")
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"SHOW AVAILABLE LISTINGS unavailable: {_sanitize_error(str(exc))}")
+
+    # 2. Provider side: SHOW LISTINGS
+    try:
+        cur.execute("SHOW LISTINGS")
+        prov_rows = _rows_as_dicts(cur)
+        for r in prov_rows:
+            gname = _norm(r.get("global_name") or r.get("name"))
+            lname = _norm(r.get("name")) or gname
+            if not gname:
+                continue
+            dist = _norm(r.get("distribution")).upper()
+            st = _norm(r.get("state")).upper()
+            if dist and dist != "ORGANIZATION" and st != "PUBLISHED":
+                continue
+            rec = _merge_listing(
+                gname,
+                {
+                    "listing_name": lname,
+                    "title": _norm(r.get("title")) or lname,
+                    "subtitle": _norm(r.get("subtitle")),
+                    "state": st or "PUBLISHED",
+                    "distribution": dist or "ORGANIZATION",
+                    "owner_name": _norm(r.get("owner")) or None,
+                    "share_name": _norm(r.get("share") or r.get("share_name")) or None,
+                    "is_consumer": False,
+                    "published_on": _iso(r.get("published_on")) or None,
+                    "source_updated_at": _iso(r.get("updated_on")) or None,
+                },
+            )
+            try:
+                cur.execute(f"DESCRIBE LISTING {_quote_ident(lname)}")
+                for dr in _rows_as_dicts(cur):
+                    _apply_describe_row(rec, dr)
+            except Exception as exc:  # noqa: BLE001
+                warnings.append(f"DESCRIBE LISTING {lname} skipped: {_sanitize_error(str(exc))}")
+    except Exception as exc:  # noqa: BLE001
+        warnings.append(f"SHOW LISTINGS unavailable: {_sanitize_error(str(exc))}")
+
+    # 3. Enrichment from INFORMATION_SCHEMA.LISTINGS & optional ORGANIZATION_USAGE.LISTINGS
+    try:
+        cur.execute(
+            "SELECT GLOBAL_NAME, NAME, TITLE, STATE, DISTRIBUTION, CREATED_ON, PUBLISHED_ON "
+            "FROM INFORMATION_SCHEMA.LISTINGS"
+        )
+        for r in _rows_as_dicts(cur):
+            gname = _norm(r.get("global_name") or r.get("name"))
+            if not gname:
+                continue
+            dist = _norm(r.get("distribution")).upper()
+            if dist and dist != "ORGANIZATION":
+                continue
+            _merge_listing(
+                gname,
+                {
+                    "listing_name": _norm(r.get("name")) or gname,
+                    "title": _norm(r.get("title")),
+                    "state": _norm(r.get("state")).upper(),
+                    "distribution": dist or "ORGANIZATION",
+                    "published_on": _iso(r.get("published_on")) or None,
+                },
+            )
+    except Exception:  # noqa: BLE001
+        pass
+
+    if _as_bool(cfg.get("include_org_usage_listings"), True):
+        try:
+            cur.execute(
+                "SELECT GLOBAL_NAME, NAME, TITLE, STATE, DISTRIBUTION, PUBLISHED_ON "
+                "FROM SNOWFLAKE.ORGANIZATION_USAGE.LISTINGS"
+            )
+            for r in _rows_as_dicts(cur):
+                gname = _norm(r.get("global_name") or r.get("name"))
+                if not gname:
+                    continue
+                _merge_listing(
+                    gname,
+                    {
+                        "listing_name": _norm(r.get("name")) or gname,
+                        "title": _norm(r.get("title")),
+                        "state": _norm(r.get("state")).upper(),
+                        "distribution": _norm(r.get("distribution")).upper() or "ORGANIZATION",
+                        "published_on": _iso(r.get("published_on")) or None,
+                    },
+                )
+        except Exception as exc:  # noqa: BLE001
+            warnings.append(f"ORGANIZATION_USAGE.LISTINGS unavailable: {_sanitize_error(str(exc))}")
+
+    # 4. Resolve member assets + visibility for every listing
+    final_listings: list[dict[str, Any]] = []
+    for rec in listings_by_global.values():
+        member_keys = _resolve_share_member_keys(
+            cur,
+            service_name=svc,
+            share_name=_norm(rec.get("share_name")),
+            provider_account=_norm(rec.get("provider_account")),
+            imported_database=_norm(rec.get("imported_database")),
+            is_consumer=bool(rec.get("is_consumer")),
+            objects=objects,
+        )
+        dist = _norm(rec.get("distribution")).upper() or "ORGANIZATION"
+        manifest = rec.get("manifest") or {}
+        vis = _norm(manifest.get("visibility")).lower()
+        if vis not in ("public", "internal", "restricted"):
+            if dist == "ORGANIZATION":
+                vis = "public"
+            elif rec.get("target_accounts"):
+                vis = "restricted"
+            else:
+                vis = "internal"
+        final_listings.append(
+            {
+                "global_name": rec["global_name"],
+                "listing_name": rec["listing_name"],
+                "title": rec["title"] or rec["listing_name"],
+                "source_system": "snowflake_marketplace",
+                "subtitle": rec["subtitle"],
+                "description": rec["description"],
+                "state": rec["state"] or "PUBLISHED",
+                "distribution": dist,
+                "owner_name": rec["owner_name"],
+                "approver_contact": rec["approver_contact"],
+                "support_contact": rec["support_contact"],
+                "share_name": rec["share_name"],
+                "categories": rec["categories"],
+                "business_needs": rec["business_needs"],
+                "data_attributes": rec["data_attributes"],
+                "target_accounts": rec["target_accounts"],
+                "manifest": manifest,
+                "visibility": vis,
+                "published_on": rec["published_on"],
+                "source_updated_at": rec["source_updated_at"],
+                "member_asset_keys": member_keys,
+                "usage_examples": rec["usage_examples"],
+            }
+        )
+
+    # 5. Optional opt-in fallback ONLY when Organizational Listings returned empty
+    if not final_listings and _as_bool(cfg.get("fallback_tag_data_product"), False):
+        by_tag: dict[str, list[dict[str, Any]]] = {}
+        for o in objects:
+            for t in o.get("tags") or []:
+                tname = _norm(t.get("tag_name")).upper()
+                tval = _norm(t.get("tag_value"))
+                if tname == "TAG_DATA_PRODUCT" and tval:
+                    by_tag.setdefault(tval, []).append(o)
+        if by_tag:
+            warnings.append(
+                "No Snowflake Organizational Listings found; generated virtual listings from Snowflake TAG_DATA_PRODUCT fallback."
+            )
+            for tag_val in sorted(by_tag.keys()):
+                objs = by_tag[tag_val]
+                members = sorted({build_fqn(svc, o["database"], o["schema"], o["name"]) for o in objs})
+                final_listings.append(
+                    {
+                        "global_name": f"tag:{svc}:{tag_val}".lower(),
+                        "listing_name": tag_val,
+                        "title": tag_val.replace("_", " ").replace("-", " ").title(),
+                        "source_system": "snowflake_tag_fallback",
+                        "subtitle": f"Grouped via Snowflake TAG_DATA_PRODUCT={tag_val}",
+                        "description": f"Curated Snowflake objects tagged with TAG_DATA_PRODUCT = '{tag_val}'.",
+                        "state": "PUBLISHED",
+                        "distribution": "ORGANIZATION",
+                        "owner_name": None,
+                        "approver_contact": None,
+                        "support_contact": None,
+                        "share_name": None,
+                        "categories": [],
+                        "business_needs": [],
+                        "data_attributes": {"tag_name": "TAG_DATA_PRODUCT", "tag_value": tag_val},
+                        "target_accounts": [],
+                        "manifest": {},
+                        "visibility": "public",
+                        "published_on": None,
+                        "source_updated_at": _now_iso(),
+                        "member_asset_keys": members,
+                        "usage_examples": [],
+                    }
+                )
+
+    return final_listings
+
+
 def _extract_sample_queries(
     cur,
     cfg: dict[str, Any],
@@ -3482,6 +4083,8 @@ def build_snowflake_events(
     policies_included: bool = False,
     grants_included: bool = False,
     dq_scores: list[dict[str, Any]] | None = None,
+    marketplace_listings: list[dict[str, Any]] | None = None,
+    marketplace_listings_included: bool = False,
     batch_offset: int = 0,
     batch_total: int | None = None,
 ) -> list[dict[str, Any]]:
@@ -3577,12 +4180,29 @@ def build_snowflake_events(
     for group in _chunk_summary_edges(dedup_edges, dedup_cols, facet_budget):
         raw_facets.append({"assets": [], "edges": group["edges"], "column_edges": group["column_edges"]})
 
+    # Pack marketplace listings into dedicated metadata-only batches (<=200 items & under facet_budget).
+    mp_list = list(marketplace_listings or [])
+    if mp_list:
+        cur_mp: list[dict[str, Any]] = []
+        used_mp = 256
+        for item in mp_list:
+            sz = len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 2
+            if cur_mp and (used_mp + sz > facet_budget or len(cur_mp) >= 200):
+                raw_facets.append({"assets": [], "edges": [], "column_edges": [], "marketplace_listings": cur_mp})
+                cur_mp = []
+                used_mp = 256
+            cur_mp.append(item)
+            used_mp += sz
+        if cur_mp:
+            raw_facets.append({"assets": [], "edges": [], "column_edges": [], "marketplace_listings": cur_mp})
+
     local_total = len(raw_facets)
     total = max(local_total, int(batch_total or 0) + batch_offset)
     events: list[dict[str, Any]] = []
     for idx, facet in enumerate(raw_facets):
         abs_idx = batch_offset + idx
         is_last = finalize and idx == local_total - 1
+        batch_mp = list(facet.get("marketplace_listings") or [])
         events.append(
             {
                 "event_type": event_type,
@@ -3598,6 +4218,7 @@ def build_snowflake_events(
                         "finalize": is_last,
                         "policies_included": bool(policies_included) if is_last else False,
                         "grants_included": bool(grants_included) if is_last else False,
+                        "marketplace_listings_included": bool(marketplace_listings_included or batch_mp) if (is_last or batch_mp) else False,
                         "service_id": service_id,
                         "service_name": service_name,
                         "scope": scope,
@@ -3605,6 +4226,7 @@ def build_snowflake_events(
                         "edges": facet["edges"],
                         "column_edges": facet["column_edges"],
                         "dq_scores": list(dq_scores or []) if is_last else [],
+                        "marketplace_listings": batch_mp,
                         "warnings": warns if is_last else [],
                     }
                 },
@@ -3893,8 +4515,10 @@ def _run_ingest_snowflake_stateful(
         sv_edges: list[dict[str, Any]] = ckpt.load_json(run_id, "sv_edges.json", []) or []
         dep_edges: list[dict[str, Any]] = ckpt.load_json(run_id, "deps.json", []) or []
         dq_scores: list[dict[str, Any]] = ckpt.load_json(run_id, "dq_scores.json", []) or []
+        marketplace_listings: list[dict[str, Any]] = ckpt.load_json(run_id, "marketplace_listings.json", []) or []
         policies_ok: bool = bool(progress.get("policies_ok", False))
         grants_ok: bool = bool(progress.get("grants_ok", False))
+        mp_included: bool = bool(progress.get("marketplace_listings_included", False))
         gl_cached = ckpt.load_json(run_id, "get_lineage.json", {}) or {}
         gl_table_edges: list[dict[str, Any]] = list(gl_cached.get("table_edges") or [])
         gl_column_edges: list[dict[str, Any]] = list(gl_cached.get("column_edges") or [])
@@ -4051,6 +4675,20 @@ def _run_ingest_snowflake_stateful(
                               duration_ms=round((time.monotonic() - t0) * 1000, 1))
                     ckpt.save_json(run_id, "dq_scores.json", dq_scores)
                     _mark("dq_scores", dq_scores_total=len(dq_scores))
+
+                if _as_bool(cfg.get("include_marketplace_listings"), True) and "marketplace_listings" not in phases:
+                    t0 = time.monotonic()
+                    marketplace_listings = _extract_marketplace_listings(cur, cfg, prefix, objects, warnings)
+                    mp_included = True
+                    members_total = sum(len(x.get("member_asset_keys") or []) for x in marketplace_listings)
+                    log_event("phase_done", "info", phase="marketplace_listings", count=len(marketplace_listings),
+                              members=members_total, warnings=len(warnings),
+                              duration_ms=round((time.monotonic() - t0) * 1000, 1))
+                    ckpt.save_json(run_id, "marketplace_listings.json", marketplace_listings)
+                    _mark("marketplace_listings", marketplace_listings_total=len(marketplace_listings),
+                          marketplace_listings_included=True)
+                elif "marketplace_listings" in phases:
+                    log_event("phase_resumed", "info", phase="marketplace_listings", count=len(marketplace_listings))
             finally:
                 try:
                     conn.close()
@@ -4398,6 +5036,8 @@ def _run_ingest_snowflake_stateful(
                 policies_included=policies_ok,
                 grants_included=grants_ok,
                 dq_scores=dq_scores if total_qh_batches == 0 else None,
+                marketplace_listings=marketplace_listings,
+                marketplace_listings_included=mp_included,
             )
             all_events = list(snow_events)
             if total_qh_batches > 0:
@@ -4420,6 +5060,7 @@ def _run_ingest_snowflake_stateful(
                             "finalize": True,
                             "policies_included": policies_ok,
                             "grants_included": grants_ok,
+                            "marketplace_listings_included": mp_included,
                             "service_id": service_id,
                             "service_name": service_name,
                             "scope": scope,
@@ -4427,6 +5068,7 @@ def _run_ingest_snowflake_stateful(
                             "edges": [],
                             "column_edges": [],
                             "dq_scores": dq_scores,
+                            "marketplace_listings": [],
                             "warnings": warnings,
                         }
                     },

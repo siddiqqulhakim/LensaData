@@ -32,8 +32,10 @@ type SnowflakeFacet struct {
 	Assets           []SnowflakeAsset      `json:"assets"`
 	Edges            []SnowflakeEdge       `json:"edges"`
 	ColumnEdges      []SnowflakeColumnEdge `json:"column_edges"`
-	DqScores         []SnowflakeDqScore    `json:"dq_scores"`
-	Warnings         []string              `json:"warnings"`
+	DqScores                    []SnowflakeDqScore            `json:"dq_scores"`
+	MarketplaceListingsIncluded bool                          `json:"marketplace_listings_included"`
+	MarketplaceListings         []SnowflakeMarketplaceListing `json:"marketplace_listings"`
+	Warnings                    []string                      `json:"warnings"`
 }
 
 // SnowflakeEdge is one table-level lineage edge from Snowflake DDL or OBJECT_DEPENDENCIES.
@@ -194,9 +196,10 @@ type SnowflakeIngestResult struct {
 	PoliciesUpserted      int
 	GrantsUpserted        int
 	SampledAssets         int
-	SampleQueriesUpserted int
-	DqScoresUpserted      int
-	EdgesUpserted         int
+	SampleQueriesUpserted       int
+	DqScoresUpserted            int
+	MarketplaceListingsUpserted int
+	EdgesUpserted               int
 	ColumnEdgesUpserted   int
 	Warnings              []string
 }
@@ -287,6 +290,16 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 		res.DqScoresUpserted += dqN
 	}
 
+	// --- Snowflake Internal Marketplace listings (Milestone 3) ---
+	if len(facet.MarketplaceListings) > 0 {
+		mpN, mpWarns, mpErr := UpsertSnowflakeMarketplaceListings(ctx, tx, serviceID, runID, facet.MarketplaceListings)
+		if mpErr != nil {
+			return SnowflakeIngestResult{}, fmt.Errorf("upsert snowflake marketplace listings: %w", mpErr)
+		}
+		res.MarketplaceListingsUpserted += mpN
+		res.Warnings = append(res.Warnings, mpWarns...)
+	}
+
 	// --- lineage edges (snowflake_ddl / snowflake_dependency; never touches dbt edges) ---
 	var propagateTargets []pgtype.UUID
 	seenTarget := map[string]struct{}{}
@@ -360,6 +373,16 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 						return SnowflakeIngestResult{}, fmt.Errorf("delete stale asset grants: %w", derr)
 					}
 				}
+			}
+		}
+
+		// Soft-mark stale marketplace listings for this service when marketplace phase ran.
+		if facet.MarketplaceListingsIncluded {
+			if _, merr := q.MarkStaleDataProductsForService(ctx, sqlcdb.MarkStaleDataProductsForServiceParams{
+				ServiceID: serviceID,
+				RunID:     runID,
+			}); merr != nil {
+				return SnowflakeIngestResult{}, fmt.Errorf("mark stale data products: %w", merr)
 			}
 		}
 

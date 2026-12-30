@@ -1092,6 +1092,78 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
 
+  /marketplace/products:
+    get:
+      tags: [Marketplace]
+      summary: List Snowflake Internal Marketplace data products (read-only storefront)
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: visibility, in: query, schema: { type: string, enum: [public, internal, restricted] } }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: dq_status, in: query, schema: { type: string, enum: [pass, warn, fail, error, not_run] } }
+        - { name: source_system, in: query, schema: { type: string, enum: [snowflake_marketplace, snowflake_tag_fallback] } }
+        - { name: include_stale, in: query, schema: { type: boolean } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 24 } }
+      responses:
+        '200':
+          description: Paginated marketplace product cards
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketplaceProductListResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /marketplace/products/{slug}:
+    get:
+      tags: [Marketplace]
+      summary: Consumer-safe Data Product detail with all 6 curated components
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Product detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketplaceProductDetail'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /marketplace/products/{slug}/lineage:
+    get:
+      tags: [Marketplace]
+      summary: Consumer-safe lineage graph for a Data Product
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Product lineage graph
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketplaceProductLineageResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /marketplace/products/{slug}/sample-data:
+    get:
+      tags: [Marketplace]
+      summary: PII-redacted sample data previews for primary assets of a Data Product
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Redacted product sample data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketplaceProductSampleDataResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
   /catalog/assets/{id}/profile:
     get:
       tags: [Catalog]
@@ -3637,3 +3709,219 @@ components:
         description: { type: string }
         sql_text: { type: string }
         is_public: { type: boolean }
+    MarketplaceProductCard:
+      type: object
+      required: [id, slug, global_name, listing_name, title, subtitle, state, distribution, visibility, source_system, categories, asset_count, dq_status, updated_at, is_stale]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        global_name: { type: string }
+        listing_name: { type: string }
+        title: { type: string }
+        subtitle: { type: string }
+        state: { type: string }
+        distribution: { type: string }
+        visibility: { type: string, enum: [public, internal, restricted] }
+        source_system: { type: string, enum: [snowflake_marketplace, snowflake_tag_fallback] }
+        domain_slug: { type: string, nullable: true }
+        domain_name: { type: string, nullable: true }
+        owner_name: { type: string, nullable: true }
+        categories:
+          type: array
+          items: { type: string }
+        asset_count: { type: integer }
+        dq_overall_score_pct: { type: number, nullable: true }
+        dq_status: { type: string }
+        published_on: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time }
+        is_stale: { type: boolean }
+    MarketplaceProductListResponse:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/MarketplaceProductCard' }
+        total: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
+        last_synced_at: { type: string, format: date-time, nullable: true }
+    MarketplaceProductDetail:
+      type: object
+      required: [id, slug, global_name, listing_name, source_system, state, distribution, visibility, updated_at, is_stale, definition, dq_metrics, lineage_summary, sample_queries, dictionary, assets]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        global_name: { type: string }
+        listing_name: { type: string }
+        source_system: { type: string, enum: [snowflake_marketplace, snowflake_tag_fallback] }
+        state: { type: string }
+        distribution: { type: string }
+        visibility: { type: string, enum: [public, internal, restricted] }
+        domain_slug: { type: string, nullable: true }
+        domain_name: { type: string, nullable: true }
+        published_on: { type: string, format: date-time, nullable: true }
+        source_updated_at: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time }
+        is_stale: { type: boolean }
+        definition:
+          type: object
+          required: [title, subtitle, description, categories, business_needs, data_attributes]
+          properties:
+            title: { type: string }
+            subtitle: { type: string }
+            description: { type: string }
+            owner_name: { type: string, nullable: true }
+            approver_contact: { type: string, nullable: true }
+            support_contact: { type: string, nullable: true }
+            categories:
+              type: array
+              items: { type: string }
+            business_needs:
+              type: array
+              items: { type: string }
+            data_attributes: { type: object, additionalProperties: true }
+            published_on: { type: string, format: date-time, nullable: true }
+        dq_metrics:
+          type: object
+          required: [status, by_dimension, by_asset]
+          properties:
+            overall_score_pct: { type: number, nullable: true }
+            status: { type: string }
+            computed_at: { type: string, format: date-time, nullable: true }
+            by_dimension:
+              type: array
+              items:
+                type: object
+                required: [dimension, status, tests_total, tests_passed, tests_failed, tests_warned, tests_error]
+                properties:
+                  dimension: { type: string }
+                  score_pct: { type: number, nullable: true }
+                  status: { type: string }
+                  tests_total: { type: integer }
+                  tests_passed: { type: integer }
+                  tests_failed: { type: integer }
+                  tests_warned: { type: integer }
+                  tests_error: { type: integer }
+            by_asset:
+              type: array
+              items:
+                type: object
+                required: [asset_id, asset_fqn, asset_name, status, tests_total, tests_passed, tests_failed, source_system, computed_at]
+                properties:
+                  asset_id: { type: string, format: uuid }
+                  asset_fqn: { type: string }
+                  asset_name: { type: string }
+                  score_pct: { type: number, nullable: true }
+                  status: { type: string }
+                  tests_total: { type: integer }
+                  tests_passed: { type: integer }
+                  tests_failed: { type: integer }
+                  source_system: { type: string }
+                  computed_at: { type: string, format: date-time }
+        lineage_summary:
+          type: object
+          required: [node_count, edge_count, relations]
+          properties:
+            node_count: { type: integer }
+            edge_count: { type: integer }
+            relations:
+              type: array
+              items:
+                type: object
+                required: [from_asset_id, from_name, to_asset_id, to_name]
+                properties:
+                  from_asset_id: { type: string, format: uuid }
+                  from_name: { type: string }
+                  to_asset_id: { type: string, format: uuid }
+                  to_name: { type: string }
+                  edge_source: { type: string }
+                  edge_sources:
+                    type: array
+                    items: { type: string }
+        sample_queries:
+          type: array
+          items:
+            type: object
+            required: [id, asset_fqn, title, description, sql_text, source, execution_count]
+            properties:
+              id: { type: string, format: uuid }
+              asset_id: { type: string, format: uuid, nullable: true }
+              asset_fqn: { type: string }
+              title: { type: string }
+              description: { type: string }
+              sql_text: { type: string }
+              source: { type: string }
+              execution_count: { type: integer }
+        dictionary:
+          type: array
+          items:
+            type: object
+            required: [asset_id, asset_fqn, asset_name, columns]
+            properties:
+              asset_id: { type: string, format: uuid }
+              asset_fqn: { type: string }
+              asset_name: { type: string }
+              columns:
+                type: array
+                items:
+                  type: object
+                  required: [name, description, is_primary_key, is_masked, glossary_terms]
+                  properties:
+                    name: { type: string }
+                    data_type: { type: string, nullable: true }
+                    description: { type: string }
+                    is_primary_key: { type: boolean }
+                    is_masked: { type: boolean }
+                    glossary_terms:
+                      type: array
+                      items:
+                        type: object
+                        required: [id, slug, name]
+                        properties:
+                          id: { type: string, format: uuid }
+                          slug: { type: string }
+                          name: { type: string }
+        assets:
+          type: array
+          items:
+            type: object
+            required: [id, fqn, name, asset_type, platform, role, description, dq_status]
+            properties:
+              id: { type: string, format: uuid }
+              fqn: { type: string }
+              name: { type: string }
+              asset_type: { type: string }
+              platform: { type: string }
+              domain_slug: { type: string, nullable: true }
+              domain_name: { type: string, nullable: true }
+              role: { type: string }
+              row_count: { type: integer, nullable: true }
+              description: { type: string }
+              dq_score_pct: { type: number, nullable: true }
+              dq_status: { type: string }
+    MarketplaceProductLineageResponse:
+      type: object
+      required: [product_slug, focus_asset_id, graph]
+      properties:
+        product_slug: { type: string }
+        focus_asset_id: { type: string }
+        graph:
+          $ref: '#/components/schemas/LineageGraph'
+    MarketplaceProductSampleDataResponse:
+      type: object
+      required: [product_slug, assets]
+      properties:
+        product_slug: { type: string }
+        assets:
+          type: array
+          items:
+            type: object
+            required: [asset_id, fqn, name, role, sample_data]
+            properties:
+              asset_id: { type: string, format: uuid }
+              fqn: { type: string }
+              name: { type: string }
+              role: { type: string }
+              sample_data:
+                $ref: '#/components/schemas/AssetSampleData'

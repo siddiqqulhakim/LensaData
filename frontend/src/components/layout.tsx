@@ -13,6 +13,7 @@ import {
   Search,
   Settings,
   ShieldCheck,
+  Store,
   Sun,
   X,
   GitPullRequest,
@@ -29,6 +30,7 @@ import { cn } from '@/lib/utils'
 
 const navItems = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
+  { to: '/marketplace', label: 'Marketplace', icon: Store },
   { to: '/explore', label: 'Explore', icon: Compass },
   { to: '/domains', label: 'Domains', icon: Database },
   { to: '/quality', label: 'Data Quality', icon: BarChart3 },

@@ -45,6 +45,9 @@ type ServiceFormState = {
   sample_queries_per_asset: string
   include_dq_scores: boolean
   dq_score_table: string
+  include_marketplace_listings: boolean
+  include_org_usage_listings: boolean
+  fallback_tag_data_product: boolean
   include_query_history: boolean
   include_access_history: boolean
   include_get_lineage: boolean
@@ -92,6 +95,9 @@ const emptyForm: ServiceFormState = {
   sample_queries_per_asset: '5',
   include_dq_scores: false,
   dq_score_table: '',
+  include_marketplace_listings: true,
+  include_org_usage_listings: true,
+  fallback_tag_data_product: false,
   include_query_history: false,
   include_access_history: false,
   include_get_lineage: false,
@@ -147,6 +153,9 @@ function formFromService(s: Service): ServiceFormState {
     sample_queries_per_asset: num('sample_queries_per_asset', 5),
     include_dq_scores: bool('include_dq_scores', false),
     dq_score_table: str('dq_score_table'),
+    include_marketplace_listings: bool('include_marketplace_listings', true),
+    include_org_usage_listings: bool('include_org_usage_listings', true),
+    fallback_tag_data_product: bool('fallback_tag_data_product', false),
     include_query_history: bool('include_query_history', false),
     include_access_history: bool('include_access_history', false),
     include_get_lineage: bool('include_get_lineage', false),
@@ -193,6 +202,9 @@ function buildConnectionConfig(f: ServiceFormState): Record<string, unknown> {
     sample_queries_per_asset: Number(f.sample_queries_per_asset) || 5,
     include_dq_scores: f.include_dq_scores,
     dq_score_table: f.dq_score_table.trim(),
+    include_marketplace_listings: f.include_marketplace_listings,
+    include_org_usage_listings: f.include_org_usage_listings,
+    fallback_tag_data_product: f.fallback_tag_data_product,
     include_query_history: f.include_query_history,
     include_access_history: f.include_access_history,
     include_get_lineage: f.include_get_lineage,
@@ -304,6 +316,7 @@ const CAPABILITY_ROWS: { key: string; label: string; help: string }[] = [
   { key: 'semantic_views_accessible', label: 'SEMANTIC VIEWS', help: 'SHOW / DESCRIBE SEMANTIC VIEW metadata and lineage' },
   { key: 'policy_references_accessible', label: 'POLICY_REFERENCES', help: 'Masking, row access, aggregation, and tag-based policies' },
   { key: 'grants_accessible', label: 'GRANTS_TO_ROLES', help: 'Object grants and role privileges from ACCOUNT_USAGE' },
+  { key: 'internal_marketplace_accessible', label: 'INTERNAL MARKETPLACE', help: 'Snowflake Organizational Listings (SHOW AVAILABLE LISTINGS / INFORMATION_SCHEMA.LISTINGS)' },
 ]
 
 function capabilityStatus(value: unknown): 'ok' | 'fail' | 'unknown' {
@@ -885,6 +898,28 @@ export function ServiceEditorDrawer({
                               className="h-9 w-28"
                             />
                           </Field>
+                        </div>
+                      )}
+                      <ToggleRow
+                        label="Include Internal Marketplace Listings"
+                        description="Sync Data Products from Snowflake Internal Marketplace / Organizational Listings (SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE & SHOW LISTINGS)."
+                        checked={form.include_marketplace_listings}
+                        onChange={(v) => set('include_marketplace_listings', v)}
+                      />
+                      {form.include_marketplace_listings && (
+                        <div className="space-y-1 pl-3">
+                          <ToggleRow
+                            label="Enrich with ORGANIZATION_USAGE.LISTINGS"
+                            description="Optional enrichment when role has GLOBALORGADMIN / ORGANIZATION_SECURITY_VIEWER (graceful fallback if unavailable)."
+                            checked={form.include_org_usage_listings}
+                            onChange={(v) => set('include_org_usage_listings', v)}
+                          />
+                          <ToggleRow
+                            label="Fallback to Snowflake TAG_DATA_PRODUCT (Trial / Single-Account Only)"
+                            description="Off by default. Only when Organizational Listings are empty, groups Snowflake objects carrying TAG_DATA_PRODUCT into virtual listings (never reads dbt tags)."
+                            checked={form.fallback_tag_data_product}
+                            onChange={(v) => set('fallback_tag_data_product', v)}
+                          />
                         </div>
                       )}
                       <ToggleRow

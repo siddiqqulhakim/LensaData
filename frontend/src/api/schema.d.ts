@@ -2108,6 +2108,201 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/marketplace/products": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Snowflake Internal Marketplace data products (read-only storefront) */
+        get: {
+            parameters: {
+                query?: {
+                    q?: string;
+                    domain?: string;
+                    state?: string;
+                    visibility?: "public" | "internal" | "restricted";
+                    category?: string;
+                    dq_status?: "pass" | "warn" | "fail" | "error" | "not_run";
+                    source_system?: "snowflake_marketplace" | "snowflake_tag_fallback";
+                    include_stale?: boolean;
+                    page?: number;
+                    page_size?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated marketplace product cards */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MarketplaceProductListResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/marketplace/products/{slug}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Consumer-safe Data Product detail with all 6 curated components */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    slug: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Product detail */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MarketplaceProductDetail"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/marketplace/products/{slug}/lineage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Consumer-safe lineage graph for a Data Product */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    slug: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Product lineage graph */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MarketplaceProductLineageResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/marketplace/products/{slug}/sample-data": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** PII-redacted sample data previews for primary assets of a Data Product */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    slug: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Redacted product sample data */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["MarketplaceProductSampleDataResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalog/assets/{id}/profile": {
         parameters: {
             query?: never;
@@ -5034,6 +5229,184 @@ export interface components {
             description?: string;
             sql_text?: string;
             is_public?: boolean;
+        };
+        MarketplaceProductCard: {
+            /** Format: uuid */
+            id: string;
+            slug: string;
+            global_name: string;
+            listing_name: string;
+            title: string;
+            subtitle: string;
+            state: string;
+            distribution: string;
+            /** @enum {string} */
+            visibility: "public" | "internal" | "restricted";
+            /** @enum {string} */
+            source_system: "snowflake_marketplace" | "snowflake_tag_fallback";
+            domain_slug?: string | null;
+            domain_name?: string | null;
+            owner_name?: string | null;
+            categories: string[];
+            asset_count: number;
+            dq_overall_score_pct?: number | null;
+            dq_status: string;
+            /** Format: date-time */
+            published_on?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            is_stale: boolean;
+        };
+        MarketplaceProductListResponse: {
+            items: components["schemas"]["MarketplaceProductCard"][];
+            total: number;
+            page: number;
+            page_size: number;
+            /** Format: date-time */
+            last_synced_at?: string | null;
+        };
+        MarketplaceProductDetail: {
+            /** Format: uuid */
+            id: string;
+            slug: string;
+            global_name: string;
+            listing_name: string;
+            /** @enum {string} */
+            source_system: "snowflake_marketplace" | "snowflake_tag_fallback";
+            state: string;
+            distribution: string;
+            /** @enum {string} */
+            visibility: "public" | "internal" | "restricted";
+            domain_slug?: string | null;
+            domain_name?: string | null;
+            /** Format: date-time */
+            published_on?: string | null;
+            /** Format: date-time */
+            source_updated_at?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+            is_stale: boolean;
+            definition: {
+                title: string;
+                subtitle: string;
+                description: string;
+                owner_name?: string | null;
+                approver_contact?: string | null;
+                support_contact?: string | null;
+                categories: string[];
+                business_needs: string[];
+                data_attributes: {
+                    [key: string]: unknown;
+                };
+                /** Format: date-time */
+                published_on?: string | null;
+            };
+            dq_metrics: {
+                overall_score_pct?: number | null;
+                status: string;
+                /** Format: date-time */
+                computed_at?: string | null;
+                by_dimension: {
+                    dimension: string;
+                    score_pct?: number | null;
+                    status: string;
+                    tests_total: number;
+                    tests_passed: number;
+                    tests_failed: number;
+                    tests_warned: number;
+                    tests_error: number;
+                }[];
+                by_asset: {
+                    /** Format: uuid */
+                    asset_id: string;
+                    asset_fqn: string;
+                    asset_name: string;
+                    score_pct?: number | null;
+                    status: string;
+                    tests_total: number;
+                    tests_passed: number;
+                    tests_failed: number;
+                    source_system: string;
+                    /** Format: date-time */
+                    computed_at: string;
+                }[];
+            };
+            lineage_summary: {
+                node_count: number;
+                edge_count: number;
+                relations: {
+                    /** Format: uuid */
+                    from_asset_id: string;
+                    from_name: string;
+                    /** Format: uuid */
+                    to_asset_id: string;
+                    to_name: string;
+                    edge_source?: string;
+                    edge_sources?: string[];
+                }[];
+            };
+            sample_queries: {
+                /** Format: uuid */
+                id: string;
+                /** Format: uuid */
+                asset_id?: string | null;
+                asset_fqn: string;
+                title: string;
+                description: string;
+                sql_text: string;
+                source: string;
+                execution_count: number;
+            }[];
+            dictionary: {
+                /** Format: uuid */
+                asset_id: string;
+                asset_fqn: string;
+                asset_name: string;
+                columns: {
+                    name: string;
+                    data_type?: string | null;
+                    description: string;
+                    is_primary_key: boolean;
+                    is_masked: boolean;
+                    glossary_terms: {
+                        /** Format: uuid */
+                        id: string;
+                        slug: string;
+                        name: string;
+                    }[];
+                }[];
+            }[];
+            assets: {
+                /** Format: uuid */
+                id: string;
+                fqn: string;
+                name: string;
+                asset_type: string;
+                platform: string;
+                domain_slug?: string | null;
+                domain_name?: string | null;
+                role: string;
+                row_count?: number | null;
+                description: string;
+                dq_score_pct?: number | null;
+                dq_status: string;
+            }[];
+        };
+        MarketplaceProductLineageResponse: {
+            product_slug: string;
+            focus_asset_id: string;
+            graph: components["schemas"]["LineageGraph"];
+        };
+        MarketplaceProductSampleDataResponse: {
+            product_slug: string;
+            assets: {
+                /** Format: uuid */
+                asset_id: string;
+                fqn: string;
+                name: string;
+                role: string;
+                sample_data: components["schemas"]["AssetSampleData"];
+            }[];
         };
     };
     responses: {

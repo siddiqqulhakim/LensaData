@@ -141,6 +141,19 @@ export interface DqScoreListParams {
   page_size?: number
 }
 
+export interface MarketplaceListParams {
+  q?: string
+  domain?: string
+  state?: string
+  visibility?: string
+  category?: string
+  dq_status?: string
+  source_system?: string
+  include_stale?: boolean
+  page?: number
+  page_size?: number
+}
+
 export interface AdminUsersParams {
   q?: string
   role?: string
@@ -340,6 +353,14 @@ export const api = {
     request<DqScoreListResponse>(`/quality/scores${toQuery({ ...p })}`),
   assetDqScore: (id: string) =>
     request<AssetDqScoreResponse>(`/catalog/assets/${id}/dq-score`),
+  marketplaceProducts: (p: MarketplaceListParams = {}) =>
+    request<MarketplaceProductListResponse>(`/marketplace/products${toQuery({ ...p })}`),
+  marketplaceProductDetail: (slug: string) =>
+    request<MarketplaceProductDetail>(`/marketplace/products/${encodeURIComponent(slug)}`),
+  marketplaceProductLineage: (slug: string) =>
+    request<MarketplaceProductLineageResponse>(`/marketplace/products/${encodeURIComponent(slug)}/lineage`),
+  marketplaceProductSampleData: (slug: string) =>
+    request<MarketplaceProductSampleDataResponse>(`/marketplace/products/${encodeURIComponent(slug)}/sample-data`),
   qualityCreate: (body: Record<string, unknown>) =>
     request<QualityAssertion>('/quality/assertions', { method: 'POST', body: JSON.stringify(body) }),
   // Unified tags (Fase 3.10)
@@ -386,6 +407,11 @@ export type QualitySummary = Schema['QualitySummary']
 export type DqCurrentScore = Schema['DqCurrentScore']
 export type DqScoreListResponse = Schema['DqScoreListResponse']
 export type AssetDqScoreResponse = Schema['AssetDqScoreResponse']
+export type MarketplaceProductCard = Schema['MarketplaceProductCard']
+export type MarketplaceProductListResponse = Schema['MarketplaceProductListResponse']
+export type MarketplaceProductDetail = Schema['MarketplaceProductDetail']
+export type MarketplaceProductLineageResponse = Schema['MarketplaceProductLineageResponse']
+export type MarketplaceProductSampleDataResponse = Schema['MarketplaceProductSampleDataResponse']
 export type AssetProfile = Schema['AssetProfile']
 export type AssetSecurityDetail = Schema['AssetSecurityDetail']
 export type AssetSecuritySummary = Schema['AssetSecuritySummary']

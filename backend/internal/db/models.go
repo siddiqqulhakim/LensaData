@@ -224,6 +224,60 @@ type Classification struct {
 	ColorKey    string      `json:"color_key"`
 }
 
+type DataProduct struct {
+	ID                pgtype.UUID        `json:"id"`
+	ServiceID         pgtype.UUID        `json:"service_id"`
+	SourceSystem      string             `json:"source_system"`
+	GlobalName        string             `json:"global_name"`
+	ListingName       string             `json:"listing_name"`
+	Slug              string             `json:"slug"`
+	Title             string             `json:"title"`
+	Subtitle          string             `json:"subtitle"`
+	Description       string             `json:"description"`
+	State             string             `json:"state"`
+	Distribution      string             `json:"distribution"`
+	OwnerName         pgtype.Text        `json:"owner_name"`
+	ApproverContact   pgtype.Text        `json:"approver_contact"`
+	SupportContact    pgtype.Text        `json:"support_contact"`
+	ShareName         pgtype.Text        `json:"share_name"`
+	DomainID          pgtype.UUID        `json:"domain_id"`
+	Categories        []string           `json:"categories"`
+	BusinessNeeds     []string           `json:"business_needs"`
+	DataAttributes    []byte             `json:"data_attributes"`
+	TargetAccounts    []byte             `json:"target_accounts"`
+	Manifest          []byte             `json:"manifest"`
+	Visibility        string             `json:"visibility"`
+	PublishedOn       pgtype.Timestamptz `json:"published_on"`
+	SourceUpdatedAt   pgtype.Timestamptz `json:"source_updated_at"`
+	LastSeenRunID     pgtype.Text        `json:"last_seen_run_id"`
+	DeletedInSourceAt pgtype.Timestamptz `json:"deleted_in_source_at"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
+type DataProductAsset struct {
+	ID            pgtype.UUID        `json:"id"`
+	ProductID     pgtype.UUID        `json:"product_id"`
+	AssetID       pgtype.UUID        `json:"asset_id"`
+	AssetFqn      string             `json:"asset_fqn"`
+	Role          string             `json:"role"`
+	LastSeenRunID pgtype.Text        `json:"last_seen_run_id"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
+type DataProductQuery struct {
+	ID            pgtype.UUID        `json:"id"`
+	ProductID     pgtype.UUID        `json:"product_id"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description"`
+	SqlText       string             `json:"sql_text"`
+	Source        string             `json:"source"`
+	SqlHash       string             `json:"sql_hash"`
+	DisplayOrder  int32              `json:"display_order"`
+	LastSeenRunID pgtype.Text        `json:"last_seen_run_id"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+}
+
 type Domain struct {
 	ID                   pgtype.UUID        `json:"id"`
 	Slug                 string             `json:"slug"`

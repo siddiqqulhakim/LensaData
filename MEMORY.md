@@ -903,3 +903,21 @@ Ditambahkan 2026-12-30.
 - **Worker (`snowflake_extractor.py`, `snowflake_checkpoint.py`)**: fase opt-in `dq_scores` (`include_dq_scores=False` default, `dq_score_table=""`) dengan `dq_scores.json` di `clear_run()`. Seluruh implementasi Fase 4E–4F (`ACCESS_HISTORY`, `GET_LINEAGE`, watermarks) utuh tanpa regresi.
 - **Frontend**: `quality.tsx` tab switcher `Current Scores (DQ_CURRENT_SCORE)` & `Assertions` dengan KPI strip, `SelectMenu` filters, dan server-side pagination; `asset-detail.tsx` badge & kartu `DQ_CURRENT_SCORE` per dimensi; `lineage-flow.tsx` provenance badges `edge_sources[]`, filter toolbar `All`/`dbt`/`Snowflake`, dan banner info latency `ACCOUNT_USAGE`; `home.tsx` `Avg DQ Score` di Governance Scorecard; `service-editor-drawer.tsx` toggle opt-in `include_dq_scores` + `dq_score_table`.
 - **Verify**: worker pytest 97 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM2_DqCurrentScoreAndLineageProvenance`) ok; frontend lint (0 errors) + tsc + vite build ok.
+
+---
+
+# MILESTONE 3 (AMMAN) — Snowflake Internal Marketplace (Data Products)
+
+Ditambahkan 2026-12-30.
+- **Keputusan terkunci terpenuhi:** Marketplace 100% read-only bersumber dari ingestion **Snowflake Internal Marketplace / Organizational Listings** (tanpa manual CRUD `/api/v1/data-products` dan tanpa auto-product dari dbt `meta.data_product`).
+- **Migration `00024_data_products_marketplace.sql`**: tabel `data_products` (termasuk indeks trgm & ParadeDB BM25), `data_product_assets`, dan `data_product_queries`. Ditambahkan ke `NukeAssetsTx` & `nuke_test.go`.
+- **Ingestion contract (`api/ingestion-schema.json` + embed copy)**: `marketplace_listings_included` dan `marketplace_listings[]` (`$defs.snowflake_marketplace_listing`) pada `lensadata_snowflake`.
+- **Worker (`snowflake_extractor.py`, `snowflake_checkpoint.py`)**:
+  - Capability probe baru `internal_marketplace_accessible` (`SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE` / `INFORMATION_SCHEMA.LISTINGS`).
+  - Fase stateful `marketplace_listings` (`marketplace_listings.json` di `clear_run()`): consumer `SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE` + `DESCRIBE AVAILABLE LISTING`, provider `SHOW LISTINGS` + `DESCRIBE LISTING`, enrichment `INFORMATION_SCHEMA.LISTINGS` & opsional `SNOWFLAKE.ORGANIZATION_USAGE.LISTINGS`, parser YAML/JSON manifest tanpa dependensi eksternal (`parse_listing_manifest`), resolusi member via `SHOW GRANTS TO SHARE` (provider) / `imported_database` & `DESC SHARE` (consumer), dan fallback opsional `fallback_tag_data_product=False` (hanya tag Snowflake `TAG_DATA_PRODUCT`).
+  - Batch dedicated `marketplace_listings` + `marketplace_listings_included: true` pada trailing `finalize: true` event.
+- **Backend (`catalog/marketplace.go`, `catalog/snowflake.go`, `httpapi/marketplace.go`, `routes.go`)**:
+  - Upsert idempotent listing + resolusi `member_asset_keys` + auto-derive `domain_id` mayoritas + upsert `usage_examples` + soft-stale `MarkStaleDataProductsForService` saat finalize.
+  - 4 endpoint read-only di bawah `authMW.Require` (terbuka untuk seluruh user login termasuk `norole@`/`viewer@` untuk produk `PUBLISHED` + `public`/`internal`, menolak `403` untuk `DRAFT`/`restricted` tanpa izin catalog): `GET /api/v1/marketplace/products`, `GET /api/v1/marketplace/products/{slug}` (DTO terpisah `MarketplaceProductDetail` dengan 6 komponen tanpa `ddl`/`raw_code`/`compiled_code`/`grants`), `GET /api/v1/marketplace/products/{slug}/lineage`, dan `GET /api/v1/marketplace/products/{slug}/sample-data` (redaction PII ganda via `loadRedactedSampleData`).
+- **Frontend**: `/marketplace` storefront read-only (tanpa tombol Create, filter `SelectMenu`, Grid/List, empty state informatif), `/marketplace/:slug/:tab` dengan 7 tab (`Overview` via `SafeMarkdown` tanpa `dangerouslySetInnerHTML`, `Assets`, `Data Dictionary`, `Sample Queries`, `Sample Data` redacted, `DQ Metrics`, `Lineage` dengan `consumerMode={!canAccessCatalog}`), menu sidebar `Marketplace` untuk semua user login, pencarian Data Products di `CommandPalette`, dan toggle + capability `INTERNAL MARKETPLACE` di `ServiceEditorDrawer`.
+- **Verify**: worker pytest 100 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM3_SnowflakeMarketplaceDataProducts`) ok; frontend lint (0 errors) + tsc + vite build ok.

@@ -186,6 +186,7 @@ interface Props {
   graph: LineageGraph
   focusAssetId: string
   onOpenAsset?: (id: string) => void
+  consumerMode?: boolean
   impact?: ImpactSummary | null
   showImpactCard?: boolean
   depth?: number
@@ -392,7 +393,7 @@ function buildFlowGraph(
   return { nodes, edges, trace }
 }
 
-function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCard, depth, onDepthChange }: Props) {
+function ExplorerInner({ graph, focusAssetId, onOpenAsset, consumerMode = false, impact, showImpactCard, depth, onDepthChange }: Props) {
   const [direction, setDirection] = useState<Dir>('all')
   const [sourceFilter, setSourceFilter] = useState<SourceFilter>('all')
   const [columnMode, setColumnMode] = useState(false)
@@ -645,7 +646,7 @@ function ExplorerInner({ graph, focusAssetId, onOpenAsset, impact, showImpactCar
               )}
               {!selected?.col && (
                 <>
-                  {selNode.id !== focusId && onOpenAsset && (
+                  {!consumerMode && selNode.id !== focusId && onOpenAsset && (
                     <button
                       type="button"
                       onClick={() => handleOpenAsset(selNode.id)}

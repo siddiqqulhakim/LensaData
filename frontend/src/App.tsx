@@ -16,6 +16,8 @@ import GlossaryDetailPage from '@/pages/glossary-detail'
 import ApprovalsPage from '@/pages/approvals'
 import ApprovalDetailPage from '@/pages/approval-detail'
 import QualityPage from '@/pages/quality'
+import MarketplacePage from '@/pages/marketplace'
+import MarketplaceDetailPage from '@/pages/marketplace-detail'
 import TagsPage from '@/pages/tags'
 import IngestionPage from '@/pages/ingestion'
 import { ForbiddenPage, NotFoundPage } from '@/pages/errors'
@@ -78,6 +80,9 @@ export function App() {
 
           <Route path="/domains" element={<DomainsPage />} />
           <Route path="/quality" element={<QualityPage />} />
+          <Route path="/marketplace" element={<MarketplacePage />} />
+          <Route path="/marketplace/:slug" element={<MarketplaceDetailPage />} />
+          <Route path="/marketplace/:slug/:tab" element={<MarketplaceDetailPage />} />
           <Route path="/tags" element={<TagsPage />} />
 
           <Route path="/glossary" element={<GlossaryPage />} />
