@@ -1,17 +1,17 @@
 import { useEffect, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Check, ChevronDown, Database, Filter, LayoutGrid, List, Layers, Search, TriangleAlert, X } from 'lucide-react'
+import { Check, ChevronDown, Database, Filter, LayoutGrid, List, Layers, Lock, Search, Shield, TriangleAlert, X } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import type { CatalogAssetListItem, CatalogListParams } from '@/api/client'
 import { useAuth, useHasPermissionAnywhere } from '@/hooks/auth'
 import { Badge, Button, Input } from '@/components/ui'
 import { SelectMenu, TagChip } from '@/components/ui/pickers'
-import { certificationBadgeClass, domainBadgeClass, piiBadgeClass, runStatusBadgeClass, sourceOriginBadgeClass, tierBadgeClass, typeBadgeClass } from '@/lib/badges'
+import { certificationBadgeClass, domainBadgeClass, piiBadgeClass, policyKindBadgeClass, runStatusBadgeClass, secureBadgeClass, sourceOriginBadgeClass, tierBadgeClass, typeBadgeClass } from '@/lib/badges'
 import { PlatformIcon } from '@/components/platform-icon'
 import { ForbiddenPage } from '@/pages/errors'
 
-const ASSET_TYPES = ['model', 'source', 'seed', 'snapshot', 'table', 'view']
+const ASSET_TYPES = ['model', 'source', 'seed', 'snapshot', 'table', 'view', 'semantic_view']
 const RUN_STATUSES = ['success', 'error', 'fail', 'warn', 'skipped', 'pass']
 const CERTIFICATIONS = ['verified', 'deprecated', 'none']
 
@@ -63,6 +63,16 @@ function AssetRow({ a }: { a: CatalogAssetListItem }) {
           )}
           {a.tier && <Badge variant="palette" className={tierBadgeClass(a.tier)}>{a.tier}</Badge>}
           {a.has_pii && <Badge variant="palette" className={piiBadgeClass}>PII</Badge>}
+          {a.is_secure && (
+            <Badge variant="palette" className={secureBadgeClass}>
+              <span className="inline-flex items-center gap-0.5"><Lock className="h-2.5 w-2.5" /> Secure</span>
+            </Badge>
+          )}
+          {(a.policy_count ?? 0) > 0 && (
+            <Badge variant="palette" className={policyKindBadgeClass('MASKING_POLICY')}>
+              <span className="inline-flex items-center gap-0.5"><Shield className="h-2.5 w-2.5" /> Policy ({a.policy_count})</span>
+            </Badge>
+          )}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-1.5">
           <span className="truncate font-mono text-[11px] text-slate-500">{a.asset_key}</span>
@@ -110,6 +120,16 @@ function AssetCard({ a }: { a: CatalogAssetListItem }) {
         )}
         {a.tier && <Badge variant="palette" className={tierBadgeClass(a.tier)}>{a.tier}</Badge>}
         {a.has_pii && <Badge variant="palette" className={piiBadgeClass}>PII</Badge>}
+        {a.is_secure && (
+          <Badge variant="palette" className={secureBadgeClass}>
+            <span className="inline-flex items-center gap-0.5"><Lock className="h-2.5 w-2.5" /> Secure</span>
+          </Badge>
+        )}
+        {(a.policy_count ?? 0) > 0 && (
+          <Badge variant="palette" className={policyKindBadgeClass('MASKING_POLICY')}>
+            <span className="inline-flex items-center gap-0.5"><Shield className="h-2.5 w-2.5" /> Policy ({a.policy_count})</span>
+          </Badge>
+        )}
       </div>
       {/* Row 2 */}
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
@@ -163,6 +183,9 @@ export default function DiscoverPage() {
   const tag = params.get('tag') ?? ''
   const certification = params.get('certification') ?? ''
   const pii = params.get('pii') === 'true'
+  const hasPolicy = params.get('has_policy') === 'true'
+  const policyKind = params.get('policy_kind') ?? ''
+  const isSecure = params.get('is_secure') === 'true'
   const service = params.get('service') ?? ''
   const database = params.get('database') ?? ''
   const schemaName = params.get('schema') ?? ''
@@ -218,6 +241,26 @@ export default function DiscoverPage() {
     setParams(next, { replace: true })
   }
 
+  const securityFilterValue = isSecure
+    ? 'is_secure'
+    : policyKind
+      ? `kind:${policyKind}`
+      : hasPolicy
+        ? 'has_policy'
+        : ''
+
+  const setSecurityFilter = (val: string) => {
+    const next = new URLSearchParams(params)
+    next.delete('has_policy')
+    next.delete('policy_kind')
+    next.delete('is_secure')
+    if (val === 'has_policy') next.set('has_policy', 'true')
+    else if (val === 'is_secure') next.set('is_secure', 'true')
+    else if (val.startsWith('kind:')) next.set('policy_kind', val.slice(5))
+    next.delete('offset')
+    setParams(next, { replace: true })
+  }
+
   const effectiveSort = sortParam || (q ? 'relevance' : 'asset_key')
   const listParams: CatalogListParams = {
     q: q || undefined,
@@ -227,6 +270,9 @@ export default function DiscoverPage() {
     tag: tag || undefined,
     certification: certification || undefined,
     pii: pii || undefined,
+    has_policy: hasPolicy || undefined,
+    policy_kind: policyKind || undefined,
+    is_secure: isSecure || undefined,
     service: service || undefined,
     database: database || undefined,
     schema: schemaName || undefined,
@@ -255,6 +301,9 @@ export default function DiscoverPage() {
   if (certification) activeFilters.push({ key: 'certification', value: certification, label: `Certification: ${certification}` })
   if (runStatus) activeFilters.push({ key: 'run_status', value: runStatus, label: `Run: ${runStatus}` })
   if (pii) activeFilters.push({ key: 'pii', value: 'true', label: 'PII only' })
+  if (hasPolicy) activeFilters.push({ key: 'has_policy', value: 'true', label: 'Has Policy' })
+  if (policyKind) activeFilters.push({ key: 'policy_kind', value: policyKind, label: `Policy: ${policyKind}` })
+  if (isSecure) activeFilters.push({ key: 'is_secure', value: 'true', label: 'Secure Only' })
   if (service) activeFilters.push({ key: 'service', value: service, label: `Service: ${service}` })
   if (database) activeFilters.push({ key: 'database', value: database, label: `Database: ${database}` })
   if (schemaName) activeFilters.push({ key: 'schema', value: schemaName, label: `Schema: ${schemaName}` })
@@ -359,6 +408,24 @@ export default function DiscoverPage() {
           size="md"
           className="text-xs"
           options={[{ value: '', label: 'Any status' }, ...RUN_STATUSES.map((s) => ({ value: s, label: s }))]}
+        />
+      </div>
+      <div>
+        <label className="mb-1 block text-[11px] font-medium uppercase tracking-wide text-slate-400">Security / Policy</label>
+        <SelectMenu
+          value={securityFilterValue}
+          onValueChange={setSecurityFilter}
+          ariaLabel="Filter security policy"
+          size="md"
+          className="text-xs"
+          options={[
+            { value: '', label: 'Any' },
+            { value: 'has_policy', label: 'Has Policy' },
+            { value: 'kind:MASKING_POLICY', label: 'Masking Policy' },
+            { value: 'kind:ROW_ACCESS_POLICY', label: 'Row Access Policy' },
+            { value: 'kind:AGGREGATION_POLICY', label: 'Aggregation Policy' },
+            { value: 'is_secure', label: 'Secure Only' },
+          ]}
         />
       </div>
       <div>

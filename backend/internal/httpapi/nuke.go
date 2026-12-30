@@ -47,6 +47,8 @@ func NukeAssetsTx(ctx context.Context, tx pgx.Tx, actorID uuid.UUID) (map[string
 		{"asset_glossary_links", `DELETE FROM asset_glossary_links`},
 		{"business_glossary_terms", `DELETE FROM business_glossary_terms`},
 		{"asset_classifications", `DELETE FROM asset_classifications`},
+		{"asset_policies", `DELETE FROM asset_policies`},
+		{"asset_grants", `DELETE FROM asset_grants`},
 		{"quality_assertions", `DELETE FROM quality_assertions`},
 		{"asset_profiles", `DELETE FROM asset_profiles`},
 		{"tag_assignments", `DELETE FROM tag_assignments`},

@@ -9,16 +9,19 @@ import {
   Clock,
   Copy,
   Database,
+  EyeOff,
   GitBranch,
   Layers,
+  Lock,
   Search,
+  Shield,
   Table2,
   TriangleAlert,
 } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import { formatBytes, formatCompactNumber } from '@/components/quality-explorer'
 import { PlatformIcon } from '@/components/platform-icon'
-import type { AssetEditRequest, ImpactSummary, TagItem } from '@/api/client'
+import type { AssetEditRequest, AssetSecurityDetail, ImpactSummary, SemanticViewMetadata, TagItem } from '@/api/client'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import { GlossaryChip, GlossaryTermPicker, MultiTagPicker, SearchableCombobox, SelectMenu, TagChip } from '@/components/ui/pickers'
 import LineageFlowExplorer from '@/components/lineage-flow'
@@ -29,8 +32,11 @@ import {
   approvalStatusBadgeClass,
   certificationBadgeClass,
   domainBadgeClass,
+  maskedBadgeClass,
+  policyKindBadgeClass,
   qualityStatusBadgeClass,
   runStatusBadgeClass,
+  secureBadgeClass,
   sourceOriginBadgeClass,
   tierBadgeClass,
   typeBadgeClass,
@@ -38,8 +44,8 @@ import {
 import { formatDateTime, relativeTime, cn } from '@/lib/utils'
 import { ForbiddenPage } from '@/pages/errors'
 
-type Tab = 'schema' | 'quality' | 'profile' | 'properties' | 'sql' | 'lineage'
-const TAB_KEYS: Tab[] = ['schema', 'quality', 'profile', 'properties', 'sql', 'lineage']
+type Tab = 'schema' | 'quality' | 'profile' | 'properties' | 'sql' | 'lineage' | 'security'
+const TAB_KEYS: Tab[] = ['schema', 'quality', 'profile', 'properties', 'sql', 'lineage', 'security']
 
 type Edits = {
   description?: string
@@ -145,6 +151,7 @@ export default function AssetDetailPage() {
   const allApprovals = useQuery({ queryKey: ['approvals-for-asset', id], queryFn: () => api.approvals({ limit: 100 }), retry: false })
   const glossaryTerms = useQuery({ queryKey: ['glossary-terms-picker'], queryFn: () => api.glossaryTerms({ limit: 100 }), enabled: Boolean(id), retry: false })
   const profile = useQuery({ queryKey: ['asset-profile', id], queryFn: () => api.assetProfile(id!), enabled: Boolean(id) && tab === 'profile', retry: false })
+  const securityDetail = useQuery({ queryKey: ['asset-security', id], queryFn: () => api.assetSecurity(id!), enabled: Boolean(id) && tab === 'security', retry: false })
 
   useEffect(() => {
     setEdits(emptyEdits)
@@ -246,7 +253,7 @@ export default function AssetDetailPage() {
   }
   if (detail.isLoading || !detail.data) return <DetailSkeleton />
 
-  const { asset, columns, glossary_terms: assetTerms, asset_tags: assetTagItems } = detail.data
+  const { asset, columns, glossary_terms: assetTerms, asset_tags: assetTagItems, security, semantic_view: semanticView } = detail.data
   const assetDomainSlug = asset.domain_slug ?? null
   const domainLabel = asset.domain_name || asset.domain_slug || ''
   const isAdminGlobal = hasRoleBinding(me, ['admin'])
@@ -391,6 +398,18 @@ export default function AssetDetailPage() {
                 </div>
                 <div className="flex flex-wrap gap-1.5">
                   <Badge variant="palette" className={typeBadgeClass(asset.asset_type)}>{asset.asset_type}</Badge>
+                  {asset.is_secure && (
+                    <Badge variant="palette" className={secureBadgeClass} title="Snowflake Secure Object">
+                      <span className="inline-flex items-center gap-1"><Lock className="h-3 w-3" /> Secure</span>
+                    </Badge>
+                  )}
+                  {security && security.policy_count > 0 && (
+                    <button type="button" onClick={() => setTab('security')} className="focus:outline-none">
+                      <Badge variant="palette" className={policyKindBadgeClass('MASKING_POLICY')} title="View policies applied in Security tab">
+                        <span className="inline-flex items-center gap-1"><Shield className="h-3 w-3" /> {security.policy_count} {security.policy_count === 1 ? 'Policy' : 'Policies'}</span>
+                      </Badge>
+                    </button>
+                  )}
                   {asset.source_origin.map((o) => (
                     <Badge key={o} variant="palette" className={sourceOriginBadgeClass(o)}>
                       <span className="inline-flex items-center gap-1"><PlatformIcon platform={o} className="h-3 w-3" />{o}</span>
@@ -540,6 +559,7 @@ export default function AssetDetailPage() {
                 ['properties', 'Properties', Layers],
                 ['sql', 'SQL', Database],
                 ['lineage', 'Lineage', GitBranch],
+                ['security', security && security.policy_count > 0 ? `Security (${security.policy_count})` : 'Security', Shield],
               ] as [Tab, string, typeof Table2][]
             ).map(([key, label, Icon]) => (
               <button
@@ -555,7 +575,11 @@ export default function AssetDetailPage() {
           </div>
 
           {tab === 'schema' && (
-            <Card>
+            <div className="space-y-4">
+              {asset.asset_type === 'semantic_view' && semanticView && (
+                <SemanticViewPanel semanticView={semanticView} />
+              )}
+              <Card>
               <CardContent className="p-0">
                 <div className="flex flex-col gap-3 border-b border-slate-100 p-3 sm:flex-row sm:items-center dark:border-slate-800">
                   <div className="relative min-w-[200px] flex-1">
@@ -618,6 +642,14 @@ export default function AssetDetailPage() {
                                     title={c.foreign_key_ref ? `References ${c.foreign_key_ref.database}.${c.foreign_key_ref.schema}.${c.foreign_key_ref.table}.${c.foreign_key_ref.column}` : 'Foreign key'}
                                     className="rounded border border-violet-300 bg-violet-50 px-1 py-0.5 text-[9px] font-semibold uppercase leading-none text-violet-800 dark:border-violet-800 dark:bg-violet-950/40 dark:text-violet-300"
                                   >FK</span>
+                                )}
+                                {c.is_masked && (
+                                  <span
+                                    title={c.masking_policies && c.masking_policies.length > 0 ? `Masked by ${c.masking_policies.join(', ')}` : 'Masked by Snowflake Masking Policy'}
+                                    className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 text-[9px] font-semibold uppercase leading-none ${maskedBadgeClass}`}
+                                  >
+                                    <EyeOff className="h-2.5 w-2.5" /> Masked
+                                  </span>
                                 )}
                               </span>
                             </td>
@@ -740,6 +772,7 @@ export default function AssetDetailPage() {
                 </div>
               </CardContent>
             </Card>
+            </div>
           )}
 
           {tab === 'lineage' && (
@@ -790,6 +823,14 @@ export default function AssetDetailPage() {
               <CardContent>
                 {activeSql ? (
                   <pre className="max-h-[520px] overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">{activeSql}</pre>
+                ) : asset.is_secure ? (
+                  <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
+                    <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600 dark:text-amber-400" />
+                    <div>
+                      <div className="font-medium">DDL is hidden by Snowflake for this Secure View.</div>
+                      <p className="mt-0.5 text-xs text-amber-800/90 dark:text-amber-300/90">Lineage is resolved from OBJECT_DEPENDENCIES.</p>
+                    </div>
+                  </div>
                 ) : (
                   <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-sm text-slate-500 dark:border-slate-700">
                     No SQL recorded for this asset{asset.asset_type === 'source' || asset.asset_type === 'seed' ? ' (sources and seeds do not carry SQL)' : ''}.
@@ -819,6 +860,8 @@ export default function AssetDetailPage() {
           {tab === 'profile' && <ProfileTab profile={profile} dbtMeta={dbtMeta} />}
 
           {tab === 'properties' && <PropertiesTab asset={asset} dbtMeta={dbtMeta} />}
+
+          {tab === 'security' && <SecurityTab security={securityDetail} />}
         </div>
 
         <aside className="w-full space-y-4 xl:w-80 xl:shrink-0">
@@ -1152,6 +1195,253 @@ function DetailSkeleton() {
         <div className="h-64 rounded-xl bg-slate-100 lg:col-span-2 dark:bg-slate-800/60" />
         <div className="h-64 rounded-xl bg-slate-100 dark:bg-slate-800/60" />
       </div>
+    </div>
+  )
+}
+
+function SemanticViewPanel({ semanticView }: { semanticView: SemanticViewMetadata }) {
+  const logicalTables = (semanticView.logical_tables ?? []) as Array<Record<string, unknown>>
+  const dimensions = (semanticView.dimensions ?? []) as Array<Record<string, unknown>>
+  const facts = (semanticView.facts ?? []) as Array<Record<string, unknown>>
+  const metrics = (semanticView.metrics ?? []) as Array<Record<string, unknown>>
+  const relationships = (semanticView.relationships ?? []) as Array<Record<string, unknown>>
+  if (
+    logicalTables.length === 0 &&
+    dimensions.length === 0 &&
+    facts.length === 0 &&
+    metrics.length === 0 &&
+    relationships.length === 0
+  ) {
+    return null
+  }
+  return (
+    <Card>
+      <CardHeader className="pb-2">
+        <CardTitle className="text-sm font-semibold text-slate-600 dark:text-slate-300">Semantic View Structure</CardTitle>
+      </CardHeader>
+      <CardContent className="space-y-4 text-xs">
+        {logicalTables.length > 0 && (
+          <div>
+            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Logical Tables ({logicalTables.length})
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              {logicalTables.map((t, i) => (
+                <div key={i} className="rounded-lg border border-slate-200 p-2.5 dark:border-slate-800">
+                  <div className="font-mono font-semibold text-slate-800 dark:text-slate-200">{String(t.name ?? '')}</div>
+                  {Boolean(t.base_table) && <div className="mt-0.5 font-mono text-[11px] text-slate-500">Base: {String(t.base_table)}</div>}
+                  {Boolean(t.comment) && <div className="mt-1 text-slate-600 dark:text-slate-400">{String(t.comment)}</div>}
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+        <div className="grid gap-3 md:grid-cols-3">
+          {([
+            ['Dimensions', dimensions],
+            ['Facts', facts],
+            ['Metrics', metrics],
+          ] as Array<[string, Array<Record<string, unknown>>]>).map(([label, items]) => (
+            <div key={label} className="rounded-lg border border-slate-200 p-3 dark:border-slate-800">
+              <div className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+                {label} ({items.length})
+              </div>
+              {items.length === 0 ? (
+                <div className="text-slate-400">None</div>
+              ) : (
+                <ul className="space-y-1.5">
+                  {items.map((it, idx) => (
+                    <li key={idx} className="border-b border-slate-100 pb-1 last:border-0 last:pb-0 dark:border-slate-800/70">
+                      <div className="font-mono font-medium text-slate-800 dark:text-slate-200">{String(it.name ?? '')}</div>
+                      {Boolean(it.expr) && <div className="truncate font-mono text-[11px] text-slate-500" title={String(it.expr)}>{String(it.expr)}</div>}
+                      {Boolean(it.comment) && <div className="text-[11px] text-slate-500">{String(it.comment)}</div>}
+                    </li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          ))}
+        </div>
+        {relationships.length > 0 && (
+          <div>
+            <div className="mb-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Relationships ({relationships.length})
+            </div>
+            <div className="space-y-1">
+              {relationships.map((r, i) => (
+                <div key={i} className="flex flex-wrap items-center gap-2 rounded border border-slate-200 px-2.5 py-1.5 font-mono dark:border-slate-800">
+                  <span className="font-semibold">{String(r.name ?? `rel_${i + 1}`)}</span>
+                  <span className="text-slate-500">{String(r.from_table ?? '')} → {String(r.to_table ?? '')}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  )
+}
+
+function SecurityTab({ security }: { security: { isLoading: boolean; isError: boolean; data?: AssetSecurityDetail } }) {
+  const [grantSearch, setGrantSearch] = useState('')
+  if (security.isLoading) {
+    return <Card><CardContent className="p-6 text-sm text-slate-500">Loading security details…</CardContent></Card>
+  }
+  if (security.isError || !security.data) {
+    return (
+      <Card>
+        <CardContent className="p-6 text-sm text-slate-500">
+          Security details could not be loaded for this asset.
+        </CardContent>
+      </Card>
+    )
+  }
+  const data = security.data
+  const q = grantSearch.trim().toLowerCase()
+  const filteredGrants = (data.grants ?? []).filter(
+    (g) => !q || g.grantee_name.toLowerCase().includes(q) || g.privilege.toLowerCase().includes(q) || g.grantee_type.toLowerCase().includes(q),
+  )
+  const kpi = (label: string, value: string | number) => (
+    <Card className="min-w-0">
+      <CardHeader className="pb-1.5">
+        <CardTitle className="text-[11px] font-medium uppercase tracking-wide text-slate-500">{label}</CardTitle>
+      </CardHeader>
+      <CardContent className="min-w-0">
+        <div className="truncate text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100" title={String(value)}>{value}</div>
+      </CardContent>
+    </Card>
+  )
+
+  return (
+    <div className="space-y-4">
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
+        {kpi('Owner Role', data.snowflake_owner_role || '—')}
+        {kpi('Secure Object', data.is_secure ? 'Yes' : 'No')}
+        {kpi('Masking', data.counts.masking_policy_count)}
+        {kpi('Row Access', data.counts.row_access_policy_count)}
+        {kpi('Aggregation', data.counts.aggregation_policy_count)}
+        {kpi('Grants', data.counts.grant_count)}
+      </div>
+
+      <Card>
+        <CardHeader className="pb-2 flex flex-row items-center justify-between space-y-0">
+          <CardTitle className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+            Policies Applied ({data.policies.length})
+          </CardTitle>
+        </CardHeader>
+        <CardContent className="p-0">
+          {data.policies.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              No Snowflake policies recorded for this asset. Enable <span className="font-mono">Include Policies</span> on the Snowflake service and ensure <span className="font-mono">POLICY_REFERENCES</span> privileges are granted.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="border-b border-slate-200 bg-slate-50 text-left text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-900/60">
+                  <tr>
+                    <th className="px-4 py-2.5 font-medium">Policy</th>
+                    <th className="px-4 py-2.5 font-medium">Kind</th>
+                    <th className="px-4 py-2.5 font-medium">Target Column</th>
+                    <th className="px-4 py-2.5 font-medium">Arguments</th>
+                    <th className="px-4 py-2.5 font-medium">Source</th>
+                    <th className="px-4 py-2.5 font-medium">Status</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {data.policies.map((p) => (
+                    <tr key={p.id}>
+                      <td className="px-4 py-2.5">
+                        <div className="font-mono text-xs font-medium text-slate-800 dark:text-slate-200">{p.policy_name}</div>
+                        <div className="font-mono text-[11px] text-slate-400">{p.policy_fqn}</div>
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <Badge variant="palette" className={policyKindBadgeClass(p.policy_kind)}>
+                          {p.policy_kind.replace(/_/g, ' ')}
+                        </Badge>
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-xs">
+                        {p.ref_column_name || <span className="text-slate-400">Table-level</span>}
+                      </td>
+                      <td className="px-4 py-2.5 font-mono text-xs text-slate-500">
+                        {p.ref_arg_column_names.length > 0 ? p.ref_arg_column_names.join(', ') : '—'}
+                      </td>
+                      <td className="px-4 py-2.5 text-xs">
+                        {p.tag_name ? (
+                          <Badge variant="outline" className="font-mono !text-[10px]">
+                            Tag: {p.tag_name}{p.tag_value ? `=${p.tag_value}` : ''}
+                          </Badge>
+                        ) : (
+                          <span className="text-slate-500">Direct</span>
+                        )}
+                      </td>
+                      <td className="px-4 py-2.5">
+                        <Badge variant="palette" className={p.policy_status.toUpperCase() === 'ACTIVE' ? 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300' : 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300'}>
+                          {p.policy_status}
+                        </Badge>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader className="pb-2 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between space-y-0">
+          <CardTitle className="text-sm font-semibold text-slate-600 dark:text-slate-300">
+            Grants &amp; Privileges ({data.grants.length})
+          </CardTitle>
+          {data.grants.length > 0 && (
+            <div className="relative w-full sm:w-64">
+              <Search className="absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-400" />
+              <Input
+                value={grantSearch}
+                onChange={(e) => setGrantSearch(e.target.value)}
+                placeholder="Filter by role or privilege…"
+                className="h-8 pl-8 text-xs"
+              />
+            </div>
+          )}
+        </CardHeader>
+        <CardContent className="p-0">
+          {data.grants.length === 0 ? (
+            <div className="p-6 text-center text-xs text-slate-500">
+              No grants recorded for this asset. Enable <span className="font-mono">Include Grants</span> on the Snowflake service and ensure <span className="font-mono">GRANTS_TO_ROLES</span> privileges are granted.
+            </div>
+          ) : (
+            <div className="overflow-x-auto">
+              <table className="w-full text-sm">
+                <thead className="border-b border-slate-200 bg-slate-50 text-left text-xs uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-900/60">
+                  <tr>
+                    <th className="px-4 py-2.5 font-medium">Grantee</th>
+                    <th className="px-4 py-2.5 font-medium">Type</th>
+                    <th className="px-4 py-2.5 font-medium">Privilege</th>
+                    <th className="px-4 py-2.5 font-medium">Grant Option</th>
+                    <th className="px-4 py-2.5 font-medium">Granted By</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {filteredGrants.length === 0 ? (
+                    <tr><td colSpan={5} className="px-4 py-6 text-center text-xs text-slate-500">No grants match your search.</td></tr>
+                  ) : (
+                    filteredGrants.map((g) => (
+                      <tr key={g.id}>
+                        <td className="px-4 py-2 font-mono text-xs font-medium text-slate-800 dark:text-slate-200">{g.grantee_name}</td>
+                        <td className="px-4 py-2"><Badge variant="outline" className="!text-[10px]">{g.grantee_type}</Badge></td>
+                        <td className="px-4 py-2 font-mono text-xs">{g.privilege}</td>
+                        <td className="px-4 py-2 text-xs text-slate-500">{g.grant_option ? 'Yes' : 'No'}</td>
+                        <td className="px-4 py-2 font-mono text-xs text-slate-500">{g.granted_by || '—'}</td>
+                      </tr>
+                    ))
+                  )}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </CardContent>
+      </Card>
     </div>
   )
 }

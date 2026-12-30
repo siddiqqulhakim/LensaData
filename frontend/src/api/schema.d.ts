@@ -792,6 +792,9 @@ export interface paths {
                     tag?: string;
                     certification?: string;
                     pii?: boolean;
+                    has_policy?: boolean;
+                    policy_kind?: "MASKING_POLICY" | "ROW_ACCESS_POLICY" | "AGGREGATION_POLICY" | "PROJECTION_POLICY" | "PRIVACY_POLICY" | "OTHER";
+                    is_secure?: boolean;
                     sort?: "asset_key" | "name" | "updated_at";
                     limit?: number;
                     offset?: number;
@@ -2032,6 +2035,55 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["AssetProfile"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalog/assets/{id}/security": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Asset security information — policies applied and grants/privileges */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Security detail */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AssetSecurityDetail"];
                     };
                 };
                 401: components["responses"]["Unauthorized"];
@@ -3588,6 +3640,8 @@ export interface components {
             steward_user_id?: string | null;
             /** @enum {string} */
             steward_source?: "asset" | "domain" | "none";
+            is_secure?: boolean;
+            policy_count?: number;
         };
         CatalogAssetListResponse: {
             assets: components["schemas"]["CatalogAssetListItem"][];
@@ -3613,6 +3667,8 @@ export interface components {
             foreign_key_ref?: {
                 [key: string]: unknown;
             } | null;
+            is_masked?: boolean;
+            masking_policies?: string[];
         };
         LineageNode: {
             /** Format: uuid */
@@ -3687,11 +3743,15 @@ export interface components {
                 manual_overrides?: string[];
                 /** Format: uuid */
                 service_id?: string | null;
+                is_secure?: boolean;
+                snowflake_owner_role?: string | null;
             };
             columns: components["schemas"]["CatalogColumn"][];
             classifications: components["schemas"]["AssetClassification"][];
             glossary_terms: components["schemas"]["AssetGlossaryTerm"][];
             asset_tags: components["schemas"]["TagItem"][];
+            security?: components["schemas"]["AssetSecuritySummary"];
+            semantic_view?: components["schemas"]["SemanticViewMetadata"];
             upstream: components["schemas"]["LineageNode"][];
             downstream: components["schemas"]["LineageNode"][];
             graph: components["schemas"]["LineageGraph"];
@@ -4495,6 +4555,88 @@ export interface components {
             tag_id: string;
             column_name?: string | null;
             replace_in_group?: boolean;
+        };
+        AssetPolicy: {
+            /** Format: uuid */
+            id: string;
+            policy_name: string;
+            policy_db?: string;
+            policy_schema?: string;
+            policy_fqn: string;
+            policy_kind: string;
+            ref_column_name?: string | null;
+            ref_arg_column_names: string[];
+            tag_db?: string | null;
+            tag_schema?: string | null;
+            tag_name?: string | null;
+            tag_value?: string | null;
+            policy_status: string;
+            body_excerpt?: string | null;
+            source: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        AssetGrant: {
+            /** Format: uuid */
+            id: string;
+            grantee_name: string;
+            grantee_type: string;
+            privilege: string;
+            grant_option: boolean;
+            granted_by?: string | null;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        AssetSecuritySummary: {
+            is_secure: boolean;
+            snowflake_owner_role?: string | null;
+            policy_count: number;
+            masking_policy_count: number;
+            row_access_policy_count: number;
+            aggregation_policy_count: number;
+            projection_policy_count: number;
+            privacy_policy_count?: number;
+            grant_count: number;
+            policies: components["schemas"]["AssetPolicy"][];
+        };
+        AssetSecurityDetail: {
+            /** Format: uuid */
+            asset_id: string;
+            fqn: string;
+            is_secure: boolean;
+            snowflake_owner_role?: string | null;
+            counts: {
+                policy_count: number;
+                masking_policy_count: number;
+                row_access_policy_count: number;
+                aggregation_policy_count: number;
+                projection_policy_count: number;
+                privacy_policy_count?: number;
+                other_policy_count?: number;
+                grant_count: number;
+            };
+            policies: components["schemas"]["AssetPolicy"][];
+            grants: components["schemas"]["AssetGrant"][];
+        };
+        SemanticViewMetadata: {
+            logical_tables?: {
+                [key: string]: unknown;
+            }[];
+            dimensions?: {
+                [key: string]: unknown;
+            }[];
+            facts?: {
+                [key: string]: unknown;
+            }[];
+            metrics?: {
+                [key: string]: unknown;
+            }[];
+            relationships?: {
+                [key: string]: unknown;
+            }[];
+            source_tables?: string[];
+        } & {
+            [key: string]: unknown;
         };
     };
     responses: {

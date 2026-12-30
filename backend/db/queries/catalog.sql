@@ -152,7 +152,9 @@ SELECT a.id, a.asset_key, a.name, a.platform, a.service_name, a.database_name, a
        CASE WHEN a.owner_user_id IS NOT NULL THEN 'asset' WHEN d.default_owner_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS owner_source,
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
-       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source
+       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
+       a.is_secure,
+       (SELECT count(*) FROM asset_policies p WHERE p.asset_id = a.id)::int AS policy_count
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -176,6 +178,9 @@ WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uu
                   WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower(sqlc.narg(tag)::text) OR lower(t.slug) = lower(sqlc.narg(tag)::text))))
   AND (sqlc.narg(certification)::text IS NULL OR a.certification_status = sqlc.narg(certification)::text)
   AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool)
+  AND (sqlc.narg(has_policy)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = sqlc.narg(has_policy)::bool)
+  AND (sqlc.narg(policy_kind)::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper(sqlc.narg(policy_kind)::text)))
+  AND (sqlc.narg(is_secure)::bool IS NULL OR a.is_secure = sqlc.narg(is_secure)::bool)
 ORDER BY
   CASE WHEN sqlc.arg(sort)::text = 'name' THEN a.name END ASC NULLS LAST,
   CASE WHEN sqlc.arg(sort)::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
@@ -204,7 +209,10 @@ WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uu
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
                   WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower(sqlc.narg(tag)::text) OR lower(t.slug) = lower(sqlc.narg(tag)::text))))
   AND (sqlc.narg(certification)::text IS NULL OR a.certification_status = sqlc.narg(certification)::text)
-  AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool);
+  AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool)
+  AND (sqlc.narg(has_policy)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = sqlc.narg(has_policy)::bool)
+  AND (sqlc.narg(policy_kind)::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper(sqlc.narg(policy_kind)::text)))
+  AND (sqlc.narg(is_secure)::bool IS NULL OR a.is_secure = sqlc.narg(is_secure)::bool);
 
 -- name: ListCatalogAssetsILike :many
 -- Fallback when the ParadeDB BM25 index is unavailable.
@@ -219,7 +227,9 @@ SELECT a.id, a.asset_key, a.name, a.platform, a.service_name, a.database_name, a
        CASE WHEN a.owner_user_id IS NOT NULL THEN 'asset' WHEN d.default_owner_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS owner_source,
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
-       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source
+       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
+       a.is_secure,
+       (SELECT count(*) FROM asset_policies p WHERE p.asset_id = a.id)::int AS policy_count
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -241,6 +251,9 @@ WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uu
                   WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower(sqlc.narg(tag)::text) OR lower(t.slug) = lower(sqlc.narg(tag)::text))))
   AND (sqlc.narg(certification)::text IS NULL OR a.certification_status = sqlc.narg(certification)::text)
   AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool)
+  AND (sqlc.narg(has_policy)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = sqlc.narg(has_policy)::bool)
+  AND (sqlc.narg(policy_kind)::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper(sqlc.narg(policy_kind)::text)))
+  AND (sqlc.narg(is_secure)::bool IS NULL OR a.is_secure = sqlc.narg(is_secure)::bool)
 ORDER BY
   CASE WHEN sqlc.arg(sort)::text = 'name' THEN a.name END ASC NULLS LAST,
   CASE WHEN sqlc.arg(sort)::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
@@ -267,7 +280,10 @@ WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uu
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
                   WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower(sqlc.narg(tag)::text) OR lower(t.slug) = lower(sqlc.narg(tag)::text))))
   AND (sqlc.narg(certification)::text IS NULL OR a.certification_status = sqlc.narg(certification)::text)
-  AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool);
+  AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool)
+  AND (sqlc.narg(has_policy)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = sqlc.narg(has_policy)::bool)
+  AND (sqlc.narg(policy_kind)::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper(sqlc.narg(policy_kind)::text)))
+  AND (sqlc.narg(is_secure)::bool IS NULL OR a.is_secure = sqlc.narg(is_secure)::bool);
 
 -- name: GetCatalogAsset :one
 SELECT a.id, a.asset_key, a.platform, a.service_name, a.database_name, a.schema_name, a.name, a.asset_type,
@@ -283,7 +299,8 @@ SELECT a.id, a.asset_key, a.platform, a.service_name, a.database_name, a.schema_
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
        CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
-       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id
+       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id,
+       a.is_secure, a.snowflake_owner_role
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -304,7 +321,8 @@ SELECT a.id, a.asset_key, a.platform, a.service_name, a.database_name, a.schema_
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
        CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
-       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id
+       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id,
+       a.is_secure, a.snowflake_owner_role
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -313,7 +331,7 @@ WHERE lower(a.asset_key) = lower($1);
 
 -- name: ListCatalogColumns :many
 SELECT id, asset_id, name, ordinal_position, data_type, description, tags, meta,
-       is_nullable, default_value, is_primary_key, is_foreign_key, foreign_key_ref
+       is_nullable, default_value, is_primary_key, is_foreign_key, foreign_key_ref, is_masked
 FROM catalog_columns
 WHERE asset_id = $1
 ORDER BY ordinal_position ASC NULLS LAST, name ASC;

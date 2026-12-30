@@ -18,17 +18,19 @@ import (
 // SnowflakeFacet is the structured Snowflake metadata payload carried in
 // metadata.lensadata_snowflake.
 type SnowflakeFacet struct {
-	BatchIndex  int                   `json:"batch_index"`
-	BatchTotal  int                   `json:"batch_total"`
-	IsFinal     bool                  `json:"is_final"`
-	Finalize    bool                  `json:"finalize"`
-	ServiceID   string                `json:"service_id"`
-	Service     string                `json:"service_name"`
-	Scope       SnowflakeScope        `json:"scope"`
-	Assets      []SnowflakeAsset      `json:"assets"`
-	Edges       []SnowflakeEdge       `json:"edges"`
-	ColumnEdges []SnowflakeColumnEdge `json:"column_edges"`
-	Warnings    []string              `json:"warnings"`
+	BatchIndex       int                   `json:"batch_index"`
+	BatchTotal       int                   `json:"batch_total"`
+	IsFinal          bool                  `json:"is_final"`
+	Finalize         bool                  `json:"finalize"`
+	PoliciesIncluded bool                  `json:"policies_included"`
+	GrantsIncluded   bool                  `json:"grants_included"`
+	ServiceID        string                `json:"service_id"`
+	Service          string                `json:"service_name"`
+	Scope            SnowflakeScope        `json:"scope"`
+	Assets           []SnowflakeAsset      `json:"assets"`
+	Edges            []SnowflakeEdge       `json:"edges"`
+	ColumnEdges      []SnowflakeColumnEdge `json:"column_edges"`
+	Warnings         []string              `json:"warnings"`
 }
 
 // SnowflakeEdge is one table-level lineage edge from Snowflake DDL or OBJECT_DEPENDENCIES.
@@ -55,39 +57,85 @@ type SnowflakeScope struct {
 	IncludeViews bool     `json:"include_views"`
 }
 
-// SnowflakeAsset is one Snowflake table/view object with physical metadata.
+// SnowflakeAsset is one Snowflake table/view/semantic_view object with physical metadata.
 type SnowflakeAsset struct {
-	AssetKey      string              `json:"asset_key"`
-	Database      string              `json:"database"`
-	Schema        string              `json:"schema"`
-	Name          string              `json:"name"`
-	TableType     string              `json:"table_type"`
-	AssetType     string              `json:"asset_type"`
-	Description   string              `json:"description"`
-	RowCount      *int64              `json:"row_count"`
-	SizeBytes     *int64              `json:"bytes"`
-	CreatedAt     string              `json:"created_at"`
-	LastAlteredAt string              `json:"last_altered_at"`
-	DDL           string              `json:"ddl"`
-	Columns       []SnowflakeColumn   `json:"columns"`
-	ObjectTags    []SnowflakeTagValue `json:"object_tags"`
-	Owner         string              `json:"owner"`
-	ClusteringKey string              `json:"clustering_key"`
-	RetentionTime *int64              `json:"retention_time"`
-	Comment       string              `json:"comment"`
+	AssetKey           string                 `json:"asset_key"`
+	Database           string                 `json:"database"`
+	Schema             string                 `json:"schema"`
+	Name               string                 `json:"name"`
+	TableType          string                 `json:"table_type"`
+	AssetType          string                 `json:"asset_type"`
+	Description        string                 `json:"description"`
+	RowCount           *int64                 `json:"row_count"`
+	SizeBytes          *int64                 `json:"bytes"`
+	CreatedAt          string                 `json:"created_at"`
+	LastAlteredAt      string                 `json:"last_altered_at"`
+	DDL                string                 `json:"ddl"`
+	Columns            []SnowflakeColumn      `json:"columns"`
+	ObjectTags         []SnowflakeTagValue    `json:"object_tags"`
+	Owner              string                 `json:"owner"`
+	SnowflakeOwnerRole string                 `json:"snowflake_owner_role"`
+	IsSecure           bool                   `json:"is_secure"`
+	SemanticView       *SnowflakeSemanticView `json:"semantic_view,omitempty"`
+	Policies           []SnowflakePolicyRef   `json:"policies"`
+	Grants             []SnowflakeGrant       `json:"grants"`
+	PoliciesIncluded   bool                   `json:"policies_included"`
+	GrantsIncluded     bool                   `json:"grants_included"`
+	SecurityOnly       bool                   `json:"security_only"`
+	ClusteringKey      string                 `json:"clustering_key"`
+	RetentionTime      *int64                 `json:"retention_time"`
+	Comment            string                 `json:"comment"`
+}
+
+// SnowflakeSemanticView holds structured metadata for Snowflake SEMANTIC VIEW objects.
+type SnowflakeSemanticView struct {
+	LogicalTables []map[string]any `json:"logical_tables"`
+	Dimensions    []map[string]any `json:"dimensions"`
+	Facts         []map[string]any `json:"facts"`
+	Metrics       []map[string]any `json:"metrics"`
+	Relationships []map[string]any `json:"relationships"`
+	SourceTables  []string         `json:"source_tables"`
+}
+
+// SnowflakePolicyRef is one Snowflake policy applied to an asset or column.
+type SnowflakePolicyRef struct {
+	PolicyName        string   `json:"policy_name"`
+	PolicyDB          string   `json:"policy_db"`
+	PolicySchema      string   `json:"policy_schema"`
+	PolicyFQN         string   `json:"policy_fqn"`
+	PolicyKind        string   `json:"policy_kind"`
+	RefColumnName     string   `json:"ref_column_name"`
+	RefArgColumnNames []string `json:"ref_arg_column_names"`
+	TagDB             string   `json:"tag_db"`
+	TagSchema         string   `json:"tag_schema"`
+	TagName           string   `json:"tag_name"`
+	TagValue          string   `json:"tag_value"`
+	PolicyStatus      string   `json:"policy_status"`
+	BodyExcerpt       string   `json:"body_excerpt"`
+}
+
+// SnowflakeGrant is one privilege grant on a Snowflake object.
+type SnowflakeGrant struct {
+	GranteeName string `json:"grantee_name"`
+	GranteeType string `json:"grantee_type"`
+	Privilege   string `json:"privilege"`
+	GrantOption bool   `json:"grant_option"`
+	GrantedBy   string `json:"granted_by"`
 }
 
 // SnowflakeColumn carries physical column metadata from INFORMATION_SCHEMA.COLUMNS.
 type SnowflakeColumn struct {
-	Name           string  `json:"name"`
-	OrdinalPosition *int   `json:"ordinal_position"`
-	DataType       string  `json:"data_type"`
-	IsNullable     *bool   `json:"is_nullable"`
-	DefaultValue   string  `json:"default_value"`
-	Comment        string  `json:"comment"`
-	IsPrimaryKey   bool    `json:"is_primary_key"`
-	IsForeignKey   bool    `json:"is_foreign_key"`
-	ForeignKeyRef  *FKeyRef `json:"foreign_key_ref"`
+	Name            string         `json:"name"`
+	OrdinalPosition *int           `json:"ordinal_position"`
+	DataType        string         `json:"data_type"`
+	IsNullable      *bool          `json:"is_nullable"`
+	DefaultValue    string         `json:"default_value"`
+	Comment         string         `json:"comment"`
+	IsPrimaryKey    bool           `json:"is_primary_key"`
+	IsForeignKey    bool           `json:"is_foreign_key"`
+	ForeignKeyRef   *FKeyRef       `json:"foreign_key_ref"`
+	IsMasked        bool           `json:"is_masked"`
+	Meta            map[string]any `json:"meta"`
 }
 
 // FKeyRef is the referenced table/column for a foreign key.
@@ -113,6 +161,8 @@ type SnowflakeIngestResult struct {
 	AssetsStale         int
 	ColumnsUpserted     int
 	TagsUpserted        int
+	PoliciesUpserted    int
+	GrantsUpserted      int
 	EdgesUpserted       int
 	ColumnEdgesUpserted int
 	Warnings            []string
@@ -179,7 +229,7 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 
 	// --- assets ---
 	for _, a := range facet.Assets {
-		upserted, enriched, colCount, tagCount, aerr := upsertSnowflakeAsset(ctx, q, serviceID, serviceName, defaultDomainID, runID, a)
+		upserted, enriched, colCount, tagCount, polCount, grantCount, aerr := upsertSnowflakeAsset(ctx, q, serviceID, serviceName, defaultDomainID, runID, a)
 		if aerr != nil {
 			return SnowflakeIngestResult{}, fmt.Errorf("upsert snowflake asset %q: %w", a.AssetKey, aerr)
 		}
@@ -187,6 +237,8 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 		res.AssetsEnriched += enriched
 		res.ColumnsUpserted += colCount
 		res.TagsUpserted += tagCount
+		res.PoliciesUpserted += polCount
+		res.GrantsUpserted += grantCount
 	}
 	res.Warnings = append(res.Warnings, facet.Warnings...)
 	_ = prevWarnings
@@ -236,6 +288,37 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 		}
 		res.AssetsStale = stale
 
+		// Multi-batch safe cleanup for policies & grants across all assets seen in this run.
+		if facet.PoliciesIncluded || facet.GrantsIncluded {
+			seenIDs, lerr := q.ListSeenAssetIDsForServiceRun(ctx, sqlcdb.ListSeenAssetIDsForServiceRunParams{
+				ServiceID: serviceID,
+				RunID:     runID,
+			})
+			if lerr != nil {
+				return SnowflakeIngestResult{}, fmt.Errorf("list seen assets for security cleanup: %w", lerr)
+			}
+			for _, aid := range seenIDs {
+				if facet.PoliciesIncluded {
+					if _, derr := q.DeleteStaleAssetPolicies(ctx, sqlcdb.DeleteStaleAssetPoliciesParams{
+						AssetID: aid,
+						RunID:   runID,
+					}); derr != nil {
+						return SnowflakeIngestResult{}, fmt.Errorf("delete stale asset policies: %w", derr)
+					}
+					_, _ = q.ResetColumnMaskedFlagsForAsset(ctx, aid)
+					_, _ = q.MarkMaskedColumnsForAsset(ctx, aid)
+				}
+				if facet.GrantsIncluded {
+					if _, derr := q.DeleteStaleAssetGrants(ctx, sqlcdb.DeleteStaleAssetGrantsParams{
+						AssetID: aid,
+						RunID:   runID,
+					}); derr != nil {
+						return SnowflakeIngestResult{}, fmt.Errorf("delete stale asset grants: %w", derr)
+					}
+				}
+			}
+		}
+
 		// Persist progress; the following dbt batch shares the same ingestion_run row.
 		status := "completed"
 		if eventType == "FAIL" || eventType == "ABORT" {
@@ -252,6 +335,8 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 			"assets_stale":          res.AssetsStale,
 			"columns":               res.ColumnsUpserted,
 			"object_tags":           res.TagsUpserted,
+			"policies_upserted":     res.PoliciesUpserted,
+			"grants_upserted":       res.GrantsUpserted,
 			"edges_upserted":        res.EdgesUpserted,
 			"column_edges_upserted": res.ColumnEdgesUpserted,
 		},
@@ -350,7 +435,7 @@ func processSnowflakeEdges(
 		}
 		edgeSource := strings.TrimSpace(e.EdgeSource)
 		switch edgeSource {
-		case "snowflake_dependency", "snowflake_get_lineage", "snowflake_access_history", "query_history":
+		case "snowflake_dependency", "snowflake_get_lineage", "snowflake_access_history", "snowflake_semantic_view", "query_history":
 		default:
 			edgeSource = "snowflake_ddl"
 		}
@@ -459,7 +544,7 @@ func resolveSnowflakeService(ctx context.Context, q *sqlcdb.Queries, serviceID, 
 	return svc.ID, strings.ToLower(svc.Name), true, nil
 }
 
-func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgtype.UUID, serviceName string, defaultDomainID pgtype.UUID, runID string, a SnowflakeAsset) (assets, enriched, columns, tags int, err error) {
+func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgtype.UUID, serviceName string, defaultDomainID pgtype.UUID, runID string, a SnowflakeAsset) (assets, enriched, columns, tags, policies, grants int, err error) {
 	name := strings.ToLower(strings.TrimSpace(a.Name))
 	database := strings.ToLower(strings.TrimSpace(a.Database))
 	schemaName := strings.ToLower(strings.TrimSpace(a.Schema))
@@ -478,18 +563,24 @@ func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgty
 	}
 	key := BuildAssetFQN(serviceName, database, schemaName, name)
 	assetType := normalizeAssetType(a.AssetType, a.TableType)
-
-	meta := map[string]any{
-		"snowflake": map[string]any{
-			"table_type":     strings.ToUpper(strings.TrimSpace(a.TableType)),
-			"table_owner":    a.Owner,
-			"clustering_key": a.ClusteringKey,
-			"retention_time": a.RetentionTime,
-			"comment":        a.Comment,
-			"created_at":     a.CreatedAt,
-			"last_altered":   a.LastAlteredAt,
-		},
+	ownerRole := strings.TrimSpace(a.SnowflakeOwnerRole)
+	if ownerRole == "" {
+		ownerRole = strings.TrimSpace(a.Owner)
 	}
+
+	sfMeta := map[string]any{
+		"table_type":     strings.ToUpper(strings.TrimSpace(a.TableType)),
+		"table_owner":    ownerRole,
+		"clustering_key": a.ClusteringKey,
+		"retention_time": a.RetentionTime,
+		"comment":        a.Comment,
+		"created_at":     a.CreatedAt,
+		"last_altered":   a.LastAlteredAt,
+	}
+	if a.SemanticView != nil {
+		sfMeta["semantic_view"] = a.SemanticView
+	}
+	meta := map[string]any{"snowflake": sfMeta}
 	metaJSON, _ := json.Marshal(meta)
 
 	var lastAltered pgtype.Timestamptz
@@ -513,195 +604,306 @@ func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgty
 	}
 
 	upserted, rerr := q.UpsertSnowflakeAsset(ctx, sqlcdb.UpsertSnowflakeAssetParams{
-		AssetKey:        key,
-		Platform:        snowflakePlatform,
-		ServiceName:     serviceName,
-		ServiceID:       serviceID,
-		DatabaseName:    database,
-		SchemaName:      schemaName,
-		Name:            name,
-		AssetType:       assetType,
-		TableType:       pgtype.Text{String: strings.ToUpper(strings.TrimSpace(a.TableType)), Valid: true},
-		DomainID:        defaultDomainID,
-		ManualOverrides: []string{},
-		Description:     strings.TrimSpace(a.Description),
-		Meta:            metaJSON,
-		Ddl:             a.DDL,
-		LastAlteredAt:   lastAltered,
-		RunID:           pgtype.Text{String: runID, Valid: true},
+		AssetKey:           key,
+		Platform:           snowflakePlatform,
+		ServiceName:        serviceName,
+		ServiceID:          serviceID,
+		DatabaseName:       database,
+		SchemaName:         schemaName,
+		Name:               name,
+		AssetType:          assetType,
+		TableType:          pgtype.Text{String: strings.ToUpper(strings.TrimSpace(a.TableType)), Valid: strings.TrimSpace(a.TableType) != ""},
+		DomainID:           defaultDomainID,
+		ManualOverrides:    []string{},
+		Description:        strings.TrimSpace(a.Description),
+		Meta:               metaJSON,
+		Ddl:                a.DDL,
+		LastAlteredAt:      lastAltered,
+		RunID:              pgtype.Text{String: runID, Valid: true},
+		IsSecure:           a.IsSecure,
+		SnowflakeOwnerRole: ownerRole,
+		SecurityOnly:       a.SecurityOnly,
 	})
 	if rerr != nil {
-		return 0, 0, 0, 0, rerr
+		return 0, 0, 0, 0, 0, 0, rerr
 	}
-	assets = 1
-	if preExisting && !preStub {
-		hasSF := false
-		for _, o := range preOrigins {
-			if o == snowflakePlatform {
-				hasSF = true
-				break
-			}
-		}
-		hasDbt := false
-		for _, o := range preOrigins {
-			if o == "dbt" {
-				hasDbt = true
-				break
-			}
-		}
-		if hasDbt && !hasSF {
-			enriched = 1
-		}
-	}
-
-	// Stats -> asset_profiles (only when non-nil).
-	if a.RowCount != nil || a.SizeBytes != nil {
-		var rc, sz pgtype.Int8
-		if a.RowCount != nil {
-			rc = pgtype.Int8{Int64: *a.RowCount, Valid: true}
-		}
-		if a.SizeBytes != nil {
-			sz = pgtype.Int8{Int64: *a.SizeBytes, Valid: true}
-		}
-		_, _ = q.UpsertSnowflakeAssetProfile(ctx, sqlcdb.UpsertSnowflakeAssetProfileParams{
-			AssetID: upserted.ID, RowCount: rc, SizeBytes: sz,
-		})
-	}
-
-	// --- columns ---
-	lockedCols, _ := ListManualColumnLocks(ctx, q, upserted.ID)
-	pkCols := map[string]bool{}
-	fkCols := map[string]*FKeyRef{}
-	for _, c := range a.Columns {
-		low := strings.ToLower(strings.TrimSpace(c.Name))
-		if low == "" {
-			continue
-		}
-		if c.IsPrimaryKey {
-			pkCols[low] = true
-		}
-		if c.IsForeignKey && c.ForeignKeyRef != nil {
-			fkCols[low] = c.ForeignKeyRef
-		}
-	}
-	// Reset structural flags so a removed PK/FK in source is reflected for this snapshot.
-	// (Safe: only flags owned by Snowflake.)
-	for _, c := range a.Columns {
-		low := strings.ToLower(strings.TrimSpace(c.Name))
-		if low == "" {
-			continue
-		}
-		var ord pgtype.Int4
-		if c.OrdinalPosition != nil {
-			ord = pgtype.Int4{Int32: int32(*c.OrdinalPosition), Valid: true}
-		}
-		var nullable pgtype.Bool
-		if c.IsNullable != nil {
-			nullable = pgtype.Bool{Bool: *c.IsNullable, Valid: true}
-		}
-		var fkJSON []byte
-		if ref := fkCols[low]; ref != nil {
-			fkJSON, _ = json.Marshal(ref)
-		}
-		colMeta, _ := json.Marshal(map[string]any{
-			"snowflake": map[string]any{
-				"ordinal_position": c.OrdinalPosition,
-				"is_nullable":      c.IsNullable,
-				"default":          c.DefaultValue,
-			},
-		})
-		desc := strings.TrimSpace(c.Comment)
-		existingCol, cerr := q.GetCatalogColumnByLowerName(ctx, sqlcdb.GetCatalogColumnByLowerNameParams{AssetID: upserted.ID, Name: low})
-		if cerr == nil {
-			// Overwrite comment only when existing description is empty (dbt non-empty wins).
-			overwrite := strings.TrimSpace(existingCol.Description) == ""
-			if _, uerr := q.UpdateSnowflakeColumn(ctx, sqlcdb.UpdateSnowflakeColumnParams{
-				DataType:             c.DataType,
-				OrdinalPosition:      ord,
-				LockedColumns:        lockedCols,
-				OverwriteDescription: overwrite,
-				Description:          desc,
-				Meta:                 colMeta,
-				IsNullable:           nullable,
-				DefaultValue:         c.DefaultValue,
-				IsPrimaryKey:         pkCols[low],
-				IsForeignKey:         fkCols[low] != nil,
-				ForeignKeyRef:        fkJSON,
-				ID:                   existingCol.ID,
-			}); uerr == nil {
-				columns++
-			}
-		} else {
-			if _, ierr := q.InsertSnowflakeColumn(ctx, sqlcdb.InsertSnowflakeColumnParams{
-				AssetID:         upserted.ID,
-				Name:            low,
-				OrdinalPosition: ord,
-				DataType:        pgtype.Text{String: c.DataType, Valid: c.DataType != ""},
-				LockedColumns:   lockedCols,
-				Description:     desc,
-				Meta:            colMeta,
-				IsNullable:      nullable,
-				DefaultValue:    pgtype.Text{String: c.DefaultValue, Valid: c.DefaultValue != ""},
-				IsPrimaryKey:    pkCols[low],
-				IsForeignKey:    fkCols[low] != nil,
-				ForeignKeyRef:   fkJSON,
-			}); ierr == nil {
-				columns++
-			}
-		}
-	}
-
-	// --- Snowflake object tags -> snowflake tag group ---
-	if len(a.ObjectTags) > 0 {
-		// Replace previous Snowflake-sourced tags for this asset.
-		_, _ = q.DeleteSnowflakeTagAssignmentsForAsset(ctx, upserted.ID)
-		for _, ot := range a.ObjectTags {
-			tagName := strings.TrimSpace(ot.TagName)
-			if tagName == "" {
-				continue
-			}
-			val := strings.TrimSpace(ot.TagValue)
-			slugBase := TagSlug(tagName)
-			if slugBase == "" {
-				continue
-			}
-			slug := slugBase
-			display := tagName
-			if val != "" {
-				display = fmt.Sprintf("%s=%s", tagName, val)
-				if valSlug := TagSlug(val); valSlug != "" {
-					slug = slugBase + "__" + valSlug
+	if !a.SecurityOnly {
+		assets = 1
+		if preExisting && !preStub {
+			hasSF := false
+			for _, o := range preOrigins {
+				if o == snowflakePlatform {
+					hasSF = true
+					break
 				}
 			}
-			tag, terr := q.UpsertSnowflakeTag(ctx, sqlcdb.UpsertSnowflakeTagParams{
-				Slug: slug, Name: display, Description: "Snowflake object tag",
-			})
-			if terr != nil {
-				continue
+			hasDbt := false
+			for _, o := range preOrigins {
+				if o == "dbt" {
+					hasDbt = true
+					break
+				}
 			}
-			var col pgtype.Text
-			if ot.Level == "COLUMN" && strings.TrimSpace(ot.ColumnName) != "" {
-				col = pgtype.Text{String: strings.ToLower(strings.TrimSpace(ot.ColumnName)), Valid: true}
+			if hasDbt && !hasSF {
+				enriched = 1
 			}
-			// Column-level tags are stored as asset-level for simplicity in this phase;
-			// tag name keeps the value attached.
-			_, _ = q.InsertTagAssignment(ctx, sqlcdb.InsertTagAssignmentParams{
-				AssetID:    upserted.ID,
-				ColumnName: col,
-				TagID:      tag.ID,
-				Source:     snowflakeTagGroup,
-			})
-			tags++
 		}
 	}
 
-	// --- governance: honor dbt domain/owner sync unless manual locks ---
-	// Domain/owner is not modified here for Snowflake ingestion (contract: Snowflake
-	// never touches domain_id, owner_user_id, steward_user_id, tier, certification).
-	if len(a.ObjectTags) >= 0 {
-		// keep explicit no-op comment for contract clarity
+	// Stats, columns, and tags are skipped on security_only follow-up batches.
+	if !a.SecurityOnly {
+		// Stats -> asset_profiles (only when non-nil).
+		if a.RowCount != nil || a.SizeBytes != nil {
+			var rc, sz pgtype.Int8
+			if a.RowCount != nil {
+				rc = pgtype.Int8{Int64: *a.RowCount, Valid: true}
+			}
+			if a.SizeBytes != nil {
+				sz = pgtype.Int8{Int64: *a.SizeBytes, Valid: true}
+			}
+			_, _ = q.UpsertSnowflakeAssetProfile(ctx, sqlcdb.UpsertSnowflakeAssetProfileParams{
+				AssetID: upserted.ID, RowCount: rc, SizeBytes: sz,
+			})
+		}
+
+		// --- columns ---
+		lockedCols, _ := ListManualColumnLocks(ctx, q, upserted.ID)
+		pkCols := map[string]bool{}
+		fkCols := map[string]*FKeyRef{}
+		for _, c := range a.Columns {
+			low := strings.ToLower(strings.TrimSpace(c.Name))
+			if low == "" {
+				continue
+			}
+			if c.IsPrimaryKey {
+				pkCols[low] = true
+			}
+			if c.IsForeignKey && c.ForeignKeyRef != nil {
+				fkCols[low] = c.ForeignKeyRef
+			}
+		}
+		// Reset structural flags so a removed PK/FK in source is reflected for this snapshot.
+		// (Safe: only flags owned by Snowflake.)
+		for _, c := range a.Columns {
+			low := strings.ToLower(strings.TrimSpace(c.Name))
+			if low == "" {
+				continue
+			}
+			var ord pgtype.Int4
+			if c.OrdinalPosition != nil {
+				ord = pgtype.Int4{Int32: int32(*c.OrdinalPosition), Valid: true}
+			}
+			var nullable pgtype.Bool
+			if c.IsNullable != nil {
+				nullable = pgtype.Bool{Bool: *c.IsNullable, Valid: true}
+			}
+			var fkJSON []byte
+			if ref := fkCols[low]; ref != nil {
+				fkJSON, _ = json.Marshal(ref)
+			}
+			colMetaObj := map[string]any{
+				"snowflake": map[string]any{
+					"ordinal_position": c.OrdinalPosition,
+					"is_nullable":      c.IsNullable,
+					"default":          c.DefaultValue,
+				},
+			}
+			for mk, mv := range c.Meta {
+				if mk != "snowflake" {
+					colMetaObj[mk] = mv
+				}
+			}
+			colMeta, _ := json.Marshal(colMetaObj)
+			desc := strings.TrimSpace(c.Comment)
+			existingCol, cerr := q.GetCatalogColumnByLowerName(ctx, sqlcdb.GetCatalogColumnByLowerNameParams{AssetID: upserted.ID, Name: low})
+			if cerr == nil {
+				// Overwrite comment only when existing description is empty (dbt non-empty wins).
+				overwrite := strings.TrimSpace(existingCol.Description) == ""
+				if _, uerr := q.UpdateSnowflakeColumn(ctx, sqlcdb.UpdateSnowflakeColumnParams{
+					DataType:             c.DataType,
+					OrdinalPosition:      ord,
+					LockedColumns:        lockedCols,
+					OverwriteDescription: overwrite,
+					Description:          desc,
+					Meta:                 colMeta,
+					IsNullable:           nullable,
+					DefaultValue:         c.DefaultValue,
+					IsPrimaryKey:         pkCols[low],
+					IsForeignKey:         fkCols[low] != nil,
+					ForeignKeyRef:        fkJSON,
+					ID:                   existingCol.ID,
+				}); uerr == nil {
+					columns++
+				}
+			} else {
+				if _, ierr := q.InsertSnowflakeColumn(ctx, sqlcdb.InsertSnowflakeColumnParams{
+					AssetID:         upserted.ID,
+					Name:            low,
+					OrdinalPosition: ord,
+					DataType:        pgtype.Text{String: c.DataType, Valid: c.DataType != ""},
+					LockedColumns:   lockedCols,
+					Description:     desc,
+					Meta:            colMeta,
+					IsNullable:      nullable,
+					DefaultValue:    pgtype.Text{String: c.DefaultValue, Valid: c.DefaultValue != ""},
+					IsPrimaryKey:    pkCols[low],
+					IsForeignKey:    fkCols[low] != nil,
+					ForeignKeyRef:   fkJSON,
+				}); ierr == nil {
+					columns++
+				}
+			}
+		}
+
+		// --- Snowflake object tags -> snowflake tag group ---
+		if len(a.ObjectTags) > 0 {
+			// Replace previous Snowflake-sourced tags for this asset.
+			_, _ = q.DeleteSnowflakeTagAssignmentsForAsset(ctx, upserted.ID)
+			for _, ot := range a.ObjectTags {
+				tagName := strings.TrimSpace(ot.TagName)
+				if tagName == "" {
+					continue
+				}
+				val := strings.TrimSpace(ot.TagValue)
+				slugBase := TagSlug(tagName)
+				if slugBase == "" {
+					continue
+				}
+				slug := slugBase
+				display := tagName
+				if val != "" {
+					display = fmt.Sprintf("%s=%s", tagName, val)
+					if valSlug := TagSlug(val); valSlug != "" {
+						slug = slugBase + "__" + valSlug
+					}
+				}
+				tag, terr := q.UpsertSnowflakeTag(ctx, sqlcdb.UpsertSnowflakeTagParams{
+					Slug: slug, Name: display, Description: "Snowflake object tag",
+				})
+				if terr != nil {
+					continue
+				}
+				var col pgtype.Text
+				if ot.Level == "COLUMN" && strings.TrimSpace(ot.ColumnName) != "" {
+					col = pgtype.Text{String: strings.ToLower(strings.TrimSpace(ot.ColumnName)), Valid: true}
+				}
+				_, _ = q.InsertTagAssignment(ctx, sqlcdb.InsertTagAssignmentParams{
+					AssetID:    upserted.ID,
+					ColumnName: col,
+					TagID:      tag.ID,
+					Source:     snowflakeTagGroup,
+				})
+				tags++
+			}
+		}
 	}
-	return assets, enriched, columns, tags, nil
+
+	// --- Policies Applied (Milestone 0) ---
+	for _, pol := range a.Policies {
+		pName := strings.TrimSpace(pol.PolicyName)
+		pFQN := strings.ToLower(strings.TrimSpace(pol.PolicyFQN))
+		if pName == "" || pFQN == "" {
+			continue
+		}
+		pKind := normalizePolicyKind(pol.PolicyKind)
+		argCols := lowerStrings(pol.RefArgColumnNames)
+		if argCols == nil {
+			argCols = []string{}
+		}
+		if _, perr := q.UpsertAssetPolicy(ctx, sqlcdb.UpsertAssetPolicyParams{
+			AssetID:           upserted.ID,
+			PolicyName:        pName,
+			PolicyDb:          strings.TrimSpace(pol.PolicyDB),
+			PolicySchema:      strings.TrimSpace(pol.PolicySchema),
+			PolicyFqn:         pFQN,
+			PolicyKind:        pKind,
+			RefColumnName:     strings.ToLower(strings.TrimSpace(pol.RefColumnName)),
+			RefArgColumnNames: argCols,
+			TagDb:             strings.TrimSpace(pol.TagDB),
+			TagSchema:         strings.TrimSpace(pol.TagSchema),
+			TagName:           strings.TrimSpace(pol.TagName),
+			TagValue:          strings.TrimSpace(pol.TagValue),
+			PolicyStatus:      strings.TrimSpace(pol.PolicyStatus),
+			BodyExcerpt:       strings.TrimSpace(pol.BodyExcerpt),
+			Source:            snowflakePlatform,
+			LastSeenRunID:     pgtype.Text{String: runID, Valid: true},
+		}); perr != nil {
+			return assets, enriched, columns, tags, policies, grants, fmt.Errorf("upsert policy %q: %w", pFQN, perr)
+		}
+		policies++
+	}
+	if a.PoliciesIncluded {
+		if _, derr := q.DeleteStaleAssetPolicies(ctx, sqlcdb.DeleteStaleAssetPoliciesParams{
+			AssetID: upserted.ID,
+			RunID:   runID,
+		}); derr != nil {
+			return assets, enriched, columns, tags, policies, grants, fmt.Errorf("delete stale policies: %w", derr)
+		}
+		_, _ = q.ResetColumnMaskedFlagsForAsset(ctx, upserted.ID)
+		_, _ = q.MarkMaskedColumnsForAsset(ctx, upserted.ID)
+	} else if len(a.Policies) > 0 {
+		_, _ = q.MarkMaskedColumnsForAsset(ctx, upserted.ID)
+	}
+
+	// --- Security Grants (Milestone 0) ---
+	for _, g := range a.Grants {
+		grantee := strings.ToUpper(strings.TrimSpace(g.GranteeName))
+		priv := strings.ToUpper(strings.TrimSpace(g.Privilege))
+		if grantee == "" || priv == "" {
+			continue
+		}
+		gType := normalizeGranteeType(g.GranteeType)
+		if _, gerr := q.UpsertAssetGrant(ctx, sqlcdb.UpsertAssetGrantParams{
+			AssetID:       upserted.ID,
+			GranteeName:   grantee,
+			GranteeType:   gType,
+			Privilege:     priv,
+			GrantOption:   g.GrantOption,
+			GrantedBy:     strings.TrimSpace(g.GrantedBy),
+			LastSeenRunID: pgtype.Text{String: runID, Valid: true},
+		}); gerr != nil {
+			return assets, enriched, columns, tags, policies, grants, fmt.Errorf("upsert grant %q/%q: %w", grantee, priv, gerr)
+		}
+		grants++
+	}
+	if a.GrantsIncluded {
+		if _, derr := q.DeleteStaleAssetGrants(ctx, sqlcdb.DeleteStaleAssetGrantsParams{
+			AssetID: upserted.ID,
+			RunID:   runID,
+		}); derr != nil {
+			return assets, enriched, columns, tags, policies, grants, fmt.Errorf("delete stale grants: %w", derr)
+		}
+	}
+
+	return assets, enriched, columns, tags, policies, grants, nil
+}
+
+func normalizePolicyKind(kind string) string {
+	switch strings.ToUpper(strings.TrimSpace(kind)) {
+	case "MASKING_POLICY":
+		return "MASKING_POLICY"
+	case "ROW_ACCESS_POLICY":
+		return "ROW_ACCESS_POLICY"
+	case "AGGREGATION_POLICY":
+		return "AGGREGATION_POLICY"
+	case "PROJECTION_POLICY":
+		return "PROJECTION_POLICY"
+	case "PRIVACY_POLICY":
+		return "PRIVACY_POLICY"
+	default:
+		return "OTHER"
+	}
+}
+
+func normalizeGranteeType(gt string) string {
+	switch strings.ToUpper(strings.TrimSpace(gt)) {
+	case "ROLE", "DATABASE_ROLE", "USER", "SHARE":
+		return strings.ToUpper(strings.TrimSpace(gt))
+	case "":
+		return "ROLE"
+	default:
+		return "OTHER"
+	}
 }
 
 func markSnowflakeStale(ctx context.Context, q *sqlcdb.Queries, serviceID pgtype.UUID, runID string, scope SnowflakeScope) (int, error) {
@@ -753,11 +955,16 @@ func lowerStrings(in []string) []string {
 
 func normalizeAssetType(assetType, tableType string) string {
 	at := strings.ToLower(strings.TrimSpace(assetType))
+	if at == "semantic_view" {
+		return "semantic_view"
+	}
 	if at != "" && at != "table" && at != "source" {
 		return at
 	}
 	tt := strings.ToUpper(strings.TrimSpace(tableType))
 	switch {
+	case strings.Contains(tt, "SEMANTIC VIEW"):
+		return "semantic_view"
 	case strings.Contains(tt, "MATERIALIZED VIEW"):
 		return "view"
 	case strings.Contains(tt, "DYNAMIC TABLE"):

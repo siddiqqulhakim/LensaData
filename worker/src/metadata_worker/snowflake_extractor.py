@@ -224,6 +224,9 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
             "constraints_accessible": False,
             "object_dependencies": False,
             "get_lineage": False,
+            "semantic_views_accessible": False,
+            "policy_references_accessible": False,
+            "grants_accessible": False,
         },
     }
     try:
@@ -329,7 +332,7 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
                 f"GET_LINEAGE unavailable (SNOWFLAKE.CORE.GET_LINEAGE / warehouse privileges?): {_sanitize_error(str(exc))}"
             )
 
-        # DDL + constraint probes on a single object if possible
+        # DDL + constraint + semantic views + policy + grants probes
         target_db = (cfg.get("databases_include") or databases or [None])[0]
         if target_db:
             try:
@@ -351,6 +354,35 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
                 caps["get_ddl_accessible"] = True
             except Exception as exc:  # noqa: BLE001
                 caps.setdefault("warnings", []).append(f"GET_DDL probe failed: {_sanitize_error(str(exc))}")
+            try:
+                cur.execute(f"SHOW SEMANTIC VIEWS IN DATABASE {_quote_ident(target_db)}")
+                cur.fetchall()
+                caps["semantic_views_accessible"] = True
+            except Exception as exc:  # noqa: BLE001
+                caps["semantic_views_accessible"] = False
+                caps.setdefault("warnings", []).append(
+                    f"SHOW SEMANTIC VIEWS unavailable (Snowflake version/privileges?): {_sanitize_error(str(exc))}"
+                )
+
+        try:
+            cur.execute("SELECT COUNT(*) FROM SNOWFLAKE.ACCOUNT_USAGE.POLICY_REFERENCES WHERE 1=0")
+            cur.fetchone()
+            caps["policy_references_accessible"] = True
+        except Exception as exc:  # noqa: BLE001
+            caps["policy_references_accessible"] = False
+            caps.setdefault("warnings", []).append(
+                f"ACCOUNT_USAGE.POLICY_REFERENCES unavailable (IMPORTED PRIVILEGES on SNOWFLAKE?): {_sanitize_error(str(exc))}"
+            )
+
+        try:
+            cur.execute("SELECT COUNT(*) FROM SNOWFLAKE.ACCOUNT_USAGE.GRANTS_TO_ROLES WHERE 1=0")
+            cur.fetchone()
+            caps["grants_accessible"] = True
+        except Exception as exc:  # noqa: BLE001
+            caps["grants_accessible"] = False
+            caps.setdefault("warnings", []).append(
+                f"ACCOUNT_USAGE.GRANTS_TO_ROLES unavailable (IMPORTED PRIVILEGES on SNOWFLAKE?): {_sanitize_error(str(exc))}"
+            )
 
         result["ok"] = True
         if not result["message"]:
@@ -1023,6 +1055,20 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
             except Exception:  # noqa: BLE001
                 pass
 
+        # Detect secure views from SHOW VIEWS IN DATABASE (INFORMATION_SCHEMA does not expose IS_SECURE).
+        secure_views: set[tuple[str, str]] = set()
+        if include_views:
+            try:
+                cur.execute(f"SHOW VIEWS IN DATABASE {db}")
+                for r in _rows_as_dicts(cur):
+                    is_sec = r.get("is_secure")
+                    if is_sec is True or str(is_sec or "").strip().lower() == "true":
+                        secure_views.add(
+                            (str(r.get("schema_name") or "").upper(), str(r.get("name") or "").upper())
+                        )
+            except Exception as exc:  # noqa: BLE001 - optional
+                warnings.append(f"{db}: SHOW VIEWS failed (secure view detection skipped): {_sanitize_error(str(exc))}")
+
         for row in rows:
             schema = _norm(row.get("table_schema"))
             name = _norm(row.get("table_name"))
@@ -1044,12 +1090,14 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
                         row_count = stat.get("rows")
                     if stat.get("bytes") is not None:
                         size = stat.get("bytes")
+            is_secure = (schema.upper(), name.upper()) in secure_views
             objects.append(
                 {
                     "database": db.upper(),
                     "schema": schema.upper(),
                     "name": name.upper(),
                     "table_type": table_type,
+                    "is_secure": is_secure,
                     "row_count": int(row_count) if isinstance(row_count, (int, float)) else None,
                     "bytes": int(size) if isinstance(size, (int, float)) else None,
                     "created_at": _iso(row.get("created")),
@@ -1062,9 +1110,596 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
                     "pk": [],
                     "fk": {},
                     "tags": [],
+                    "policies": [],
+                    "grants": [],
+                    "semantic_view": None,
                 }
             )
     return objects
+
+
+# ---------------------------------------------------------------------------
+# Milestone 0: Semantic Views, Policies Applied, and Security Grants
+# ---------------------------------------------------------------------------
+
+_POLICY_KINDS = {
+    "MASKING_POLICY",
+    "ROW_ACCESS_POLICY",
+    "AGGREGATION_POLICY",
+    "PROJECTION_POLICY",
+    "PRIVACY_POLICY",
+}
+
+_GRANTEE_TYPES = {"ROLE", "DATABASE_ROLE", "USER", "SHARE"}
+
+
+def _unquote_fqn_parts(raw: str) -> list[str]:
+    """Split a Snowflake object name like '"DB"."SCH"."TBL"' or 'DB.SCH.TBL' into parts."""
+    text = _norm(raw)
+    if not text:
+        return []
+    parts = [p.strip().strip('"') for p in text.split(".") if p.strip().strip('"')]
+    return parts
+
+
+def parse_describe_semantic_view(
+    rows: list[dict[str, Any]],
+    *,
+    service_name: str,
+    default_db: str,
+    default_schema: str,
+) -> dict[str, Any]:
+    """Parse DESCRIBE SEMANTIC VIEW rows into a structured semantic_view dict.
+
+    Snowflake returns rows with columns:
+      object_kind, object_name, parent_entity, property, property_value
+    We group properties per (object_kind, parent_entity, object_name) defensively.
+    """
+    from .query_history_parser import _is_tmp_name
+
+    svc = (service_name or "snowflake").strip().lower()
+    grouped: dict[tuple[str, str, str], dict[str, Any]] = {}
+    order: list[tuple[str, str, str]] = []
+
+    for r in rows:
+        kind = _norm(r.get("object_kind") or r.get("kind")).upper()
+        name = _norm(r.get("object_name") or r.get("name"))
+        parent = _norm(r.get("parent_entity") or r.get("parent") or "")
+        prop = _norm(r.get("property")).upper()
+        val = r.get("property_value")
+        val_str = "" if val is None else str(val).strip()
+        if not kind or not name:
+            continue
+        key = (kind, parent, name)
+        if key not in grouped:
+            grouped[key] = {"kind": kind, "parent": parent, "name": name, "props": {}}
+            order.append(key)
+        if prop:
+            grouped[key]["props"][prop] = val_str
+
+    logical_tables: list[dict[str, Any]] = []
+    dimensions: list[dict[str, Any]] = []
+    facts: list[dict[str, Any]] = []
+    metrics: list[dict[str, Any]] = []
+    relationships: list[dict[str, Any]] = []
+    source_tables: list[str] = []
+    seen_sources: set[str] = set()
+
+    def _add_source(raw_table: str) -> str:
+        parts = _unquote_fqn_parts(raw_table)
+        if not parts:
+            return ""
+        if len(parts) >= 3:
+            db, sch, tbl = parts[-3], parts[-2], parts[-1]
+        elif len(parts) == 2:
+            db, sch, tbl = default_db, parts[0], parts[1]
+        else:
+            db, sch, tbl = default_db, default_schema, parts[0]
+        if not all((db, sch, tbl)) or _is_tmp_name(tbl):
+            return ""
+        if not all(re.fullmatch(r"[A-Za-z0-9_$-]+", p) for p in (db, sch, tbl)):
+            return ""
+        fqn = build_fqn(svc, db, sch, tbl)
+        if fqn not in seen_sources:
+            seen_sources.add(fqn)
+            source_tables.append(fqn)
+        return f"{db}.{sch}.{tbl}".lower()
+
+    def _parse_list_prop(raw: str) -> list[str]:
+        s = _norm(raw)
+        if not s:
+            return []
+        if s.startswith("["):
+            try:
+                parsed = json.loads(s)
+                if isinstance(parsed, list):
+                    return [str(x).strip().strip('"').lower() for x in parsed if str(x).strip()]
+            except ValueError:
+                pass
+        return [p.strip().strip('"').lower() for p in s.split(",") if p.strip()]
+
+    for key in order:
+        item = grouped[key]
+        kind = item["kind"]
+        name = item["name"]
+        parent = item["parent"]
+        props = item["props"]
+        if kind == "TABLE":
+            base_raw = (
+                props.get("BASE_TABLE_NAME")
+                or props.get("BASE_TABLE")
+                or props.get("TABLE_NAME")
+                or ""
+            )
+            base_db = props.get("BASE_TABLE_DATABASE_NAME") or ""
+            base_sch = props.get("BASE_TABLE_SCHEMA_NAME") or ""
+            if base_raw and "." not in base_raw and base_db and base_sch:
+                base_raw = f"{base_db}.{base_sch}.{base_raw}"
+            base_norm = _add_source(base_raw) if base_raw else ""
+            logical_tables.append(
+                {
+                    "name": name,
+                    "base_table": base_norm,
+                    "primary_key": _parse_list_prop(props.get("PRIMARY_KEY") or ""),
+                    "synonyms": _parse_list_prop(props.get("SYNONYMS") or ""),
+                    "comment": props.get("COMMENT") or "",
+                }
+            )
+        elif kind == "DIMENSION":
+            dimensions.append(
+                {
+                    "name": name,
+                    "table": parent,
+                    "expr": props.get("EXPRESSION") or props.get("EXPR") or "",
+                    "data_type": props.get("DATA_TYPE") or "",
+                    "comment": props.get("COMMENT") or "",
+                }
+            )
+        elif kind == "FACT":
+            facts.append(
+                {
+                    "name": name,
+                    "table": parent,
+                    "expr": props.get("EXPRESSION") or props.get("EXPR") or "",
+                    "data_type": props.get("DATA_TYPE") or "",
+                    "comment": props.get("COMMENT") or "",
+                }
+            )
+        elif kind == "METRIC":
+            metrics.append(
+                {
+                    "name": name,
+                    "table": parent,
+                    "expr": props.get("EXPRESSION") or props.get("EXPR") or "",
+                    "data_type": props.get("DATA_TYPE") or "",
+                    "comment": props.get("COMMENT") or "",
+                    "filter": props.get("FILTER") or "",
+                }
+            )
+        elif kind == "RELATIONSHIP":
+            relationships.append(
+                {
+                    "name": name,
+                    "from_table": parent or props.get("LEFT_TABLE") or props.get("TABLE") or "",
+                    "to_table": props.get("REF_TABLE_NAME") or props.get("RIGHT_TABLE") or props.get("REF_TABLE") or "",
+                    "join_keys": _parse_list_prop(props.get("COLUMNS") or props.get("JOIN_KEYS") or ""),
+                    "ref_keys": _parse_list_prop(props.get("REF_COLUMNS") or ""),
+                }
+            )
+
+    return {
+        "logical_tables": logical_tables,
+        "dimensions": dimensions,
+        "facts": facts,
+        "metrics": metrics,
+        "relationships": relationships,
+        "source_tables": source_tables,
+    }
+
+
+def _extract_semantic_views(
+    cur,
+    cfg: dict[str, Any],
+    service_name: str,
+    warnings: list[str],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Extract SEMANTIC VIEW objects and source_table -> semantic_view edges."""
+    if not _as_bool(cfg.get("include_semantic_views"), True):
+        return [], []
+    from .query_history_parser import _is_tmp_name
+
+    schemas_exclude = cfg.get("schemas_exclude") or []
+    tables_exclude = cfg.get("tables_exclude") or []
+    prefix = (service_name or _norm(cfg.get("service_name")) or "snowflake").strip().lower()
+    databases = _select_databases(cfg, cur)
+    sv_objects: list[dict[str, Any]] = []
+    sv_edges: list[dict[str, Any]] = []
+    seen_edges: set[tuple[str, str]] = set()
+    warned_unsupported = False
+
+    for db in databases:
+        try:
+            cur.execute(f"SHOW SEMANTIC VIEWS IN DATABASE {db}")
+            rows = _rows_as_dicts(cur)
+        except Exception as exc:  # noqa: BLE001 - optional/edition-gated
+            if not warned_unsupported:
+                warnings.append(
+                    f"SEMANTIC VIEWS unavailable for {db} (Snowflake version or privileges?): {_sanitize_error(str(exc))}"
+                )
+                warned_unsupported = True
+            continue
+
+        for r in rows:
+            schema = _norm(r.get("schema_name") or r.get("schema"))
+            name = _norm(r.get("name"))
+            if not schema or not name:
+                continue
+            if schema.upper() == "INFORMATION_SCHEMA":
+                continue
+            if _is_tmp_name(name):
+                continue
+            if _matches_any(schema, schemas_exclude) or _matches_any(name, tables_exclude):
+                continue
+            qualified = f"{_quote_ident(db)}.{_quote_ident(schema)}.{_quote_ident(name)}"
+            sv_meta: dict[str, Any] = {
+                "logical_tables": [],
+                "dimensions": [],
+                "facts": [],
+                "metrics": [],
+                "relationships": [],
+                "source_tables": [],
+            }
+            try:
+                cur.execute(f"DESCRIBE SEMANTIC VIEW {qualified}")
+                desc_rows = _rows_as_dicts(cur)
+                sv_meta = parse_describe_semantic_view(
+                    desc_rows, service_name=prefix, default_db=db.upper(), default_schema=schema.upper(),
+                )
+            except Exception as exc:  # noqa: BLE001 - best effort
+                warnings.append(f"DESCRIBE SEMANTIC VIEW skipped for {qualified}: {_sanitize_error(str(exc))}")
+
+            ddl_text = ""
+            if _as_bool(cfg.get("include_ddl"), True):
+                try:
+                    cur.execute(f"SELECT GET_DDL('SEMANTIC VIEW', '{qualified}')")
+                    drow = cur.fetchone()
+                    ddl_text = str(drow[0]) if drow and drow[0] else ""
+                except Exception as exc:  # noqa: BLE001 - best effort
+                    warnings.append(f"GET_DDL skipped for semantic view {qualified}: {_sanitize_error(str(exc))}")
+
+            # Map dimensions, facts, metrics to columns for search & Data Dictionary.
+            cols: dict[str, dict[str, Any]] = {}
+            ordinal = 1
+            for role, items in (
+                ("dimension", sv_meta.get("dimensions") or []),
+                ("fact", sv_meta.get("facts") or []),
+                ("metric", sv_meta.get("metrics") or []),
+            ):
+                for it in items:
+                    cname = _norm(it.get("name")).upper()
+                    if not cname:
+                        continue
+                    cols[cname] = {
+                        "name": cname,
+                        "ordinal_position": ordinal,
+                        "data_type": _norm(it.get("data_type")) or role.upper(),
+                        "is_nullable": None,
+                        "default_value": "",
+                        "comment": _norm(it.get("comment")),
+                        "meta": {
+                            "semantic_role": role,
+                            "semantic_table": _norm(it.get("table")),
+                            "semantic_expr": _norm(it.get("expr")),
+                        },
+                    }
+                    ordinal += 1
+
+            sv_key = build_fqn(prefix, db, schema, name)
+            for src_key in sv_meta.get("source_tables") or []:
+                src = _norm(src_key).lower()
+                if not src or src == sv_key or (src, sv_key) in seen_edges:
+                    continue
+                seen_edges.add((src, sv_key))
+                sv_edges.append(
+                    {
+                        "source_asset_key": src,
+                        "target_asset_key": sv_key,
+                        "edge_source": "snowflake_semantic_view",
+                    }
+                )
+
+            sv_objects.append(
+                {
+                    "database": db.upper(),
+                    "schema": schema.upper(),
+                    "name": name.upper(),
+                    "table_type": "SEMANTIC VIEW",
+                    "asset_type": "semantic_view",
+                    "is_secure": False,
+                    "row_count": None,
+                    "bytes": None,
+                    "created_at": _iso(r.get("created_on")),
+                    "last_altered_at": _iso(r.get("created_on")),
+                    "comment": _norm(r.get("comment")),
+                    "owner": _norm(r.get("owner")),
+                    "clustering_key": "",
+                    "retention_time": None,
+                    "ddl": ddl_text,
+                    "columns": cols,
+                    "pk": [],
+                    "fk": {},
+                    "tags": [],
+                    "policies": [],
+                    "grants": [],
+                    "semantic_view": sv_meta,
+                }
+            )
+    return sv_objects, sv_edges
+
+
+def _normalize_policy_kind(raw: Any) -> str:
+    k = _norm(raw).upper()
+    return k if k in _POLICY_KINDS else "OTHER"
+
+
+def _parse_arg_columns(raw: Any) -> list[str]:
+    if raw is None:
+        return []
+    if isinstance(raw, list):
+        return [_norm(x).lower() for x in raw if _norm(x)]
+    text = _norm(raw)
+    if not text:
+        return []
+    if text.startswith("["):
+        try:
+            parsed = json.loads(text)
+            if isinstance(parsed, list):
+                return [_norm(x).lower() for x in parsed if _norm(x)]
+        except ValueError:
+            pass
+    return [_norm(x).strip('"').lower() for x in text.split(",") if _norm(x).strip('"')]
+
+
+def _policy_ref_from_row(r: dict[str, Any]) -> dict[str, Any] | None:
+    p_name = _norm(r.get("policy_name"))
+    if not p_name:
+        return None
+    p_db = _norm(r.get("policy_db"))
+    p_sch = _norm(r.get("policy_schema"))
+    fqn_parts = [p for p in (p_db, p_sch, p_name) if p]
+    p_fqn = ".".join(fqn_parts).lower()
+    p_kind = _normalize_policy_kind(r.get("policy_kind"))
+    ref_col = _norm(r.get("ref_column_name")).lower() or None
+    args = _parse_arg_columns(r.get("ref_arg_column_names"))
+    tag_db = _norm(r.get("tag_database") or r.get("tag_db")) or None
+    tag_sch = _norm(r.get("tag_schema")) or None
+    tag_name = _norm(r.get("tag_name")) or None
+    tag_val = _norm(r.get("tag_value")) or None
+    status = _norm(r.get("policy_status")).upper() or "ACTIVE"
+    return {
+        "policy_name": p_name,
+        "policy_db": p_db,
+        "policy_schema": p_sch,
+        "policy_fqn": p_fqn,
+        "policy_kind": p_kind,
+        "ref_column_name": ref_col,
+        "ref_arg_column_names": args,
+        "tag_db": tag_db,
+        "tag_schema": tag_sch,
+        "tag_name": tag_name,
+        "tag_value": tag_val,
+        "policy_status": status,
+    }
+
+
+def _attach_policies(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warnings: list[str]) -> bool:
+    """Attach Snowflake policies applied (masking/row access/aggregation/projection/tag-based).
+
+    Returns True when policy extraction succeeded (so stale cleanup can run safely).
+    """
+    if not _as_bool(cfg.get("include_policies"), True):
+        return False
+    from .query_history_parser import _is_tmp_name
+
+    for o in objects:
+        o.setdefault("policies", [])
+    if not objects:
+        return True
+    by_key = {(o["database"], o["schema"], o["name"]): o for o in objects}
+    dbs = sorted({o["database"] for o in objects})
+    in_list = ", ".join("'" + d.replace("'", "''") + "'" for d in dbs)
+
+    def _add_policy(obj: dict[str, Any], ref: dict[str, Any], seen: set[tuple[str, str, str]]) -> None:
+        k = (ref["policy_fqn"], ref["policy_kind"], ref.get("ref_column_name") or "")
+        if k in seen:
+            return
+        seen.add(k)
+        obj["policies"].append(ref)
+        if ref["policy_kind"] == "MASKING_POLICY" and ref.get("ref_column_name"):
+            col_upper = ref["ref_column_name"].upper()
+            if col_upper in (obj.get("columns") or {}):
+                obj["columns"][col_upper]["is_masked"] = True
+
+    seen_per_obj: dict[tuple[str, str, str], set[tuple[str, str, str]]] = {}
+    # Primary path: ACCOUNT_USAGE.POLICY_REFERENCES (fast single batch query, no %s params)
+    try:
+        sql = (
+            "SELECT POLICY_DB, POLICY_SCHEMA, POLICY_NAME, POLICY_KIND, POLICY_STATUS, "
+            "REF_DATABASE_NAME, REF_SCHEMA_NAME, REF_ENTITY_NAME, REF_ENTITY_DOMAIN, "
+            "REF_COLUMN_NAME, REF_ARG_COLUMN_NAMES, TAG_DATABASE, TAG_SCHEMA, TAG_NAME "
+            "FROM SNOWFLAKE.ACCOUNT_USAGE.POLICY_REFERENCES "
+            f"WHERE UPPER(REF_DATABASE_NAME) IN ({in_list}) "
+            "AND UPPER(REF_ENTITY_DOMAIN) IN ('TABLE', 'VIEW', 'DYNAMIC TABLE', 'MATERIALIZED VIEW')"
+        )
+        cur.execute(sql)
+        for r in _rows_as_dicts(cur):
+            ename = _norm(r.get("ref_entity_name")).upper()
+            if not ename or _is_tmp_name(ename):
+                continue
+            key = (
+                _norm(r.get("ref_database_name")).upper(),
+                _norm(r.get("ref_schema_name")).upper(),
+                ename,
+            )
+            obj = by_key.get(key)
+            if obj is None:
+                continue
+            ref = _policy_ref_from_row(r)
+            if ref is None:
+                continue
+            _add_policy(obj, ref, seen_per_obj.setdefault(key, set()))
+        return True
+    except Exception as exc:  # noqa: BLE001 - fall back to INFORMATION_SCHEMA.POLICY_REFERENCES
+        warnings.append(
+            f"ACCOUNT_USAGE.POLICY_REFERENCES unavailable, trying INFORMATION_SCHEMA fallback: {_sanitize_error(str(exc))}"
+        )
+
+    # Fallback: per-object INFORMATION_SCHEMA.POLICY_REFERENCES
+    ok_count = 0
+    fail_count = 0
+    for obj in objects:
+        if _norm(obj.get("table_type")).upper() == "SEMANTIC VIEW":
+            continue
+        qualified = f"{_quote_ident(obj['database'])}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
+        key = (obj["database"], obj["schema"], obj["name"])
+        try:
+            cur.execute(
+                "SELECT POLICY_DB, POLICY_SCHEMA, POLICY_NAME, POLICY_KIND, POLICY_STATUS, "
+                "REF_COLUMN_NAME, REF_ARG_COLUMN_NAMES, TAG_DATABASE, TAG_SCHEMA, TAG_NAME "
+                f"FROM TABLE({_quote_ident(obj['database'])}.INFORMATION_SCHEMA.POLICY_REFERENCES("
+                f"REF_ENTITY_NAME => '{qualified}', REF_ENTITY_DOMAIN => 'TABLE'))"
+            )
+            ok_count += 1
+            for r in _rows_as_dicts(cur):
+                ref = _policy_ref_from_row(r)
+                if ref is not None:
+                    _add_policy(obj, ref, seen_per_obj.setdefault(key, set()))
+        except Exception:  # noqa: BLE001
+            fail_count += 1
+    if fail_count > 0:
+        warnings.append(
+            f"INFORMATION_SCHEMA.POLICY_REFERENCES skipped for {fail_count} object(s) (privileges?)"
+        )
+    return ok_count > 0 and fail_count == 0
+
+
+def _normalize_grantee_type(raw: Any) -> str:
+    gt = _norm(raw).upper()
+    if not gt:
+        return "ROLE"
+    return gt if gt in _GRANTEE_TYPES else "OTHER"
+
+
+def _attach_grants(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warnings: list[str]) -> bool:
+    """Attach Snowflake security grants (GRANTS_TO_ROLES with limited SHOW GRANTS fallback).
+
+    Returns True when grants extraction succeeded cleanly (safe for stale cleanup).
+    """
+    if not _as_bool(cfg.get("include_grants"), True):
+        return False
+    from .query_history_parser import _is_tmp_name
+
+    for o in objects:
+        o.setdefault("grants", [])
+    if not objects:
+        return True
+    by_key = {(o["database"], o["schema"], o["name"]): o for o in objects}
+    dbs = sorted({o["database"] for o in objects})
+    in_list = ", ".join("'" + d.replace("'", "''") + "'" for d in dbs)
+    seen_per_obj: dict[tuple[str, str, str], set[tuple[str, str, str]]] = {}
+
+    def _add_grant(obj: dict[str, Any], key: tuple[str, str, str], grantee: str, gtype: str, priv: str, grant_opt: bool, granted_by: str | None) -> None:
+        if not grantee or not priv:
+            return
+        seen = seen_per_obj.setdefault(key, set())
+        gk = (grantee.upper(), gtype.upper(), priv.upper())
+        if gk in seen:
+            return
+        seen.add(gk)
+        obj["grants"].append(
+            {
+                "grantee_name": grantee.upper(),
+                "grantee_type": gtype,
+                "privilege": priv.upper(),
+                "grant_option": bool(grant_opt),
+                "granted_by": granted_by or None,
+            }
+        )
+
+    # Primary path: ACCOUNT_USAGE.GRANTS_TO_ROLES (single fast batch query)
+    try:
+        sql = (
+            "SELECT TABLE_CATALOG, TABLE_SCHEMA, NAME, GRANTED_ON, "
+            "PRIVILEGE, GRANTEE_NAME, GRANTED_TO, GRANT_OPTION, GRANTED_BY "
+            "FROM SNOWFLAKE.ACCOUNT_USAGE.GRANTS_TO_ROLES "
+            "WHERE DELETED_ON IS NULL "
+            f"AND UPPER(TABLE_CATALOG) IN ({in_list}) "
+            "AND UPPER(GRANTED_ON) IN ('TABLE', 'VIEW', 'MATERIALIZED VIEW', 'DYNAMIC TABLE', 'SEMANTIC VIEW')"
+        )
+        cur.execute(sql)
+        for r in _rows_as_dicts(cur):
+            ename = _norm(r.get("name")).upper()
+            if not ename or _is_tmp_name(ename):
+                continue
+            key = (
+                _norm(r.get("table_catalog")).upper(),
+                _norm(r.get("table_schema")).upper(),
+                ename,
+            )
+            obj = by_key.get(key)
+            if obj is None:
+                continue
+            gopt = r.get("grant_option")
+            grant_opt = gopt is True or str(gopt or "").strip().lower() == "true"
+            _add_grant(
+                obj,
+                key,
+                _norm(r.get("grantee_name")),
+                _normalize_grantee_type(r.get("granted_to")),
+                _norm(r.get("privilege")),
+                grant_opt,
+                _norm(r.get("granted_by")) or None,
+            )
+        return True
+    except Exception as exc:  # noqa: BLE001 - fall back to bounded SHOW GRANTS
+        warnings.append(
+            f"ACCOUNT_USAGE.GRANTS_TO_ROLES unavailable, using limited SHOW GRANTS fallback: {_sanitize_error(str(exc))}"
+        )
+
+    max_fallback = 50
+    if len(objects) > max_fallback:
+        warnings.append(
+            f"SHOW GRANTS fallback capped at {max_fallback} of {len(objects)} objects; grant IMPORTED PRIVILEGES on SNOWFLAKE for full grants"
+        )
+    ok_count = 0
+    for obj in objects[:max_fallback]:
+        otype = _norm(obj.get("table_type")).upper()
+        if otype == "SEMANTIC VIEW":
+            obj_kind = "SEMANTIC VIEW"
+        elif "VIEW" in otype and "MATERIALIZED" not in otype:
+            obj_kind = "VIEW"
+        else:
+            obj_kind = "TABLE"
+        qualified = f"{_quote_ident(obj['database'])}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
+        key = (obj["database"], obj["schema"], obj["name"])
+        try:
+            cur.execute(f"SHOW GRANTS ON {obj_kind} {qualified}")
+            ok_count += 1
+            for r in _rows_as_dicts(cur):
+                gopt = r.get("grant_option")
+                grant_opt = gopt is True or str(gopt or "").strip().lower() == "true"
+                _add_grant(
+                    obj,
+                    key,
+                    _norm(r.get("grantee_name")),
+                    _normalize_grantee_type(r.get("granted_to")),
+                    _norm(r.get("privilege")),
+                    grant_opt,
+                    _norm(r.get("granted_by")) or None,
+                )
+        except Exception:  # noqa: BLE001
+            pass
+    return ok_count > 0 and len(objects) <= max_fallback
 
 
 def _attach_columns(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warnings: list[str]) -> None:
@@ -1157,8 +1792,15 @@ def _attach_ddl(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warning
         return
     failed = 0
     for obj in objects:
+        if obj.get("ddl"):
+            continue
         otype = _norm(obj["table_type"]).upper()
-        ddl_type = "VIEW" if ("VIEW" in otype and "MATERIALIZED" not in otype) else "TABLE"
+        if otype == "SEMANTIC VIEW":
+            ddl_type = "SEMANTIC VIEW"
+        elif "VIEW" in otype and "MATERIALIZED" not in otype:
+            ddl_type = "VIEW"
+        else:
+            ddl_type = "TABLE"
         qualified = f"{_quote_ident(obj['database'])}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
         try:
             cur.execute(f"SELECT GET_DDL('{ddl_type}', '{qualified}')")
@@ -1166,6 +1808,16 @@ def _attach_ddl(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warning
             obj["ddl"] = str(row[0]) if row and row[0] else ""
         except Exception as exc:  # noqa: BLE001
             obj["ddl"] = ""
+            if obj.get("is_secure"):
+                log_event(
+                    "secure_view_ddl_restricted",
+                    "info",
+                    object=qualified,
+                )
+                warnings.append(
+                    f"DDL restricted for secure view {obj['database']}.{obj['schema']}.{obj['name']}; lineage falls back to OBJECT_DEPENDENCIES."
+                )
+                continue
             failed += 1
             if failed <= 3:
                 warnings.append(f"GET_DDL skipped for {qualified}: {_sanitize_error(str(exc))}")
@@ -1194,18 +1846,30 @@ def _attach_ddl_progress(
     total = max(0, len(objects) - start_index)
     for i in range(start_index, len(objects)):
         obj = objects[i]
-        otype = _norm(obj["table_type"]).upper()
-        ddl_type = "VIEW" if ("VIEW" in otype and "MATERIALIZED" not in otype) else "TABLE"
-        qualified = f"{_quote_ident(obj['database'])}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
-        try:
-            cur.execute(f"SELECT GET_DDL('{ddl_type}', '{qualified}')")
-            row = cur.fetchone()
-            obj["ddl"] = str(row[0]) if row and row[0] else ""
-        except Exception as exc:  # noqa: BLE001
-            obj["ddl"] = ""
-            failed += 1
-            if failed <= 3:
-                warnings.append(f"GET_DDL skipped for {qualified}: {_sanitize_error(str(exc))}")
+        if not obj.get("ddl"):
+            otype = _norm(obj["table_type"]).upper()
+            if otype == "SEMANTIC VIEW":
+                ddl_type = "SEMANTIC VIEW"
+            elif "VIEW" in otype and "MATERIALIZED" not in otype:
+                ddl_type = "VIEW"
+            else:
+                ddl_type = "TABLE"
+            qualified = f"{_quote_ident(obj['database'])}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
+            try:
+                cur.execute(f"SELECT GET_DDL('{ddl_type}', '{qualified}')")
+                row = cur.fetchone()
+                obj["ddl"] = str(row[0]) if row and row[0] else ""
+            except Exception as exc:  # noqa: BLE001
+                obj["ddl"] = ""
+                if obj.get("is_secure"):
+                    log_event("secure_view_ddl_restricted", "info", object=qualified)
+                    warnings.append(
+                        f"DDL restricted for secure view {obj['database']}.{obj['schema']}.{obj['name']}; lineage falls back to OBJECT_DEPENDENCIES."
+                    )
+                else:
+                    failed += 1
+                    if failed <= 3:
+                        warnings.append(f"GET_DDL skipped for {qualified}: {_sanitize_error(str(exc))}")
         processed += 1
         if on_progress is not None and ((i + 1) % 25 == 0 or i == len(objects) - 1):
             on_progress(i + 1, total)
@@ -1985,9 +2649,15 @@ def extract_metadata_full(
     log_event("snowflake_connected", "info")
     try:
         cur = _LoggingCursor(conn.cursor())
+        prefix = (service_name or _norm(cfg.get("service_name")) or _norm(cfg.get("account")) or "snowflake").lower()
         t0 = time.monotonic()
         objects = _extract_objects(cur, cfg, warnings)
         log_event("phase_done", "info", phase="tables", objects=len(objects), duration_ms=round((time.monotonic() - t0) * 1000, 1))
+        t0 = time.monotonic()
+        sv_objects, sv_edges = _extract_semantic_views(cur, cfg, prefix, warnings)
+        if sv_objects:
+            objects.extend(sv_objects)
+        log_event("phase_done", "info", phase="semantic_views", count=len(sv_objects), edges=len(sv_edges), duration_ms=round((time.monotonic() - t0) * 1000, 1))
         t0 = time.monotonic()
         _attach_columns(cur, cfg, objects, warnings)
         log_event("phase_done", "info", phase="columns", columns=sum(len(o["columns"]) for o in objects), duration_ms=round((time.monotonic() - t0) * 1000, 1))
@@ -1998,7 +2668,12 @@ def extract_metadata_full(
         t0 = time.monotonic()
         _attach_tags(cur, cfg, objects, warnings)
         log_event("phase_done", "info", phase="tags", tags=sum(len(o["tags"]) for o in objects), duration_ms=round((time.monotonic() - t0) * 1000, 1))
-        prefix = (service_name or _norm(cfg.get("service_name")) or _norm(cfg.get("account")) or "snowflake").lower()
+        t0 = time.monotonic()
+        policies_ok = _attach_policies(cur, cfg, objects, warnings)
+        log_event("phase_done", "info", phase="policies", refs=sum(len(o.get("policies") or []) for o in objects), ok=policies_ok, duration_ms=round((time.monotonic() - t0) * 1000, 1))
+        t0 = time.monotonic()
+        grants_ok = _attach_grants(cur, cfg, objects, warnings)
+        log_event("phase_done", "info", phase="grants", grants=sum(len(o.get("grants") or []) for o in objects), ok=grants_ok, duration_ms=round((time.monotonic() - t0) * 1000, 1))
         dep_edges = extract_object_dependencies(cur, prefix, cfg.get("databases_include") or [], warnings)
         log_event("phase_done", "info", phase="object_dependencies", edges=len(dep_edges))
         query_lineages: list[dict[str, Any]] = []
@@ -2022,9 +2697,9 @@ def extract_metadata_full(
         except Exception:  # noqa: BLE001
             pass
 
-    assets = build_assets_from_objects(objects, prefix)
+    assets = build_assets_from_objects(objects, prefix, policies_included=policies_ok, grants_included=grants_ok)
     edges, column_edges = build_snowflake_lineage(
-        assets, prefix, list(dep_edges) + gl_table_edges, warnings
+        assets, prefix, list(dep_edges) + list(sv_edges) + gl_table_edges, warnings
     )
     if gl_column_edges:
         seen_col = {
@@ -2040,7 +2715,13 @@ def extract_metadata_full(
     return assets, edges, column_edges, query_lineages, warnings
 
 
-def build_assets_from_objects(objects: list[dict[str, Any]], prefix: str) -> list[dict[str, Any]]:
+def build_assets_from_objects(
+    objects: list[dict[str, Any]],
+    prefix: str,
+    *,
+    policies_included: bool = False,
+    grants_included: bool = False,
+) -> list[dict[str, Any]]:
     """Convert raw Snowflake objects into lowercase-FQN catalog asset dicts."""
     assets: list[dict[str, Any]] = []
     for obj in objects:
@@ -2048,41 +2729,58 @@ def build_assets_from_objects(objects: list[dict[str, Any]], prefix: str) -> lis
         cols: list[dict[str, Any]] = []
         for cname in sorted(obj["columns"].keys(), key=lambda c: (obj["columns"][c]["ordinal_position"] or 9999, c)):
             c = obj["columns"][cname]
-            cols.append(
-                {
-                    "name": c["name"].lower(),
-                    "ordinal_position": c["ordinal_position"],
-                    "data_type": c["data_type"],
-                    "is_nullable": c["is_nullable"],
-                    "default_value": c["default_value"],
-                    "comment": c["comment"],
-                    "is_primary_key": cname in obj["pk"],
-                    "is_foreign_key": cname in obj["fk"],
-                    "foreign_key_ref": obj["fk"].get(cname),
-                }
-            )
-        assets.append(
-            {
-                "asset_key": asset_key,
-                "database": obj["database"],
-                "schema": obj["schema"],
-                "name": obj["name"],
-                "table_type": obj["table_type"],
-                "asset_type": "view" if "VIEW" in obj["table_type"] else "table",
-                "description": obj["comment"],
-                "comment": obj["comment"],
-                "row_count": obj["row_count"],
-                "bytes": obj["bytes"],
-                "created_at": obj["created_at"],
-                "last_altered_at": obj["last_altered_at"],
-                "ddl": obj.get("ddl") or "",
-                "columns": cols,
-                "object_tags": obj["tags"],
-                "owner": obj["owner"],
-                "clustering_key": obj["clustering_key"],
-                "retention_time": obj["retention_time"],
+            col_dict: dict[str, Any] = {
+                "name": c["name"].lower(),
+                "ordinal_position": c["ordinal_position"],
+                "data_type": c["data_type"],
+                "is_nullable": c["is_nullable"],
+                "default_value": c["default_value"],
+                "comment": c["comment"],
+                "is_primary_key": cname in obj["pk"],
+                "is_foreign_key": cname in obj["fk"],
+                "foreign_key_ref": obj["fk"].get(cname),
+                "is_masked": bool(c.get("is_masked", False)),
             }
-        )
+            if c.get("meta"):
+                col_dict["meta"] = c["meta"]
+            cols.append(col_dict)
+        tt = _norm(obj.get("table_type")).upper()
+        if obj.get("asset_type") == "semantic_view" or tt == "SEMANTIC VIEW":
+            asset_type = "semantic_view"
+        elif "VIEW" in tt:
+            asset_type = "view"
+        else:
+            asset_type = "table"
+        owner_role = _norm(obj.get("owner"))
+        asset_dict: dict[str, Any] = {
+            "asset_key": asset_key,
+            "database": obj["database"],
+            "schema": obj["schema"],
+            "name": obj["name"],
+            "table_type": obj["table_type"],
+            "asset_type": asset_type,
+            "description": obj["comment"],
+            "comment": obj["comment"],
+            "row_count": obj["row_count"],
+            "bytes": obj["bytes"],
+            "created_at": obj["created_at"],
+            "last_altered_at": obj["last_altered_at"],
+            "ddl": obj.get("ddl") or "",
+            "columns": cols,
+            "object_tags": obj.get("tags") or [],
+            "owner": owner_role,
+            "snowflake_owner_role": owner_role,
+            "is_secure": bool(obj.get("is_secure", False)),
+            "policies": list(obj.get("policies") or []),
+            "grants": list(obj.get("grants") or []),
+            "policies_included": bool(policies_included),
+            "grants_included": bool(grants_included),
+            "clustering_key": obj["clustering_key"],
+            "retention_time": obj["retention_time"],
+        }
+        if obj.get("semantic_view") is not None:
+            asset_dict["semantic_view"] = obj["semantic_view"]
+        assets.append(asset_dict)
     return assets
 
 
@@ -2134,20 +2832,98 @@ def build_snowflake_lineage(
     return edges, column_edges
 
 
+def _split_oversized_security(asset: dict[str, Any], budget: int) -> list[dict[str, Any]]:
+    """Split an asset whose policies/grants exceed schema caps or byte budget
+    into a primary asset entry plus follow-up ``security_only: true`` chunks.
+    """
+    max_pols = 500
+    max_grants = 1000
+    policies = list(asset.get("policies") or [])
+    grants = list(asset.get("grants") or [])
+    raw_size = len(json.dumps(asset, ensure_ascii=False).encode("utf-8")) + 2
+    if raw_size <= budget and len(policies) <= max_pols and len(grants) <= max_grants:
+        return [asset]
+
+    base = dict(asset)
+    if raw_size > budget and base.get("ddl"):
+        base["ddl"] = (base["ddl"] or "")[:4000]
+    if (
+        len(json.dumps(base, ensure_ascii=False).encode("utf-8")) + 2 <= budget
+        and len(policies) <= max_pols
+        and len(grants) <= max_grants
+    ):
+        return [base]
+
+    # Separate policies/grants into bounded chunks; disable per-asset stale
+    # cleanup on split parts (finalize handles cross-batch cleanup safely).
+    base["policies"] = []
+    base["grants"] = []
+    base["policies_included"] = False
+    base["grants_included"] = False
+    out: list[dict[str, Any]] = [base]
+
+    def _emit_security_chunks(items: list[dict[str, Any]], field: str, cap: int) -> None:
+        chunk: list[dict[str, Any]] = []
+        used = 256
+        for item in items:
+            sz = len(json.dumps(item, ensure_ascii=False).encode("utf-8")) + 2
+            if chunk and (used + sz > budget or len(chunk) >= cap):
+                out.append(
+                    {
+                        "asset_key": asset["asset_key"],
+                        "database": asset["database"],
+                        "schema": asset["schema"],
+                        "name": asset["name"],
+                        "security_only": True,
+                        "policies": chunk if field == "policies" else [],
+                        "grants": chunk if field == "grants" else [],
+                        "policies_included": False,
+                        "grants_included": False,
+                    }
+                )
+                chunk = []
+                used = 256
+            chunk.append(item)
+            used += sz
+        if chunk:
+            out.append(
+                {
+                    "asset_key": asset["asset_key"],
+                    "database": asset["database"],
+                    "schema": asset["schema"],
+                    "name": asset["name"],
+                    "security_only": True,
+                    "policies": chunk if field == "policies" else [],
+                    "grants": chunk if field == "grants" else [],
+                    "policies_included": False,
+                    "grants_included": False,
+                }
+            )
+
+    if policies:
+        _emit_security_chunks(policies, "policies", max_pols)
+    if grants:
+        _emit_security_chunks(grants, "grants", max_grants)
+    return out
+
+
 def _chunk_assets(assets: list[dict[str, Any]], scope: dict[str, Any], service_id: str, service_name: str,
                   chunk_bytes: int, chunk_assets: int, warnings: list[str]) -> list[dict[str, Any]]:
     """Split assets into batches each safely under the API 1 MiB body limit."""
     budget = max(2000, int(chunk_bytes))
+    expanded: list[dict[str, Any]] = []
+    for a in assets:
+        expanded.extend(_split_oversized_security(a, budget))
     facets: list[dict[str, Any]] = []
     current: list[dict[str, Any]] = []
     used = 0
-    for a in assets:
+    for a in expanded:
         size = len(json.dumps(a, ensure_ascii=False).encode("utf-8")) + 2
         if current and (used + size > budget or len(current) >= chunk_assets):
             facets.append({"assets": current})
             current = []
             used = 0
-        # If a single asset exceeds the budget, strip DDL to keep the chunk sendable.
+        # If a single asset still exceeds the budget, strip DDL to keep the chunk sendable.
         if size > budget and a.get("ddl"):
             a = dict(a)
             a["ddl"] = (a["ddl"] or "")[:4000]
@@ -2212,6 +2988,8 @@ def build_snowflake_events(
     edges: list[dict[str, Any]] | None = None,
     column_edges: list[dict[str, Any]] | None = None,
     finalize: bool = True,
+    policies_included: bool = False,
+    grants_included: bool = False,
     batch_offset: int = 0,
     batch_total: int | None = None,
 ) -> list[dict[str, Any]]:
@@ -2326,6 +3104,8 @@ def build_snowflake_events(
                         "batch_total": max(1, total),
                         "is_final": is_last,
                         "finalize": is_last,
+                        "policies_included": bool(policies_included) if is_last else False,
+                        "grants_included": bool(grants_included) if is_last else False,
                         "service_id": service_id,
                         "service_name": service_name,
                         "scope": scope,
@@ -2617,7 +3397,10 @@ def _run_ingest_snowflake_stateful(
         qh_state: dict[str, Any] = dict(state.get("query_history") or {})
         ah_state: dict[str, Any] = dict(state.get("access_history") or {})
         objects: list[dict[str, Any]] = ckpt.load_json(run_id, "objects.json", []) or []
+        sv_edges: list[dict[str, Any]] = ckpt.load_json(run_id, "sv_edges.json", []) or []
         dep_edges: list[dict[str, Any]] = ckpt.load_json(run_id, "deps.json", []) or []
+        policies_ok: bool = bool(progress.get("policies_ok", False))
+        grants_ok: bool = bool(progress.get("grants_ok", False))
         gl_cached = ckpt.load_json(run_id, "get_lineage.json", {}) or {}
         gl_table_edges: list[dict[str, Any]] = list(gl_cached.get("table_edges") or [])
         gl_column_edges: list[dict[str, Any]] = list(gl_cached.get("column_edges") or [])
@@ -2639,9 +3422,9 @@ def _run_ingest_snowflake_stateful(
                  "include_views": _as_bool(cfg.get("include_views"), True)}
 
         # --- Phase 1: metadata extract (resumable phase by phase) ------------------
-        needs_metadata = any(
+        needs_metadata = ("extract" not in phases) and any(
             p not in phases
-            for p in ("tables", "columns", "constraints_ddl", "tags", "object_dependencies")
+            for p in ("tables", "semantic_views", "columns", "constraints_ddl", "tags", "policies", "grants", "object_dependencies")
         )
         if needs_metadata:
             log_event("snowflake_run_started", "info", run_id=run_id, service_id=service_id,
@@ -2662,6 +3445,24 @@ def _run_ingest_snowflake_stateful(
                     _mark("tables", tables_total=len(objects))
                 else:
                     log_event("phase_resumed", "info", phase="tables", objects=len(objects))
+
+                if "semantic_views" not in phases:
+                    t0 = time.monotonic()
+                    sv_objects, sv_edges = _extract_semantic_views(cur, cfg, prefix, warnings)
+                    if sv_objects:
+                        existing_keys = {(o["database"], o["schema"], o["name"]) for o in objects}
+                        for sv in sv_objects:
+                            k = (sv["database"], sv["schema"], sv["name"])
+                            if k not in existing_keys:
+                                objects.append(sv)
+                                existing_keys.add(k)
+                    log_event("phase_done", "info", phase="semantic_views", count=len(sv_objects),
+                              edges=len(sv_edges), duration_ms=round((time.monotonic() - t0) * 1000, 1))
+                    ckpt.save_json(run_id, "objects.json", objects)
+                    ckpt.save_json(run_id, "sv_edges.json", sv_edges)
+                    _mark("semantic_views", semantic_views_total=len(sv_objects))
+                else:
+                    log_event("phase_resumed", "info", phase="semantic_views", edges=len(sv_edges))
 
                 if "columns" not in phases:
                     t0 = time.monotonic()
@@ -2695,6 +3496,28 @@ def _run_ingest_snowflake_stateful(
                     _mark("tags", tags_total=tags_total)
                 else:
                     log_event("phase_resumed", "info", phase="tags")
+
+                if "policies" not in phases:
+                    t0 = time.monotonic()
+                    policies_ok = _attach_policies(cur, cfg, objects, warnings)
+                    pol_total = sum(len(o.get("policies") or []) for o in objects)
+                    log_event("phase_done", "info", phase="policies", refs=pol_total, ok=policies_ok,
+                              duration_ms=round((time.monotonic() - t0) * 1000, 1))
+                    ckpt.save_json(run_id, "objects.json", objects)
+                    _mark("policies", policies_total=pol_total, policies_ok=policies_ok)
+                else:
+                    log_event("phase_resumed", "info", phase="policies")
+
+                if "grants" not in phases:
+                    t0 = time.monotonic()
+                    grants_ok = _attach_grants(cur, cfg, objects, warnings)
+                    grants_total = sum(len(o.get("grants") or []) for o in objects)
+                    log_event("phase_done", "info", phase="grants", grants=grants_total, ok=grants_ok,
+                              duration_ms=round((time.monotonic() - t0) * 1000, 1))
+                    ckpt.save_json(run_id, "objects.json", objects)
+                    _mark("grants", grants_total=grants_total, grants_ok=grants_ok)
+                else:
+                    log_event("phase_resumed", "info", phase="grants")
 
                 if "object_dependencies" not in phases:
                     dep_edges = extract_object_dependencies(cur, prefix, cfg.get("databases_include") or [], warnings)
@@ -2759,9 +3582,9 @@ def _run_ingest_snowflake_stateful(
 
         if "extract" not in phases:
             t0 = time.monotonic()
-            assets = build_assets_from_objects(objects, prefix)
+            assets = build_assets_from_objects(objects, prefix, policies_included=policies_ok, grants_included=grants_ok)
             edges, column_edges = build_snowflake_lineage(
-                assets, prefix, list(dep_edges) + gl_table_edges, warnings
+                assets, prefix, list(dep_edges) + list(sv_edges) + gl_table_edges, warnings
             )
             # GET_LINEAGE / ACCESS_HISTORY table edges are additive (supplement DDL).
             if gl_table_edges:
@@ -3047,6 +3870,8 @@ def _run_ingest_snowflake_stateful(
                 scope=scope, chunk_bytes=chunk_bytes, chunk_assets=chunk_assets,
                 warnings=warnings, edges=edges, column_edges=column_edges,
                 finalize=total_qh_batches == 0,
+                policies_included=policies_ok,
+                grants_included=grants_ok,
             )
             all_events = list(snow_events)
             if total_qh_batches > 0:
@@ -3067,6 +3892,8 @@ def _run_ingest_snowflake_stateful(
                             "batch_total": len(snow_events) + len(q_events) + 1,
                             "is_final": True,
                             "finalize": True,
+                            "policies_included": policies_ok,
+                            "grants_included": grants_ok,
                             "service_id": service_id,
                             "service_name": service_name,
                             "scope": scope,

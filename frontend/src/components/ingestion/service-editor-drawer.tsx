@@ -32,6 +32,9 @@ type ServiceFormState = {
   include_ddl: boolean
   include_constraints: boolean
   include_object_tags: boolean
+  include_semantic_views: boolean
+  include_policies: boolean
+  include_grants: boolean
   include_query_history: boolean
   include_access_history: boolean
   include_get_lineage: boolean
@@ -66,6 +69,9 @@ const emptyForm: ServiceFormState = {
   include_ddl: true,
   include_constraints: true,
   include_object_tags: true,
+  include_semantic_views: true,
+  include_policies: true,
+  include_grants: true,
   include_query_history: false,
   include_access_history: false,
   include_get_lineage: false,
@@ -108,6 +114,9 @@ function formFromService(s: Service): ServiceFormState {
     include_ddl: bool('include_ddl', true),
     include_constraints: bool('include_constraints', true),
     include_object_tags: bool('include_object_tags', true),
+    include_semantic_views: bool('include_semantic_views', true),
+    include_policies: bool('include_policies', true),
+    include_grants: bool('include_grants', true),
     include_query_history: bool('include_query_history', false),
     include_access_history: bool('include_access_history', false),
     include_get_lineage: bool('include_get_lineage', false),
@@ -141,6 +150,9 @@ function buildConnectionConfig(f: ServiceFormState): Record<string, unknown> {
     include_ddl: f.include_ddl,
     include_constraints: f.include_constraints,
     include_object_tags: f.include_object_tags,
+    include_semantic_views: f.include_semantic_views,
+    include_policies: f.include_policies,
+    include_grants: f.include_grants,
     include_query_history: f.include_query_history,
     include_access_history: f.include_access_history,
     include_get_lineage: f.include_get_lineage,
@@ -249,6 +261,9 @@ const CAPABILITY_ROWS: { key: string; label: string; help: string }[] = [
   { key: 'object_dependencies', label: 'OBJECT_DEPENDENCIES', help: 'Snowsight-style table lineage (ACCOUNT_USAGE)' },
   { key: 'get_lineage', label: 'GET_LINEAGE', help: 'SNOWFLAKE.CORE.GET_LINEAGE capability (opt-in, expensive)' },
   { key: 'constraints_accessible', label: 'PRIMARY / FOREIGN KEYS', help: 'SHOW PRIMARY KEYS and SHOW IMPORTED KEYS' },
+  { key: 'semantic_views_accessible', label: 'SEMANTIC VIEWS', help: 'SHOW / DESCRIBE SEMANTIC VIEW metadata and lineage' },
+  { key: 'policy_references_accessible', label: 'POLICY_REFERENCES', help: 'Masking, row access, aggregation, and tag-based policies' },
+  { key: 'grants_accessible', label: 'GRANTS_TO_ROLES', help: 'Object grants and role privileges from ACCOUNT_USAGE' },
 ]
 
 function capabilityStatus(value: unknown): 'ok' | 'fail' | 'unknown' {
@@ -747,6 +762,24 @@ export function ServiceEditorDrawer({
                         description="Sync Snowflake governance tags into the unified tag catalog."
                         checked={form.include_object_tags}
                         onChange={(v) => set('include_object_tags', v)}
+                      />
+                      <ToggleRow
+                        label="Include Semantic Views"
+                        description="Extract Snowflake Semantic Views (SHOW / DESCRIBE SEMANTIC VIEW), dimensions, facts, metrics, and source table lineage."
+                        checked={form.include_semantic_views}
+                        onChange={(v) => set('include_semantic_views', v)}
+                      />
+                      <ToggleRow
+                        label="Include Policies Applied"
+                        description="Sync Masking, Row Access, Aggregation, Projection, and tag-based policies from POLICY_REFERENCES."
+                        checked={form.include_policies}
+                        onChange={(v) => set('include_policies', v)}
+                      />
+                      <ToggleRow
+                        label="Include Grants / Privileges"
+                        description="Sync role privileges from ACCOUNT_USAGE.GRANTS_TO_ROLES (with limited SHOW GRANTS fallback)."
+                        checked={form.include_grants}
+                        onChange={(v) => set('include_grants', v)}
                       />
                       <ToggleRow
                         label="Include Query History Lineage"

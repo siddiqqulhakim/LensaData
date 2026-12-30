@@ -54,6 +54,41 @@ type AssetGlossaryLink struct {
 	CreatedAt  pgtype.Timestamptz `json:"created_at"`
 }
 
+type AssetGrant struct {
+	ID            pgtype.UUID        `json:"id"`
+	AssetID       pgtype.UUID        `json:"asset_id"`
+	GranteeName   string             `json:"grantee_name"`
+	GranteeType   string             `json:"grantee_type"`
+	Privilege     string             `json:"privilege"`
+	GrantOption   bool               `json:"grant_option"`
+	GrantedBy     pgtype.Text        `json:"granted_by"`
+	LastSeenRunID pgtype.Text        `json:"last_seen_run_id"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
+type AssetPolicy struct {
+	ID                pgtype.UUID        `json:"id"`
+	AssetID           pgtype.UUID        `json:"asset_id"`
+	PolicyName        string             `json:"policy_name"`
+	PolicyDb          string             `json:"policy_db"`
+	PolicySchema      string             `json:"policy_schema"`
+	PolicyFqn         string             `json:"policy_fqn"`
+	PolicyKind        string             `json:"policy_kind"`
+	RefColumnName     pgtype.Text        `json:"ref_column_name"`
+	RefArgColumnNames []string           `json:"ref_arg_column_names"`
+	TagDb             pgtype.Text        `json:"tag_db"`
+	TagSchema         pgtype.Text        `json:"tag_schema"`
+	TagName           pgtype.Text        `json:"tag_name"`
+	TagValue          pgtype.Text        `json:"tag_value"`
+	PolicyStatus      string             `json:"policy_status"`
+	BodyExcerpt       pgtype.Text        `json:"body_excerpt"`
+	Source            string             `json:"source"`
+	LastSeenRunID     pgtype.Text        `json:"last_seen_run_id"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+}
+
 type AssetProfile struct {
 	ID          pgtype.UUID        `json:"id"`
 	AssetID     pgtype.UUID        `json:"asset_id"`
@@ -125,6 +160,8 @@ type CatalogAsset struct {
 	DeletedInSourceAt   pgtype.Timestamptz `json:"deleted_in_source_at"`
 	ManualOverrides     []string           `json:"manual_overrides"`
 	LastSeenRunID       pgtype.Text        `json:"last_seen_run_id"`
+	IsSecure            bool               `json:"is_secure"`
+	SnowflakeOwnerRole  pgtype.Text        `json:"snowflake_owner_role"`
 }
 
 type CatalogColumn struct {
@@ -143,6 +180,7 @@ type CatalogColumn struct {
 	IsPrimaryKey    bool               `json:"is_primary_key"`
 	IsForeignKey    bool               `json:"is_foreign_key"`
 	ForeignKeyRef   []byte             `json:"foreign_key_ref"`
+	IsMasked        bool               `json:"is_masked"`
 }
 
 type Classification struct {

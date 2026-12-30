@@ -428,6 +428,19 @@ paths:
           in: query
           schema:
             type: boolean
+        - name: has_policy
+          in: query
+          schema:
+            type: boolean
+        - name: policy_kind
+          in: query
+          schema:
+            type: string
+            enum: [MASKING_POLICY, ROW_ACCESS_POLICY, AGGREGATION_POLICY, PROJECTION_POLICY, PRIVACY_POLICY, OTHER]
+        - name: is_secure
+          in: query
+          schema:
+            type: boolean
         - name: sort
           in: query
           schema:
@@ -1051,6 +1064,23 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssetProfile'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /catalog/assets/{id}/security:
+    get:
+      tags: [Catalog]
+      summary: Asset security information — policies applied and grants/privileges
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Security detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSecurityDetail'
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
@@ -2118,6 +2148,10 @@ components:
         steward_source:
           type: string
           enum: [asset, domain, none]
+        is_secure:
+          type: boolean
+        policy_count:
+          type: integer
     CatalogAssetListResponse:
       type: object
       required: [assets, total, limit, offset]
@@ -2170,6 +2204,12 @@ components:
           type: object
           nullable: true
           additionalProperties: true
+        is_masked:
+          type: boolean
+        masking_policies:
+          type: array
+          items:
+            type: string
     LineageNode:
       type: object
       required: [asset_id, asset_key, name, asset_type, level]
@@ -2332,6 +2372,11 @@ components:
               type: string
               format: uuid
               nullable: true
+            is_secure:
+              type: boolean
+            snowflake_owner_role:
+              type: string
+              nullable: true
         columns:
           type: array
           items:
@@ -2348,6 +2393,11 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TagItem'
+        security:
+          $ref: '#/components/schemas/AssetSecuritySummary'
+        semantic_view:
+          $ref: '#/components/schemas/SemanticViewMetadata'
+          nullable: true
         upstream:
           type: array
           items:
@@ -3223,3 +3273,100 @@ components:
         tag_id: { type: string, format: uuid }
         column_name: { type: string, nullable: true }
         replace_in_group: { type: boolean }
+    AssetPolicy:
+      type: object
+      required: [id, policy_name, policy_fqn, policy_kind, policy_status, ref_arg_column_names, source, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        policy_name: { type: string }
+        policy_db: { type: string }
+        policy_schema: { type: string }
+        policy_fqn: { type: string }
+        policy_kind: { type: string }
+        ref_column_name: { type: string, nullable: true }
+        ref_arg_column_names:
+          type: array
+          items: { type: string }
+        tag_db: { type: string, nullable: true }
+        tag_schema: { type: string, nullable: true }
+        tag_name: { type: string, nullable: true }
+        tag_value: { type: string, nullable: true }
+        policy_status: { type: string }
+        body_excerpt: { type: string, nullable: true }
+        source: { type: string }
+        updated_at: { type: string, format: date-time }
+    AssetGrant:
+      type: object
+      required: [id, grantee_name, grantee_type, privilege, grant_option, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        grantee_name: { type: string }
+        grantee_type: { type: string }
+        privilege: { type: string }
+        grant_option: { type: boolean }
+        granted_by: { type: string, nullable: true }
+        updated_at: { type: string, format: date-time }
+    AssetSecuritySummary:
+      type: object
+      required: [is_secure, policy_count, masking_policy_count, row_access_policy_count, aggregation_policy_count, projection_policy_count, grant_count, policies]
+      properties:
+        is_secure: { type: boolean }
+        snowflake_owner_role: { type: string, nullable: true }
+        policy_count: { type: integer }
+        masking_policy_count: { type: integer }
+        row_access_policy_count: { type: integer }
+        aggregation_policy_count: { type: integer }
+        projection_policy_count: { type: integer }
+        privacy_policy_count: { type: integer }
+        grant_count: { type: integer }
+        policies:
+          type: array
+          items: { $ref: '#/components/schemas/AssetPolicy' }
+    AssetSecurityDetail:
+      type: object
+      required: [asset_id, fqn, is_secure, counts, policies, grants]
+      properties:
+        asset_id: { type: string, format: uuid }
+        fqn: { type: string }
+        is_secure: { type: boolean }
+        snowflake_owner_role: { type: string, nullable: true }
+        counts:
+          type: object
+          required: [policy_count, masking_policy_count, row_access_policy_count, aggregation_policy_count, projection_policy_count, grant_count]
+          properties:
+            policy_count: { type: integer }
+            masking_policy_count: { type: integer }
+            row_access_policy_count: { type: integer }
+            aggregation_policy_count: { type: integer }
+            projection_policy_count: { type: integer }
+            privacy_policy_count: { type: integer }
+            other_policy_count: { type: integer }
+            grant_count: { type: integer }
+        policies:
+          type: array
+          items: { $ref: '#/components/schemas/AssetPolicy' }
+        grants:
+          type: array
+          items: { $ref: '#/components/schemas/AssetGrant' }
+    SemanticViewMetadata:
+      type: object
+      additionalProperties: true
+      properties:
+        logical_tables:
+          type: array
+          items: { type: object, additionalProperties: true }
+        dimensions:
+          type: array
+          items: { type: object, additionalProperties: true }
+        facts:
+          type: array
+          items: { type: object, additionalProperties: true }
+        metrics:
+          type: array
+          items: { type: object, additionalProperties: true }
+        relationships:
+          type: array
+          items: { type: object, additionalProperties: true }
+        source_tables:
+          type: array
+          items: { type: string }

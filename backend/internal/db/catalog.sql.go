@@ -242,6 +242,9 @@ WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
                   WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower($12::text) OR lower(t.slug) = lower($12::text))))
   AND ($13::text IS NULL OR a.certification_status = $13::text)
   AND ($14::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $14::bool)
+  AND ($15::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $15::bool)
+  AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper($16::text)))
+  AND ($17::bool IS NULL OR a.is_secure = $17::bool)
 `
 
 type CountCatalogAssetsParams struct {
@@ -259,6 +262,9 @@ type CountCatalogAssetsParams struct {
 	Tag           pgtype.Text   `json:"tag"`
 	Certification pgtype.Text   `json:"certification"`
 	Pii           pgtype.Bool   `json:"pii"`
+	HasPolicy     pgtype.Bool   `json:"has_policy"`
+	PolicyKind    pgtype.Text   `json:"policy_kind"`
+	IsSecure      pgtype.Bool   `json:"is_secure"`
 }
 
 func (q *Queries) CountCatalogAssets(ctx context.Context, arg CountCatalogAssetsParams) (int32, error) {
@@ -277,6 +283,9 @@ func (q *Queries) CountCatalogAssets(ctx context.Context, arg CountCatalogAssets
 		arg.Tag,
 		arg.Certification,
 		arg.Pii,
+		arg.HasPolicy,
+		arg.PolicyKind,
+		arg.IsSecure,
 	)
 	var total int32
 	err := row.Scan(&total)
@@ -304,6 +313,9 @@ WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
                   WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower($12::text) OR lower(t.slug) = lower($12::text))))
   AND ($13::text IS NULL OR a.certification_status = $13::text)
   AND ($14::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $14::bool)
+  AND ($15::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $15::bool)
+  AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper($16::text)))
+  AND ($17::bool IS NULL OR a.is_secure = $17::bool)
 `
 
 type CountCatalogAssetsILikeParams struct {
@@ -321,6 +333,9 @@ type CountCatalogAssetsILikeParams struct {
 	Tag           pgtype.Text   `json:"tag"`
 	Certification pgtype.Text   `json:"certification"`
 	Pii           pgtype.Bool   `json:"pii"`
+	HasPolicy     pgtype.Bool   `json:"has_policy"`
+	PolicyKind    pgtype.Text   `json:"policy_kind"`
+	IsSecure      pgtype.Bool   `json:"is_secure"`
 }
 
 func (q *Queries) CountCatalogAssetsILike(ctx context.Context, arg CountCatalogAssetsILikeParams) (int32, error) {
@@ -339,6 +354,9 @@ func (q *Queries) CountCatalogAssetsILike(ctx context.Context, arg CountCatalogA
 		arg.Tag,
 		arg.Certification,
 		arg.Pii,
+		arg.HasPolicy,
+		arg.PolicyKind,
+		arg.IsSecure,
 	)
 	var total int32
 	err := row.Scan(&total)
@@ -539,7 +557,8 @@ SELECT a.id, a.asset_key, a.platform, a.service_name, a.database_name, a.schema_
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
        CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
-       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id
+       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id,
+       a.is_secure, a.snowflake_owner_role
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -587,6 +606,8 @@ type GetCatalogAssetRow struct {
 	DeletedInSourceAt     pgtype.Timestamptz `json:"deleted_in_source_at"`
 	ManualOverrides       []string           `json:"manual_overrides"`
 	ServiceID             pgtype.UUID        `json:"service_id"`
+	IsSecure              bool               `json:"is_secure"`
+	SnowflakeOwnerRole    pgtype.Text        `json:"snowflake_owner_role"`
 }
 
 func (q *Queries) GetCatalogAsset(ctx context.Context, id pgtype.UUID) (GetCatalogAssetRow, error) {
@@ -632,6 +653,8 @@ func (q *Queries) GetCatalogAsset(ctx context.Context, id pgtype.UUID) (GetCatal
 		&i.DeletedInSourceAt,
 		&i.ManualOverrides,
 		&i.ServiceID,
+		&i.IsSecure,
+		&i.SnowflakeOwnerRole,
 	)
 	return i, err
 }
@@ -650,7 +673,8 @@ SELECT a.id, a.asset_key, a.platform, a.service_name, a.database_name, a.schema_
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
        CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
-       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id
+       a.table_type, a.ddl, a.last_altered_at, a.deleted_in_source_at, a.manual_overrides, a.service_id,
+       a.is_secure, a.snowflake_owner_role
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -698,6 +722,8 @@ type GetCatalogAssetByFQNRow struct {
 	DeletedInSourceAt     pgtype.Timestamptz `json:"deleted_in_source_at"`
 	ManualOverrides       []string           `json:"manual_overrides"`
 	ServiceID             pgtype.UUID        `json:"service_id"`
+	IsSecure              bool               `json:"is_secure"`
+	SnowflakeOwnerRole    pgtype.Text        `json:"snowflake_owner_role"`
 }
 
 func (q *Queries) GetCatalogAssetByFQN(ctx context.Context, lower string) (GetCatalogAssetByFQNRow, error) {
@@ -743,6 +769,8 @@ func (q *Queries) GetCatalogAssetByFQN(ctx context.Context, lower string) (GetCa
 		&i.DeletedInSourceAt,
 		&i.ManualOverrides,
 		&i.ServiceID,
+		&i.IsSecure,
+		&i.SnowflakeOwnerRole,
 	)
 	return i, err
 }
@@ -1333,7 +1361,9 @@ SELECT a.id, a.asset_key, a.name, a.platform, a.service_name, a.database_name, a
        CASE WHEN a.owner_user_id IS NOT NULL THEN 'asset' WHEN d.default_owner_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS owner_source,
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
-       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source
+       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
+       a.is_secure,
+       (SELECT count(*) FROM asset_policies p WHERE p.asset_id = a.id)::int AS policy_count
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -1357,11 +1387,14 @@ WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
                   WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower($12::text) OR lower(t.slug) = lower($12::text))))
   AND ($13::text IS NULL OR a.certification_status = $13::text)
   AND ($14::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $14::bool)
+  AND ($15::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $15::bool)
+  AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper($16::text)))
+  AND ($17::bool IS NULL OR a.is_secure = $17::bool)
 ORDER BY
-  CASE WHEN $15::text = 'name' THEN a.name END ASC NULLS LAST,
-  CASE WHEN $15::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
+  CASE WHEN $18::text = 'name' THEN a.name END ASC NULLS LAST,
+  CASE WHEN $18::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
   a.asset_key ASC
-LIMIT $17::int OFFSET $16::int
+LIMIT $20::int OFFSET $19::int
 `
 
 type ListCatalogAssetsParams struct {
@@ -1379,6 +1412,9 @@ type ListCatalogAssetsParams struct {
 	Tag           pgtype.Text   `json:"tag"`
 	Certification pgtype.Text   `json:"certification"`
 	Pii           pgtype.Bool   `json:"pii"`
+	HasPolicy     pgtype.Bool   `json:"has_policy"`
+	PolicyKind    pgtype.Text   `json:"policy_kind"`
+	IsSecure      pgtype.Bool   `json:"is_secure"`
 	Sort          string        `json:"sort"`
 	Off           int32         `json:"off"`
 	Lim           int32         `json:"lim"`
@@ -1413,6 +1449,8 @@ type ListCatalogAssetsRow struct {
 	StewardUserID       pgtype.UUID        `json:"steward_user_id"`
 	StewardName         pgtype.Text        `json:"steward_name"`
 	StewardSource       string             `json:"steward_source"`
+	IsSecure            bool               `json:"is_secure"`
+	PolicyCount         int32              `json:"policy_count"`
 }
 
 // ============================================================
@@ -1438,6 +1476,9 @@ func (q *Queries) ListCatalogAssets(ctx context.Context, arg ListCatalogAssetsPa
 		arg.Tag,
 		arg.Certification,
 		arg.Pii,
+		arg.HasPolicy,
+		arg.PolicyKind,
+		arg.IsSecure,
 		arg.Sort,
 		arg.Off,
 		arg.Lim,
@@ -1478,6 +1519,8 @@ func (q *Queries) ListCatalogAssets(ctx context.Context, arg ListCatalogAssetsPa
 			&i.StewardUserID,
 			&i.StewardName,
 			&i.StewardSource,
+			&i.IsSecure,
+			&i.PolicyCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1501,7 +1544,9 @@ SELECT a.id, a.asset_key, a.name, a.platform, a.service_name, a.database_name, a
        CASE WHEN a.owner_user_id IS NOT NULL THEN 'asset' WHEN d.default_owner_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS owner_source,
        COALESCE(a.steward_user_id, d.default_steward_user_id) AS steward_user_id,
        su.display_name AS steward_name,
-       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source
+       CASE WHEN a.steward_user_id IS NOT NULL THEN 'asset' WHEN d.default_steward_user_id IS NOT NULL THEN 'domain' ELSE 'none' END AS steward_source,
+       a.is_secure,
+       (SELECT count(*) FROM asset_policies p WHERE p.asset_id = a.id)::int AS policy_count
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
@@ -1523,11 +1568,14 @@ WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
                   WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower($12::text) OR lower(t.slug) = lower($12::text))))
   AND ($13::text IS NULL OR a.certification_status = $13::text)
   AND ($14::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $14::bool)
+  AND ($15::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $15::bool)
+  AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper($16::text)))
+  AND ($17::bool IS NULL OR a.is_secure = $17::bool)
 ORDER BY
-  CASE WHEN $15::text = 'name' THEN a.name END ASC NULLS LAST,
-  CASE WHEN $15::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
+  CASE WHEN $18::text = 'name' THEN a.name END ASC NULLS LAST,
+  CASE WHEN $18::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
   a.asset_key ASC
-LIMIT $17::int OFFSET $16::int
+LIMIT $20::int OFFSET $19::int
 `
 
 type ListCatalogAssetsILikeParams struct {
@@ -1545,6 +1593,9 @@ type ListCatalogAssetsILikeParams struct {
 	Tag           pgtype.Text   `json:"tag"`
 	Certification pgtype.Text   `json:"certification"`
 	Pii           pgtype.Bool   `json:"pii"`
+	HasPolicy     pgtype.Bool   `json:"has_policy"`
+	PolicyKind    pgtype.Text   `json:"policy_kind"`
+	IsSecure      pgtype.Bool   `json:"is_secure"`
 	Sort          string        `json:"sort"`
 	Off           int32         `json:"off"`
 	Lim           int32         `json:"lim"`
@@ -1579,6 +1630,8 @@ type ListCatalogAssetsILikeRow struct {
 	StewardUserID       pgtype.UUID        `json:"steward_user_id"`
 	StewardName         pgtype.Text        `json:"steward_name"`
 	StewardSource       string             `json:"steward_source"`
+	IsSecure            bool               `json:"is_secure"`
+	PolicyCount         int32              `json:"policy_count"`
 }
 
 // Fallback when the ParadeDB BM25 index is unavailable.
@@ -1598,6 +1651,9 @@ func (q *Queries) ListCatalogAssetsILike(ctx context.Context, arg ListCatalogAss
 		arg.Tag,
 		arg.Certification,
 		arg.Pii,
+		arg.HasPolicy,
+		arg.PolicyKind,
+		arg.IsSecure,
 		arg.Sort,
 		arg.Off,
 		arg.Lim,
@@ -1638,6 +1694,8 @@ func (q *Queries) ListCatalogAssetsILike(ctx context.Context, arg ListCatalogAss
 			&i.StewardUserID,
 			&i.StewardName,
 			&i.StewardSource,
+			&i.IsSecure,
+			&i.PolicyCount,
 		); err != nil {
 			return nil, err
 		}
@@ -1651,7 +1709,7 @@ func (q *Queries) ListCatalogAssetsILike(ctx context.Context, arg ListCatalogAss
 
 const listCatalogColumns = `-- name: ListCatalogColumns :many
 SELECT id, asset_id, name, ordinal_position, data_type, description, tags, meta,
-       is_nullable, default_value, is_primary_key, is_foreign_key, foreign_key_ref
+       is_nullable, default_value, is_primary_key, is_foreign_key, foreign_key_ref, is_masked
 FROM catalog_columns
 WHERE asset_id = $1
 ORDER BY ordinal_position ASC NULLS LAST, name ASC
@@ -1671,6 +1729,7 @@ type ListCatalogColumnsRow struct {
 	IsPrimaryKey    bool        `json:"is_primary_key"`
 	IsForeignKey    bool        `json:"is_foreign_key"`
 	ForeignKeyRef   []byte      `json:"foreign_key_ref"`
+	IsMasked        bool        `json:"is_masked"`
 }
 
 func (q *Queries) ListCatalogColumns(ctx context.Context, assetID pgtype.UUID) ([]ListCatalogColumnsRow, error) {
@@ -1696,6 +1755,7 @@ func (q *Queries) ListCatalogColumns(ctx context.Context, assetID pgtype.UUID) (
 			&i.IsPrimaryKey,
 			&i.IsForeignKey,
 			&i.ForeignKeyRef,
+			&i.IsMasked,
 		); err != nil {
 			return nil, err
 		}

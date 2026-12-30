@@ -26,6 +26,17 @@ func (q *Queries) ClearSnowflakeColumnFlagsForAsset(ctx context.Context, assetID
 	return result.RowsAffected(), nil
 }
 
+const countAssetGrantsByAssetID = `-- name: CountAssetGrantsByAssetID :one
+SELECT count(*)::int AS total FROM asset_grants WHERE asset_id = $1
+`
+
+func (q *Queries) CountAssetGrantsByAssetID(ctx context.Context, assetID pgtype.UUID) (int32, error) {
+	row := q.db.QueryRow(ctx, countAssetGrantsByAssetID, assetID)
+	var total int32
+	err := row.Scan(&total)
+	return total, err
+}
+
 const countIngestionRunsByService = `-- name: CountIngestionRunsByService :one
 SELECT count(*)::int AS total
 FROM ingestion_runs r
@@ -165,6 +176,44 @@ WHERE ta.tag_id = t.id
 
 func (q *Queries) DeleteSnowflakeTagAssignmentsForAsset(ctx context.Context, assetID pgtype.UUID) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteSnowflakeTagAssignmentsForAsset, assetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteStaleAssetGrants = `-- name: DeleteStaleAssetGrants :execrows
+DELETE FROM asset_grants
+WHERE asset_id = $1::uuid
+  AND (last_seen_run_id IS NULL OR last_seen_run_id <> $2::text)
+`
+
+type DeleteStaleAssetGrantsParams struct {
+	AssetID pgtype.UUID `json:"asset_id"`
+	RunID   string      `json:"run_id"`
+}
+
+func (q *Queries) DeleteStaleAssetGrants(ctx context.Context, arg DeleteStaleAssetGrantsParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteStaleAssetGrants, arg.AssetID, arg.RunID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteStaleAssetPolicies = `-- name: DeleteStaleAssetPolicies :execrows
+DELETE FROM asset_policies
+WHERE asset_id = $1::uuid
+  AND (last_seen_run_id IS NULL OR last_seen_run_id <> $2::text)
+`
+
+type DeleteStaleAssetPoliciesParams struct {
+	AssetID pgtype.UUID `json:"asset_id"`
+	RunID   string      `json:"run_id"`
+}
+
+func (q *Queries) DeleteStaleAssetPolicies(ctx context.Context, arg DeleteStaleAssetPoliciesParams) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteStaleAssetPolicies, arg.AssetID, arg.RunID)
 	if err != nil {
 		return 0, err
 	}
@@ -714,6 +763,94 @@ func (q *Queries) IsStubAsset(ctx context.Context, id pgtype.UUID) (bool, error)
 	return is_stub, err
 }
 
+const listAssetGrantsByAssetID = `-- name: ListAssetGrantsByAssetID :many
+SELECT id, asset_id, grantee_name, grantee_type, privilege, grant_option, granted_by,
+       last_seen_run_id, created_at, updated_at
+FROM asset_grants
+WHERE asset_id = $1
+ORDER BY grantee_name ASC, privilege ASC
+`
+
+func (q *Queries) ListAssetGrantsByAssetID(ctx context.Context, assetID pgtype.UUID) ([]AssetGrant, error) {
+	rows, err := q.db.Query(ctx, listAssetGrantsByAssetID, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AssetGrant{}
+	for rows.Next() {
+		var i AssetGrant
+		if err := rows.Scan(
+			&i.ID,
+			&i.AssetID,
+			&i.GranteeName,
+			&i.GranteeType,
+			&i.Privilege,
+			&i.GrantOption,
+			&i.GrantedBy,
+			&i.LastSeenRunID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listAssetPoliciesByAssetID = `-- name: ListAssetPoliciesByAssetID :many
+SELECT id, asset_id, policy_name, policy_db, policy_schema, policy_fqn, policy_kind,
+       ref_column_name, ref_arg_column_names, tag_db, tag_schema, tag_name, tag_value,
+       policy_status, body_excerpt, source, last_seen_run_id, created_at, updated_at
+FROM asset_policies
+WHERE asset_id = $1
+ORDER BY policy_kind ASC, ref_column_name ASC NULLS FIRST, policy_fqn ASC
+`
+
+func (q *Queries) ListAssetPoliciesByAssetID(ctx context.Context, assetID pgtype.UUID) ([]AssetPolicy, error) {
+	rows, err := q.db.Query(ctx, listAssetPoliciesByAssetID, assetID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []AssetPolicy{}
+	for rows.Next() {
+		var i AssetPolicy
+		if err := rows.Scan(
+			&i.ID,
+			&i.AssetID,
+			&i.PolicyName,
+			&i.PolicyDb,
+			&i.PolicySchema,
+			&i.PolicyFqn,
+			&i.PolicyKind,
+			&i.RefColumnName,
+			&i.RefArgColumnNames,
+			&i.TagDb,
+			&i.TagSchema,
+			&i.TagName,
+			&i.TagValue,
+			&i.PolicyStatus,
+			&i.BodyExcerpt,
+			&i.Source,
+			&i.LastSeenRunID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listCatalogAssetsByServiceForStale = `-- name: ListCatalogAssetsByServiceForStale :many
 SELECT id, asset_key
 FROM catalog_assets
@@ -912,6 +1049,38 @@ func (q *Queries) ListManualColumnLocks(ctx context.Context, assetID pgtype.UUID
 	return items, nil
 }
 
+const listSeenAssetIDsForServiceRun = `-- name: ListSeenAssetIDsForServiceRun :many
+SELECT id
+FROM catalog_assets
+WHERE service_id = $1::uuid
+  AND last_seen_run_id = $2::text
+`
+
+type ListSeenAssetIDsForServiceRunParams struct {
+	ServiceID pgtype.UUID `json:"service_id"`
+	RunID     string      `json:"run_id"`
+}
+
+func (q *Queries) ListSeenAssetIDsForServiceRun(ctx context.Context, arg ListSeenAssetIDsForServiceRunParams) ([]pgtype.UUID, error) {
+	rows, err := q.db.Query(ctx, listSeenAssetIDsForServiceRun, arg.ServiceID, arg.RunID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []pgtype.UUID{}
+	for rows.Next() {
+		var id pgtype.UUID
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		items = append(items, id)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listServices = `-- name: ListServices :many
 
 
@@ -1027,6 +1196,27 @@ func (q *Queries) MarkCatalogAssetsStale(ctx context.Context, ids []pgtype.UUID)
 	return result.RowsAffected(), nil
 }
 
+const markMaskedColumnsForAsset = `-- name: MarkMaskedColumnsForAsset :execrows
+UPDATE catalog_columns
+SET is_masked = true
+WHERE asset_id = $1::uuid
+  AND lower(name) IN (
+      SELECT lower(ref_column_name)
+      FROM asset_policies
+      WHERE asset_id = $1::uuid
+        AND upper(policy_kind) = 'MASKING_POLICY'
+        AND ref_column_name IS NOT NULL
+  )
+`
+
+func (q *Queries) MarkMaskedColumnsForAsset(ctx context.Context, assetID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, markMaskedColumnsForAsset, assetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const markOrphanSnowflakeRunsFailed = `-- name: MarkOrphanSnowflakeRunsFailed :execrows
 UPDATE ingestion_runs
 SET status = 'failed',
@@ -1057,6 +1247,20 @@ WHERE run_id = $1
 
 func (q *Queries) RequeueRunForResume(ctx context.Context, runID string) (int64, error) {
 	result, err := q.db.Exec(ctx, requeueRunForResume, runID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const resetColumnMaskedFlagsForAsset = `-- name: ResetColumnMaskedFlagsForAsset :execrows
+UPDATE catalog_columns
+SET is_masked = false
+WHERE asset_id = $1::uuid AND is_masked = true
+`
+
+func (q *Queries) ResetColumnMaskedFlagsForAsset(ctx context.Context, assetID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, resetColumnMaskedFlagsForAsset, assetID)
 	if err != nil {
 		return 0, err
 	}
@@ -1451,33 +1655,156 @@ func (q *Queries) UpdateSnowflakeRunProgress(ctx context.Context, arg UpdateSnow
 	return i, err
 }
 
+const upsertAssetGrant = `-- name: UpsertAssetGrant :execrows
+INSERT INTO asset_grants (
+    asset_id, grantee_name, grantee_type, privilege, grant_option, granted_by, last_seen_run_id
+) VALUES (
+    $1, upper($2::text), COALESCE(NULLIF(upper($3::text), ''), 'ROLE'),
+    upper($4::text), $5::bool, NULLIF($6::text, ''), $7
+)
+ON CONFLICT (asset_id, upper(grantee_name), upper(grantee_type), upper(privilege)) DO UPDATE SET
+    grant_option = EXCLUDED.grant_option,
+    granted_by = COALESCE(EXCLUDED.granted_by, asset_grants.granted_by),
+    last_seen_run_id = EXCLUDED.last_seen_run_id,
+    updated_at = now()
+`
+
+type UpsertAssetGrantParams struct {
+	AssetID       pgtype.UUID `json:"asset_id"`
+	GranteeName   string      `json:"grantee_name"`
+	GranteeType   string      `json:"grantee_type"`
+	Privilege     string      `json:"privilege"`
+	GrantOption   bool        `json:"grant_option"`
+	GrantedBy     string      `json:"granted_by"`
+	LastSeenRunID pgtype.Text `json:"last_seen_run_id"`
+}
+
+func (q *Queries) UpsertAssetGrant(ctx context.Context, arg UpsertAssetGrantParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertAssetGrant,
+		arg.AssetID,
+		arg.GranteeName,
+		arg.GranteeType,
+		arg.Privilege,
+		arg.GrantOption,
+		arg.GrantedBy,
+		arg.LastSeenRunID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const upsertAssetPolicy = `-- name: UpsertAssetPolicy :execrows
+
+INSERT INTO asset_policies (
+    asset_id, policy_name, policy_db, policy_schema, policy_fqn, policy_kind,
+    ref_column_name, ref_arg_column_names, tag_db, tag_schema, tag_name, tag_value,
+    policy_status, body_excerpt, source, last_seen_run_id
+) VALUES (
+    $1, $2, $3, $4, lower($5::text), upper($6::text),
+    NULLIF(lower(COALESCE($7::text, '')), ''),
+    COALESCE($8::text[], '{}'::text[]),
+    NULLIF($9::text, ''), NULLIF($10::text, ''), NULLIF($11::text, ''), NULLIF($12::text, ''),
+    COALESCE(NULLIF($13::text, ''), 'ACTIVE'),
+    NULLIF($14::text, ''),
+    COALESCE(NULLIF($15::text, ''), 'snowflake'),
+    $16
+)
+ON CONFLICT (asset_id, lower(policy_fqn), upper(policy_kind), COALESCE(lower(ref_column_name), '')) DO UPDATE SET
+    policy_name = EXCLUDED.policy_name,
+    policy_db = EXCLUDED.policy_db,
+    policy_schema = EXCLUDED.policy_schema,
+    ref_arg_column_names = EXCLUDED.ref_arg_column_names,
+    tag_db = EXCLUDED.tag_db,
+    tag_schema = EXCLUDED.tag_schema,
+    tag_name = EXCLUDED.tag_name,
+    tag_value = EXCLUDED.tag_value,
+    policy_status = EXCLUDED.policy_status,
+    body_excerpt = COALESCE(EXCLUDED.body_excerpt, asset_policies.body_excerpt),
+    last_seen_run_id = EXCLUDED.last_seen_run_id,
+    updated_at = now()
+`
+
+type UpsertAssetPolicyParams struct {
+	AssetID           pgtype.UUID `json:"asset_id"`
+	PolicyName        string      `json:"policy_name"`
+	PolicyDb          string      `json:"policy_db"`
+	PolicySchema      string      `json:"policy_schema"`
+	PolicyFqn         string      `json:"policy_fqn"`
+	PolicyKind        string      `json:"policy_kind"`
+	RefColumnName     string      `json:"ref_column_name"`
+	RefArgColumnNames []string    `json:"ref_arg_column_names"`
+	TagDb             string      `json:"tag_db"`
+	TagSchema         string      `json:"tag_schema"`
+	TagName           string      `json:"tag_name"`
+	TagValue          string      `json:"tag_value"`
+	PolicyStatus      string      `json:"policy_status"`
+	BodyExcerpt       string      `json:"body_excerpt"`
+	Source            string      `json:"source"`
+	LastSeenRunID     pgtype.Text `json:"last_seen_run_id"`
+}
+
+// ============================================================
+// Milestone 0 — Policies Applied, Grants & Masked Column Flags
+// ============================================================
+func (q *Queries) UpsertAssetPolicy(ctx context.Context, arg UpsertAssetPolicyParams) (int64, error) {
+	result, err := q.db.Exec(ctx, upsertAssetPolicy,
+		arg.AssetID,
+		arg.PolicyName,
+		arg.PolicyDb,
+		arg.PolicySchema,
+		arg.PolicyFqn,
+		arg.PolicyKind,
+		arg.RefColumnName,
+		arg.RefArgColumnNames,
+		arg.TagDb,
+		arg.TagSchema,
+		arg.TagName,
+		arg.TagValue,
+		arg.PolicyStatus,
+		arg.BodyExcerpt,
+		arg.Source,
+		arg.LastSeenRunID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const upsertSnowflakeAsset = `-- name: UpsertSnowflakeAsset :one
 
 INSERT INTO catalog_assets (
     asset_key, platform, service_name, service_id, database_name, schema_name, name,
     asset_type, table_type, domain_id, description, source_origin, meta,
-    ddl, last_altered_at, deleted_in_source_at, last_seen_run_id
+    ddl, last_altered_at, deleted_in_source_at, last_seen_run_id,
+    is_secure, snowflake_owner_role
 ) VALUES (
     $1, $2, $3, $4, $5, $6, $7,
     $8, $9, $10,
     CASE WHEN 'description' = ANY(COALESCE($11::text[], '{}')) THEN '' ELSE $12::text END,
     ARRAY['snowflake']::text[], $13::jsonb,
-    NULLIF($14::text, ''), $15, NULL, $16
+    NULLIF($14::text, ''), $15, NULL, $16,
+    $17::bool, NULLIF($18::text, '')
 )
 ON CONFLICT (asset_key) DO UPDATE SET
     platform = COALESCE(NULLIF(catalog_assets.platform, ''), EXCLUDED.platform),
     service_name = CASE WHEN catalog_assets.service_name = '' THEN EXCLUDED.service_name ELSE catalog_assets.service_name END,
     service_id = COALESCE(EXCLUDED.service_id, catalog_assets.service_id),
-    database_name = EXCLUDED.database_name,
-    schema_name = EXCLUDED.schema_name,
-    name = EXCLUDED.name,
-    table_type = COALESCE(EXCLUDED.table_type, catalog_assets.table_type),
+    database_name = CASE WHEN $19::bool THEN catalog_assets.database_name ELSE EXCLUDED.database_name END,
+    schema_name = CASE WHEN $19::bool THEN catalog_assets.schema_name ELSE EXCLUDED.schema_name END,
+    name = CASE WHEN $19::bool THEN catalog_assets.name ELSE EXCLUDED.name END,
+    table_type = CASE WHEN $19::bool THEN catalog_assets.table_type ELSE COALESCE(EXCLUDED.table_type, catalog_assets.table_type) END,
     asset_type = CASE
+        WHEN $19::bool THEN catalog_assets.asset_type
         WHEN catalog_assets.meta->>'stub' = 'true' THEN EXCLUDED.asset_type
+        WHEN EXCLUDED.asset_type = 'semantic_view' THEN 'semantic_view'
         ELSE catalog_assets.asset_type
     END,
     domain_id = COALESCE(catalog_assets.domain_id, EXCLUDED.domain_id),
     description = CASE
+        WHEN $19::bool THEN catalog_assets.description
         WHEN 'description' = ANY(catalog_assets.manual_overrides) THEN catalog_assets.description
         WHEN COALESCE(catalog_assets.description, '') = '' THEN EXCLUDED.description
         ELSE catalog_assets.description
@@ -1486,9 +1813,11 @@ ON CONFLICT (asset_key) DO UPDATE SET
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
     ),
-    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
-    ddl = COALESCE(NULLIF(EXCLUDED.ddl, ''), catalog_assets.ddl),
-    last_altered_at = COALESCE(EXCLUDED.last_altered_at, catalog_assets.last_altered_at),
+    meta = CASE WHEN $19::bool THEN catalog_assets.meta ELSE merge_asset_meta(catalog_assets.meta, EXCLUDED.meta) END,
+    ddl = CASE WHEN $19::bool THEN catalog_assets.ddl ELSE COALESCE(NULLIF(EXCLUDED.ddl, ''), catalog_assets.ddl) END,
+    last_altered_at = CASE WHEN $19::bool THEN catalog_assets.last_altered_at ELSE COALESCE(EXCLUDED.last_altered_at, catalog_assets.last_altered_at) END,
+    is_secure = CASE WHEN $19::bool THEN catalog_assets.is_secure ELSE EXCLUDED.is_secure END,
+    snowflake_owner_role = COALESCE(NULLIF(EXCLUDED.snowflake_owner_role, ''), catalog_assets.snowflake_owner_role),
     deleted_in_source_at = NULL,
     last_seen_run_id = EXCLUDED.last_seen_run_id,
     updated_at = now()
@@ -1496,22 +1825,25 @@ RETURNING id, (xmax = 0) AS inserted, source_origin
 `
 
 type UpsertSnowflakeAssetParams struct {
-	AssetKey        string             `json:"asset_key"`
-	Platform        string             `json:"platform"`
-	ServiceName     string             `json:"service_name"`
-	ServiceID       pgtype.UUID        `json:"service_id"`
-	DatabaseName    string             `json:"database_name"`
-	SchemaName      string             `json:"schema_name"`
-	Name            string             `json:"name"`
-	AssetType       string             `json:"asset_type"`
-	TableType       pgtype.Text        `json:"table_type"`
-	DomainID        pgtype.UUID        `json:"domain_id"`
-	ManualOverrides []string           `json:"manual_overrides"`
-	Description     string             `json:"description"`
-	Meta            []byte             `json:"meta"`
-	Ddl             string             `json:"ddl"`
-	LastAlteredAt   pgtype.Timestamptz `json:"last_altered_at"`
-	RunID           pgtype.Text        `json:"run_id"`
+	AssetKey           string             `json:"asset_key"`
+	Platform           string             `json:"platform"`
+	ServiceName        string             `json:"service_name"`
+	ServiceID          pgtype.UUID        `json:"service_id"`
+	DatabaseName       string             `json:"database_name"`
+	SchemaName         string             `json:"schema_name"`
+	Name               string             `json:"name"`
+	AssetType          string             `json:"asset_type"`
+	TableType          pgtype.Text        `json:"table_type"`
+	DomainID           pgtype.UUID        `json:"domain_id"`
+	ManualOverrides    []string           `json:"manual_overrides"`
+	Description        string             `json:"description"`
+	Meta               []byte             `json:"meta"`
+	Ddl                string             `json:"ddl"`
+	LastAlteredAt      pgtype.Timestamptz `json:"last_altered_at"`
+	RunID              pgtype.Text        `json:"run_id"`
+	IsSecure           bool               `json:"is_secure"`
+	SnowflakeOwnerRole string             `json:"snowflake_owner_role"`
+	SecurityOnly       bool               `json:"security_only"`
 }
 
 type UpsertSnowflakeAssetRow struct {
@@ -1525,6 +1857,8 @@ type UpsertSnowflakeAssetRow struct {
 // ============================================================
 // Snowflake-owned fields are merged non-destructively; dbt/governance fields are
 // left untouched. manual_overrides protects description from being overwritten.
+// When @security_only is true (follow-up policy/grant chunk), existing metadata
+// columns are left untouched and only last_seen_run_id/updated_at refresh.
 func (q *Queries) UpsertSnowflakeAsset(ctx context.Context, arg UpsertSnowflakeAssetParams) (UpsertSnowflakeAssetRow, error) {
 	row := q.db.QueryRow(ctx, upsertSnowflakeAsset,
 		arg.AssetKey,
@@ -1543,6 +1877,9 @@ func (q *Queries) UpsertSnowflakeAsset(ctx context.Context, arg UpsertSnowflakeA
 		arg.Ddl,
 		arg.LastAlteredAt,
 		arg.RunID,
+		arg.IsSecure,
+		arg.SnowflakeOwnerRole,
+		arg.SecurityOnly,
 	)
 	var i UpsertSnowflakeAssetRow
 	err := row.Scan(&i.ID, &i.Inserted, &i.SourceOrigin)

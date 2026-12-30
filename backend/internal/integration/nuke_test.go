@@ -60,6 +60,7 @@ func TestNukeAssetsTx_Rollback(t *testing.T) {
 	// Operational tables emptied.
 	for _, table := range []string{
 		"catalog_assets", "catalog_columns", "lineage_edges", "lineage_column_edges",
+		"asset_policies", "asset_grants",
 		"quality_assertions", "asset_profiles", "tag_assignments", "tags", "tag_groups",
 		"classifications", "asset_classifications", "business_glossary_terms", "asset_glossary_links",
 		"approval_requests", "approval_steps", "services", "ingestion_runs", "ingestion_run_logs",

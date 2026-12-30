@@ -148,31 +148,38 @@ RETURNING id, status;
 -- name: UpsertSnowflakeAsset :one
 -- Snowflake-owned fields are merged non-destructively; dbt/governance fields are
 -- left untouched. manual_overrides protects description from being overwritten.
+-- When @security_only is true (follow-up policy/grant chunk), existing metadata
+-- columns are left untouched and only last_seen_run_id/updated_at refresh.
 INSERT INTO catalog_assets (
     asset_key, platform, service_name, service_id, database_name, schema_name, name,
     asset_type, table_type, domain_id, description, source_origin, meta,
-    ddl, last_altered_at, deleted_in_source_at, last_seen_run_id
+    ddl, last_altered_at, deleted_in_source_at, last_seen_run_id,
+    is_secure, snowflake_owner_role
 ) VALUES (
     @asset_key, @platform, @service_name, @service_id, @database_name, @schema_name, @name,
     @asset_type, @table_type, @domain_id,
     CASE WHEN 'description' = ANY(COALESCE(@manual_overrides::text[], '{}')) THEN '' ELSE @description::text END,
     ARRAY['snowflake']::text[], @meta::jsonb,
-    NULLIF(@ddl::text, ''), @last_altered_at, NULL, @run_id
+    NULLIF(@ddl::text, ''), @last_altered_at, NULL, @run_id,
+    @is_secure::bool, NULLIF(@snowflake_owner_role::text, '')
 )
 ON CONFLICT (asset_key) DO UPDATE SET
     platform = COALESCE(NULLIF(catalog_assets.platform, ''), EXCLUDED.platform),
     service_name = CASE WHEN catalog_assets.service_name = '' THEN EXCLUDED.service_name ELSE catalog_assets.service_name END,
     service_id = COALESCE(EXCLUDED.service_id, catalog_assets.service_id),
-    database_name = EXCLUDED.database_name,
-    schema_name = EXCLUDED.schema_name,
-    name = EXCLUDED.name,
-    table_type = COALESCE(EXCLUDED.table_type, catalog_assets.table_type),
+    database_name = CASE WHEN @security_only::bool THEN catalog_assets.database_name ELSE EXCLUDED.database_name END,
+    schema_name = CASE WHEN @security_only::bool THEN catalog_assets.schema_name ELSE EXCLUDED.schema_name END,
+    name = CASE WHEN @security_only::bool THEN catalog_assets.name ELSE EXCLUDED.name END,
+    table_type = CASE WHEN @security_only::bool THEN catalog_assets.table_type ELSE COALESCE(EXCLUDED.table_type, catalog_assets.table_type) END,
     asset_type = CASE
+        WHEN @security_only::bool THEN catalog_assets.asset_type
         WHEN catalog_assets.meta->>'stub' = 'true' THEN EXCLUDED.asset_type
+        WHEN EXCLUDED.asset_type = 'semantic_view' THEN 'semantic_view'
         ELSE catalog_assets.asset_type
     END,
     domain_id = COALESCE(catalog_assets.domain_id, EXCLUDED.domain_id),
     description = CASE
+        WHEN @security_only::bool THEN catalog_assets.description
         WHEN 'description' = ANY(catalog_assets.manual_overrides) THEN catalog_assets.description
         WHEN COALESCE(catalog_assets.description, '') = '' THEN EXCLUDED.description
         ELSE catalog_assets.description
@@ -181,9 +188,11 @@ ON CONFLICT (asset_key) DO UPDATE SET
         SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
         FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
     ),
-    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
-    ddl = COALESCE(NULLIF(EXCLUDED.ddl, ''), catalog_assets.ddl),
-    last_altered_at = COALESCE(EXCLUDED.last_altered_at, catalog_assets.last_altered_at),
+    meta = CASE WHEN @security_only::bool THEN catalog_assets.meta ELSE merge_asset_meta(catalog_assets.meta, EXCLUDED.meta) END,
+    ddl = CASE WHEN @security_only::bool THEN catalog_assets.ddl ELSE COALESCE(NULLIF(EXCLUDED.ddl, ''), catalog_assets.ddl) END,
+    last_altered_at = CASE WHEN @security_only::bool THEN catalog_assets.last_altered_at ELSE COALESCE(EXCLUDED.last_altered_at, catalog_assets.last_altered_at) END,
+    is_secure = CASE WHEN @security_only::bool THEN catalog_assets.is_secure ELSE EXCLUDED.is_secure END,
+    snowflake_owner_role = COALESCE(NULLIF(EXCLUDED.snowflake_owner_role, ''), catalog_assets.snowflake_owner_role),
     deleted_in_source_at = NULL,
     last_seen_run_id = EXCLUDED.last_seen_run_id,
     updated_at = now()
@@ -444,3 +453,100 @@ WHERE id = @id::uuid;
 UPDATE services
 SET access_history_watermark = @watermark, updated_at = now()
 WHERE id = @id::uuid;
+
+-- ============================================================
+-- Milestone 0 — Policies Applied, Grants & Masked Column Flags
+-- ============================================================
+
+-- name: UpsertAssetPolicy :execrows
+INSERT INTO asset_policies (
+    asset_id, policy_name, policy_db, policy_schema, policy_fqn, policy_kind,
+    ref_column_name, ref_arg_column_names, tag_db, tag_schema, tag_name, tag_value,
+    policy_status, body_excerpt, source, last_seen_run_id
+) VALUES (
+    @asset_id, @policy_name, @policy_db, @policy_schema, lower(@policy_fqn::text), upper(@policy_kind::text),
+    NULLIF(lower(COALESCE(@ref_column_name::text, '')), ''),
+    COALESCE(@ref_arg_column_names::text[], '{}'::text[]),
+    NULLIF(@tag_db::text, ''), NULLIF(@tag_schema::text, ''), NULLIF(@tag_name::text, ''), NULLIF(@tag_value::text, ''),
+    COALESCE(NULLIF(@policy_status::text, ''), 'ACTIVE'),
+    NULLIF(@body_excerpt::text, ''),
+    COALESCE(NULLIF(@source::text, ''), 'snowflake'),
+    @last_seen_run_id
+)
+ON CONFLICT (asset_id, lower(policy_fqn), upper(policy_kind), COALESCE(lower(ref_column_name), '')) DO UPDATE SET
+    policy_name = EXCLUDED.policy_name,
+    policy_db = EXCLUDED.policy_db,
+    policy_schema = EXCLUDED.policy_schema,
+    ref_arg_column_names = EXCLUDED.ref_arg_column_names,
+    tag_db = EXCLUDED.tag_db,
+    tag_schema = EXCLUDED.tag_schema,
+    tag_name = EXCLUDED.tag_name,
+    tag_value = EXCLUDED.tag_value,
+    policy_status = EXCLUDED.policy_status,
+    body_excerpt = COALESCE(EXCLUDED.body_excerpt, asset_policies.body_excerpt),
+    last_seen_run_id = EXCLUDED.last_seen_run_id,
+    updated_at = now();
+
+-- name: DeleteStaleAssetPolicies :execrows
+DELETE FROM asset_policies
+WHERE asset_id = @asset_id::uuid
+  AND (last_seen_run_id IS NULL OR last_seen_run_id <> @run_id::text);
+
+-- name: ListAssetPoliciesByAssetID :many
+SELECT id, asset_id, policy_name, policy_db, policy_schema, policy_fqn, policy_kind,
+       ref_column_name, ref_arg_column_names, tag_db, tag_schema, tag_name, tag_value,
+       policy_status, body_excerpt, source, last_seen_run_id, created_at, updated_at
+FROM asset_policies
+WHERE asset_id = $1
+ORDER BY policy_kind ASC, ref_column_name ASC NULLS FIRST, policy_fqn ASC;
+
+-- name: ResetColumnMaskedFlagsForAsset :execrows
+UPDATE catalog_columns
+SET is_masked = false
+WHERE asset_id = @asset_id::uuid AND is_masked = true;
+
+-- name: MarkMaskedColumnsForAsset :execrows
+UPDATE catalog_columns
+SET is_masked = true
+WHERE asset_id = @asset_id::uuid
+  AND lower(name) IN (
+      SELECT lower(ref_column_name)
+      FROM asset_policies
+      WHERE asset_id = @asset_id::uuid
+        AND upper(policy_kind) = 'MASKING_POLICY'
+        AND ref_column_name IS NOT NULL
+  );
+
+-- name: UpsertAssetGrant :execrows
+INSERT INTO asset_grants (
+    asset_id, grantee_name, grantee_type, privilege, grant_option, granted_by, last_seen_run_id
+) VALUES (
+    @asset_id, upper(@grantee_name::text), COALESCE(NULLIF(upper(@grantee_type::text), ''), 'ROLE'),
+    upper(@privilege::text), @grant_option::bool, NULLIF(@granted_by::text, ''), @last_seen_run_id
+)
+ON CONFLICT (asset_id, upper(grantee_name), upper(grantee_type), upper(privilege)) DO UPDATE SET
+    grant_option = EXCLUDED.grant_option,
+    granted_by = COALESCE(EXCLUDED.granted_by, asset_grants.granted_by),
+    last_seen_run_id = EXCLUDED.last_seen_run_id,
+    updated_at = now();
+
+-- name: DeleteStaleAssetGrants :execrows
+DELETE FROM asset_grants
+WHERE asset_id = @asset_id::uuid
+  AND (last_seen_run_id IS NULL OR last_seen_run_id <> @run_id::text);
+
+-- name: ListAssetGrantsByAssetID :many
+SELECT id, asset_id, grantee_name, grantee_type, privilege, grant_option, granted_by,
+       last_seen_run_id, created_at, updated_at
+FROM asset_grants
+WHERE asset_id = $1
+ORDER BY grantee_name ASC, privilege ASC;
+
+-- name: CountAssetGrantsByAssetID :one
+SELECT count(*)::int AS total FROM asset_grants WHERE asset_id = $1;
+
+-- name: ListSeenAssetIDsForServiceRun :many
+SELECT id
+FROM catalog_assets
+WHERE service_id = @service_id::uuid
+  AND last_seen_run_id = @run_id::text;

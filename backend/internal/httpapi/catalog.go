@@ -119,6 +119,8 @@ type catalogAssetItem struct {
 	StewardName         *string `json:"steward_name"`
 	StewardUserID       *string `json:"steward_user_id"`
 	StewardSource       string  `json:"steward_source"`
+	IsSecure            bool    `json:"is_secure"`
+	PolicyCount         int     `json:"policy_count"`
 }
 
 func toListParams(r *http.Request, scope catalogScope) (sqlcdb.ListCatalogAssetsParams, sqlcdb.ListCatalogAssetsILikeParams, int, int, error) {
@@ -161,6 +163,14 @@ func toListParams(r *http.Request, scope catalogScope) (sqlcdb.ListCatalogAssets
 	if v := strings.ToLower(strings.TrimSpace(q.Get("pii"))); v == "true" || v == "false" {
 		pii = pgtype.Bool{Bool: v == "true", Valid: true}
 	}
+	var hasPolicy pgtype.Bool
+	if v := strings.ToLower(strings.TrimSpace(q.Get("has_policy"))); v == "true" || v == "false" {
+		hasPolicy = pgtype.Bool{Bool: v == "true", Valid: true}
+	}
+	var isSecure pgtype.Bool
+	if v := strings.ToLower(strings.TrimSpace(q.Get("is_secure"))); v == "true" || v == "false" {
+		isSecure = pgtype.Bool{Bool: v == "true", Valid: true}
+	}
 	base := sqlcdb.ListCatalogAssetsParams{
 		IncludeAll:    scope.includeAll,
 		DomainIds:     scope.domainIDs,
@@ -176,6 +186,9 @@ func toListParams(r *http.Request, scope catalogScope) (sqlcdb.ListCatalogAssets
 		Tag:           text("tag"),
 		Certification: text("certification"),
 		Pii:           pii,
+		HasPolicy:     hasPolicy,
+		PolicyKind:    text("policy_kind"),
+		IsSecure:      isSecure,
 		Sort:          sort,
 		Lim:           int32(lim),
 		Off:           int32(off),
@@ -195,6 +208,9 @@ func toListParams(r *http.Request, scope catalogScope) (sqlcdb.ListCatalogAssets
 		Tag:           base.Tag,
 		Certification: base.Certification,
 		Pii:           base.Pii,
+		HasPolicy:     base.HasPolicy,
+		PolicyKind:    base.PolicyKind,
+		IsSecure:      base.IsSecure,
 		Sort:          base.Sort,
 		Lim:           base.Lim,
 		Off:           base.Off,
@@ -243,7 +259,7 @@ func (s *Server) listCatalogAssets(ctx context.Context, p sqlcdb.ListCatalogAsse
 			IncludeAll: p.IncludeAll, DomainIds: p.DomainIds, Q: p.Q, DomainSlug: p.DomainSlug,
 			AssetType: p.AssetType, Platform: p.Platform, Service: p.Service, DatabaseName: p.DatabaseName,
 			SchemaName: p.SchemaName, DataProduct: p.DataProduct, RunStatus: p.RunStatus, Tag: p.Tag,
-			Certification: p.Certification, Pii: p.Pii,
+			Certification: p.Certification, Pii: p.Pii, HasPolicy: p.HasPolicy, PolicyKind: p.PolicyKind, IsSecure: p.IsSecure,
 		})
 		if cerr != nil {
 			return nil, 0, false, cerr
@@ -264,7 +280,7 @@ func (s *Server) listCatalogAssets(ctx context.Context, p sqlcdb.ListCatalogAsse
 		IncludeAll: ip.IncludeAll, DomainIds: ip.DomainIds, Q: ip.Q, DomainSlug: ip.DomainSlug,
 		AssetType: ip.AssetType, Platform: ip.Platform, Service: ip.Service, DatabaseName: ip.DatabaseName,
 		SchemaName: ip.SchemaName, DataProduct: ip.DataProduct, RunStatus: ip.RunStatus, Tag: ip.Tag,
-		Certification: ip.Certification, Pii: ip.Pii,
+		Certification: ip.Certification, Pii: ip.Pii, HasPolicy: ip.HasPolicy, PolicyKind: ip.PolicyKind, IsSecure: ip.IsSecure,
 	})
 	if err != nil {
 		return nil, 0, true, err
@@ -290,28 +306,31 @@ func fromIlikeRow(r sqlcdb.ListCatalogAssetsILikeRow) catalogListItem {
 		CertificationStatus: r.CertificationStatus, Tier: r.Tier, HasPii: r.HasPii, OwnerName: r.OwnerName,
 		OwnerUserID: r.OwnerUserID, OwnerSource: r.OwnerSource,
 		StewardUserID: r.StewardUserID, StewardName: r.StewardName, StewardSource: r.StewardSource,
+		IsSecure: r.IsSecure, PolicyCount: r.PolicyCount,
 	}
 }
 
 func toCatalogAssetItem(r catalogListItem) catalogAssetItem {
 	item := catalogAssetItem{
-		ID:                uuid.UUID(r.ID.Bytes).String(),
-		AssetKey:          r.AssetKey,
-		FQN:               r.AssetKey,
-		ServiceName:       r.ServiceName,
-		Name:              r.Name,
-		Platform:          r.Platform,
-		DatabaseName:      r.DatabaseName,
-		SchemaName:        r.SchemaName,
-		AssetType:         r.AssetType,
-		Description:       r.Description,
-		SourceOrigin:      nonNilStrings(r.SourceOrigin),
-		Tags:              nonNilStrings(r.Tags),
-		ColumnCount:       int(r.ColumnCount),
+		ID:                  uuid.UUID(r.ID.Bytes).String(),
+		AssetKey:            r.AssetKey,
+		FQN:                 r.AssetKey,
+		ServiceName:         r.ServiceName,
+		Name:                r.Name,
+		Platform:            r.Platform,
+		DatabaseName:        r.DatabaseName,
+		SchemaName:          r.SchemaName,
+		AssetType:           r.AssetType,
+		Description:         r.Description,
+		SourceOrigin:        nonNilStrings(r.SourceOrigin),
+		Tags:                nonNilStrings(r.Tags),
+		ColumnCount:         int(r.ColumnCount),
 		CertificationStatus: r.CertificationStatus,
 		HasPii:              r.HasPii,
 		OwnerSource:         r.OwnerSource,
 		StewardSource:       r.StewardSource,
+		IsSecure:            r.IsSecure,
+		PolicyCount:         int(r.PolicyCount),
 	}
 	if r.Tier.Valid {
 		t := r.Tier.String
@@ -379,6 +398,48 @@ type catalogColumnDTO struct {
 	IsPrimaryKey    bool            `json:"is_primary_key"`
 	IsForeignKey    bool            `json:"is_foreign_key"`
 	ForeignKeyRef   json.RawMessage `json:"foreign_key_ref"`
+	IsMasked        bool            `json:"is_masked"`
+	MaskingPolicies []string        `json:"masking_policies"`
+}
+
+type assetPolicyDTO struct {
+	ID                string   `json:"id"`
+	PolicyName        string   `json:"policy_name"`
+	PolicyDB          string   `json:"policy_db"`
+	PolicySchema      string   `json:"policy_schema"`
+	PolicyFQN         string   `json:"policy_fqn"`
+	PolicyKind        string   `json:"policy_kind"`
+	RefColumnName     *string  `json:"ref_column_name"`
+	RefArgColumnNames []string `json:"ref_arg_column_names"`
+	TagDB             *string  `json:"tag_db"`
+	TagSchema         *string  `json:"tag_schema"`
+	TagName           *string  `json:"tag_name"`
+	TagValue          *string  `json:"tag_value"`
+	PolicyStatus      string   `json:"policy_status"`
+	BodyExcerpt       *string  `json:"body_excerpt"`
+	Source            string   `json:"source"`
+	UpdatedAt         string   `json:"updated_at"`
+}
+
+type assetGrantDTO struct {
+	ID          string  `json:"id"`
+	GranteeName string  `json:"grantee_name"`
+	GranteeType string  `json:"grantee_type"`
+	Privilege   string  `json:"privilege"`
+	GrantOption bool    `json:"grant_option"`
+	GrantedBy   *string `json:"granted_by"`
+	UpdatedAt   string  `json:"updated_at"`
+}
+
+type assetSecurityCounts struct {
+	Total       int `json:"policy_count"`
+	Masking     int `json:"masking_policy_count"`
+	RowAccess   int `json:"row_access_policy_count"`
+	Aggregation int `json:"aggregation_policy_count"`
+	Projection  int `json:"projection_policy_count"`
+	Privacy     int `json:"privacy_policy_count"`
+	Other       int `json:"other_policy_count"`
+	Grants      int `json:"grant_count"`
 }
 
 type lineageNodeDTO struct {
@@ -504,21 +565,31 @@ func (s *Server) writeAssetDetail(w http.ResponseWriter, r *http.Request, assetI
 		}
 	}
 
+	policyRows, _ := s.pool.Queries.ListAssetPoliciesByAssetID(ctx, pgUUID(assetID))
+	grantCount, _ := s.pool.Queries.CountAssetGrantsByAssetID(ctx, pgUUID(assetID))
+	policiesOut, secCounts, colMaskingPolicies := buildPolicySummary(policyRows, int(grantCount))
+
 	colsOut := make([]catalogColumnDTO, 0, len(cols))
 	for _, c := range cols {
 		ctags := colTagItems[strings.ToLower(c.Name)]
 		if ctags == nil {
 			ctags = []tagItemDTO{}
 		}
+		mpols := colMaskingPolicies[strings.ToLower(c.Name)]
+		if mpols == nil {
+			mpols = []string{}
+		}
 		dto := catalogColumnDTO{
-			ID:            uuid.UUID(c.ID.Bytes).String(),
-			Name:          c.Name,
-			Description:   c.Description,
-			Tags:          ctags,
-			Meta:          json.RawMessage(c.Meta),
-			IsPrimaryKey:  c.IsPrimaryKey,
-			IsForeignKey:  c.IsForeignKey,
-			ForeignKeyRef: json.RawMessage(c.ForeignKeyRef),
+			ID:              uuid.UUID(c.ID.Bytes).String(),
+			Name:            c.Name,
+			Description:     c.Description,
+			Tags:            ctags,
+			Meta:            json.RawMessage(c.Meta),
+			IsPrimaryKey:    c.IsPrimaryKey,
+			IsForeignKey:    c.IsForeignKey,
+			ForeignKeyRef:   json.RawMessage(c.ForeignKeyRef),
+			IsMasked:        c.IsMasked || len(mpols) > 0,
+			MaskingPolicies: mpols,
 		}
 		if len(dto.Meta) == 0 || string(dto.Meta) == "{}" {
 			dto.Meta = json.RawMessage("{}")
@@ -592,6 +663,32 @@ func (s *Server) writeAssetDetail(w http.ResponseWriter, r *http.Request, assetI
 		"deleted_in_source_at": nullableTime(asset.DeletedInSourceAt),
 		"manual_overrides":     nonNilStrings(asset.ManualOverrides),
 		"service_id":           nullableUUIDStr(asset.ServiceID),
+		"is_secure":            asset.IsSecure,
+		"snowflake_owner_role": nullableText(asset.SnowflakeOwnerRole),
+	}
+
+	var semanticView any
+	if len(asset.Meta) > 0 {
+		var metaMap map[string]any
+		if err := json.Unmarshal(asset.Meta, &metaMap); err == nil {
+			if sf, ok := metaMap["snowflake"].(map[string]any); ok {
+				if sv, ok := sf["semantic_view"]; ok && sv != nil {
+					semanticView = sv
+				}
+			}
+		}
+	}
+	securitySummary := map[string]any{
+		"is_secure":                asset.IsSecure,
+		"snowflake_owner_role":     nullableText(asset.SnowflakeOwnerRole),
+		"policy_count":             secCounts.Total,
+		"masking_policy_count":     secCounts.Masking,
+		"row_access_policy_count":  secCounts.RowAccess,
+		"aggregation_policy_count": secCounts.Aggregation,
+		"projection_policy_count":  secCounts.Projection,
+		"privacy_policy_count":     secCounts.Privacy,
+		"grant_count":              secCounts.Grants,
+		"policies":                 policiesOut,
 	}
 
 	// Governance fields (Fase 2/3.6): effective owner/steward with source + explicit overrides.
@@ -646,7 +743,115 @@ func (s *Server) writeAssetDetail(w http.ResponseWriter, r *http.Request, assetI
 		"classifications": classifications,
 		"glossary_terms":  linkedTerms,
 		"asset_tags":      assetTagItems,
+		"security":        securitySummary,
+		"semantic_view":   semanticView,
 		"depth":           depth,
+	})
+}
+
+func buildPolicySummary(rows []sqlcdb.AssetPolicy, grantCount int) ([]assetPolicyDTO, assetSecurityCounts, map[string][]string) {
+	out := make([]assetPolicyDTO, 0, len(rows))
+	counts := assetSecurityCounts{Total: len(rows), Grants: grantCount}
+	colMasking := map[string][]string{}
+	for _, r := range rows {
+		dto := assetPolicyDTO{
+			ID:                uuid.UUID(r.ID.Bytes).String(),
+			PolicyName:        r.PolicyName,
+			PolicyDB:          r.PolicyDb,
+			PolicySchema:      r.PolicySchema,
+			PolicyFQN:         r.PolicyFqn,
+			PolicyKind:        r.PolicyKind,
+			RefColumnName:     nullableText(r.RefColumnName),
+			RefArgColumnNames: nonNilStrings(r.RefArgColumnNames),
+			TagDB:             nullableText(r.TagDb),
+			TagSchema:         nullableText(r.TagSchema),
+			TagName:           nullableText(r.TagName),
+			TagValue:          nullableText(r.TagValue),
+			PolicyStatus:      r.PolicyStatus,
+			BodyExcerpt:       nullableText(r.BodyExcerpt),
+			Source:            r.Source,
+			UpdatedAt:         r.UpdatedAt.Time.UTC().Format(time.RFC3339),
+		}
+		out = append(out, dto)
+		switch strings.ToUpper(r.PolicyKind) {
+		case "MASKING_POLICY":
+			counts.Masking++
+			if r.RefColumnName.Valid && strings.TrimSpace(r.RefColumnName.String) != "" {
+				col := strings.ToLower(strings.TrimSpace(r.RefColumnName.String))
+				colMasking[col] = append(colMasking[col], r.PolicyName)
+			}
+		case "ROW_ACCESS_POLICY":
+			counts.RowAccess++
+		case "AGGREGATION_POLICY":
+			counts.Aggregation++
+		case "PROJECTION_POLICY":
+			counts.Projection++
+		case "PRIVACY_POLICY":
+			counts.Privacy++
+		default:
+			counts.Other++
+		}
+	}
+	return out, counts, colMasking
+}
+
+// handleCatalogAssetSecurity returns full policies applied and grants/privileges for an asset.
+func (s *Server) handleCatalogAssetSecurity(w http.ResponseWriter, r *http.Request) {
+	_, scope, ok := s.requireCatalogAccess(w, r)
+	if !ok {
+		return
+	}
+	assetID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid asset id")
+		return
+	}
+	ctx := r.Context()
+	asset, err := s.pool.Queries.GetCatalogAsset(ctx, pgUUID(assetID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			WriteError(w, r, http.StatusNotFound, "not_found", "Asset not found")
+			return
+		}
+		s.logger.Error("catalog_security_failed", "request_id", RequestIDFromContext(ctx), "error", err)
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load asset security")
+		return
+	}
+	if !scope.allows(asset.DomainID) {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "You do not have metadata:read access to this asset's domain")
+		return
+	}
+	policyRows, err := s.pool.Queries.ListAssetPoliciesByAssetID(ctx, pgUUID(assetID))
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load asset policies")
+		return
+	}
+	grantRows, err := s.pool.Queries.ListAssetGrantsByAssetID(ctx, pgUUID(assetID))
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load asset grants")
+		return
+	}
+	policiesOut, counts, _ := buildPolicySummary(policyRows, len(grantRows))
+	grantsOut := make([]assetGrantDTO, 0, len(grantRows))
+	for _, g := range grantRows {
+		grantsOut = append(grantsOut, assetGrantDTO{
+			ID:          uuid.UUID(g.ID.Bytes).String(),
+			GranteeName: g.GranteeName,
+			GranteeType: g.GranteeType,
+			Privilege:   g.Privilege,
+			GrantOption: g.GrantOption,
+			GrantedBy:   nullableText(g.GrantedBy),
+			UpdatedAt:   g.UpdatedAt.Time.UTC().Format(time.RFC3339),
+		})
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"asset_id":             uuid.UUID(asset.ID.Bytes).String(),
+		"fqn":                  asset.AssetKey,
+		"is_secure":            asset.IsSecure,
+		"snowflake_owner_role": nullableText(asset.SnowflakeOwnerRole),
+		"counts":               counts,
+		"policies":             policiesOut,
+		"grants":               grantsOut,
 	})
 }
 
@@ -849,7 +1054,7 @@ func (s *Server) buildLineageGraph(
 		if rows, err := s.pool.Queries.ListLineageEdgesAmongAssets(ctx, ids); err == nil {
 			// Dedupe parallel edges per (from,to): keep the highest-priority source
 			// so the graph never draws duplicate lines.
-			priority := map[string]int{"dbt": 5, "snowflake_ddl": 4, "snowflake_dependency": 3, "query_history": 2, "snowflake_access_history": 2, "snowflake_get_lineage": 1}
+			priority := map[string]int{"dbt": 5, "snowflake_ddl": 4, "snowflake_semantic_view": 4, "snowflake_dependency": 3, "query_history": 2, "snowflake_access_history": 2, "snowflake_get_lineage": 1}
 			idxByPair := map[string]int{}
 			for _, e := range rows {
 				from := uuid.UUID(e.SourceAssetID.Bytes).String()
@@ -867,7 +1072,7 @@ func (s *Server) buildLineageGraph(
 			}
 		}
 		if rows, err := s.pool.Queries.ListLineageColumnEdgesInGraph(ctx, ids); err == nil {
-			priority := map[string]int{"dbt": 5, "snowflake_ddl": 4, "snowflake_dependency": 3, "query_history": 2, "snowflake_access_history": 2, "snowflake_get_lineage": 1}
+			priority := map[string]int{"dbt": 5, "snowflake_ddl": 4, "snowflake_semantic_view": 4, "snowflake_dependency": 3, "query_history": 2, "snowflake_access_history": 2, "snowflake_get_lineage": 1}
 			idxByKey := map[string]int{}
 			for _, e := range rows {
 				from := uuid.UUID(e.FromAssetID.Bytes).String()

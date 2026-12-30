@@ -102,6 +102,9 @@ export interface CatalogListParams {
   tag?: string
   certification?: string
   pii?: boolean
+  has_policy?: boolean
+  policy_kind?: string
+  is_secure?: boolean
   sort?: string
   limit?: number
   offset?: number
@@ -306,6 +309,7 @@ export const api = {
   qualityAssertionsForFqn: (p: QualityListParams = {}) =>
     request<QualityAssertionList>(`/quality/assertions${toQuery({ ...p })}`),
   assetProfile: (id: string) => request<AssetProfile>(`/catalog/assets/${id}/profile`),
+  assetSecurity: (id: string) => request<AssetSecurityDetail>(`/catalog/assets/${id}/security`),
   qualityAssertions: (p: QualityListParams = {}) =>
     request<QualityAssertionList>(`/quality/assertions${toQuery({ ...p })}`),
   qualitySummary: (p: QualityListParams = {}) =>
@@ -354,6 +358,11 @@ export type QualityAssertion = Schema['QualityAssertion']
 export type QualityAssertionList = Schema['QualityAssertionList']
 export type QualitySummary = Schema['QualitySummary']
 export type AssetProfile = Schema['AssetProfile']
+export type AssetSecurityDetail = Schema['AssetSecurityDetail']
+export type AssetSecuritySummary = Schema['AssetSecuritySummary']
+export type AssetPolicy = Schema['AssetPolicy']
+export type AssetGrant = Schema['AssetGrant']
+export type SemanticViewMetadata = Schema['SemanticViewMetadata']
 export type AdminDomain = Schema['AdminDomain']
 export type DomainCreate = Schema['DomainCreate']
 export type DomainPatch = Schema['DomainPatch']

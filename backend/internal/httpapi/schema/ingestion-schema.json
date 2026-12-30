@@ -738,6 +738,13 @@
               "$ref": "#/$defs/snowflake_fk_ref"
             }
           ]
+        },
+        "is_masked": {
+          "type": "boolean"
+        },
+        "meta": {
+          "type": "object",
+          "additionalProperties": true
         }
       }
     },
@@ -847,6 +854,203 @@
             "integer",
             "null"
           ]
+        },
+        "is_secure": {
+          "type": "boolean"
+        },
+        "snowflake_owner_role": {
+          "type": "string"
+        },
+        "semantic_view": {
+          "anyOf": [
+            {
+              "type": "null"
+            },
+            {
+              "$ref": "#/$defs/snowflake_semantic_view"
+            }
+          ]
+        },
+        "policies": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/snowflake_policy_ref"
+          }
+        },
+        "grants": {
+          "type": "array",
+          "maxItems": 1000,
+          "items": {
+            "$ref": "#/$defs/snowflake_grant"
+          }
+        },
+        "policies_included": {
+          "type": "boolean"
+        },
+        "grants_included": {
+          "type": "boolean"
+        },
+        "security_only": {
+          "type": "boolean"
+        }
+      }
+    },
+    "snowflake_semantic_view": {
+      "type": "object",
+      "additionalProperties": true,
+      "properties": {
+        "logical_tables": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "dimensions": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "facts": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "metrics": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "relationships": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        },
+        "source_tables": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "snowflake_policy_ref": {
+      "type": "object",
+      "required": [
+        "policy_name",
+        "policy_fqn",
+        "policy_kind"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "policy_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policy_db": {
+          "type": "string"
+        },
+        "policy_schema": {
+          "type": "string"
+        },
+        "policy_fqn": {
+          "type": "string",
+          "minLength": 1
+        },
+        "policy_kind": {
+          "type": "string",
+          "enum": [
+            "MASKING_POLICY",
+            "ROW_ACCESS_POLICY",
+            "AGGREGATION_POLICY",
+            "PROJECTION_POLICY",
+            "PRIVACY_POLICY",
+            "OTHER"
+          ]
+        },
+        "ref_column_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "ref_arg_column_names": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "tag_db": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tag_schema": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tag_name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tag_value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "policy_status": {
+          "type": "string"
+        },
+        "body_excerpt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      }
+    },
+    "snowflake_grant": {
+      "type": "object",
+      "required": [
+        "grantee_name",
+        "privilege"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "grantee_name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "grantee_type": {
+          "type": "string"
+        },
+        "privilege": {
+          "type": "string",
+          "minLength": 1
+        },
+        "grant_option": {
+          "type": "boolean"
+        },
+        "granted_by": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
@@ -874,6 +1078,12 @@
           "type": "boolean"
         },
         "finalize": {
+          "type": "boolean"
+        },
+        "policies_included": {
+          "type": "boolean"
+        },
+        "grants_included": {
           "type": "boolean"
         },
         "service_id": {
@@ -935,7 +1145,8 @@
             "snowflake_ddl",
             "snowflake_dependency",
             "snowflake_get_lineage",
-            "snowflake_access_history"
+            "snowflake_access_history",
+            "snowflake_semantic_view"
           ]
         }
       }

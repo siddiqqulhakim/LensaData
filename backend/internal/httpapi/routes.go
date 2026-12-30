@@ -66,6 +66,7 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 			r.Get("/quality/summary", s.handleQualitySummary)
 			r.Get("/catalog/assets/{id}/quality-summary", s.handleQualitySummaryForAsset)
 			r.Get("/catalog/assets/{id}/profile", s.handleAssetProfile)
+			r.Get("/catalog/assets/{id}/security", s.handleCatalogAssetSecurity)
 			r.Get("/admin/domains", s.requirePermission("admin:manage", s.handleAdminDomainsList))
 			r.Post("/admin/domains", s.requirePermission("admin:manage", s.handleAdminDomainCreate))
 			r.Patch("/admin/domains/{id}", s.requirePermission("admin:manage", s.handleAdminDomainPatch))

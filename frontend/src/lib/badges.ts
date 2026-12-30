@@ -25,10 +25,36 @@ export function typeBadgeClass(type?: string | null): string {
       return 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
     case 'view':
       return 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800'
+    case 'semantic_view':
+      return 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800'
     default:
       return GRAY
   }
 }
+
+/** Policy kind badge (Milestone 0 — Masking, Row Access, Aggregation, Projection, Privacy). */
+export function policyKindBadgeClass(kind?: string | null): string {
+  switch ((kind ?? '').toUpperCase()) {
+    case 'MASKING_POLICY':
+      return AMBER
+    case 'ROW_ACCESS_POLICY':
+      return ROSE
+    case 'AGGREGATION_POLICY':
+      return 'bg-purple-50 text-purple-700 border-purple-200 dark:bg-purple-950/40 dark:text-purple-300 dark:border-purple-800'
+    case 'PROJECTION_POLICY':
+      return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
+    case 'PRIVACY_POLICY':
+      return 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800'
+    default:
+      return GRAY
+  }
+}
+
+export const secureBadgeClass =
+  'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+
+export const maskedBadgeClass =
+  'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
 
 /** Badge class for a dbt run status. */
 export function runStatusBadgeClass(status?: string | null): string {
@@ -266,6 +292,8 @@ export function edgeSourceLabel(source?: string | null): string {
       return 'Snowflake GET_LINEAGE'
     case 'snowflake_access_history':
       return 'Snowflake ACCESS_HISTORY'
+    case 'snowflake_semantic_view':
+      return 'Semantic View'
     case 'query_history':
       return 'Query History'
     default:
@@ -279,6 +307,8 @@ export function edgeSourceBadgeClass(source?: string | null): string {
       return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
     case 'snowflake_ddl':
       return 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800'
+    case 'snowflake_semantic_view':
+      return 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800'
     case 'snowflake_dependency':
       return 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
     case 'snowflake_get_lineage':
