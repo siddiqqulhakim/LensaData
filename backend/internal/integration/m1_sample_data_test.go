@@ -100,7 +100,7 @@ func TestM1_SampleDataAndSampleQueries(t *testing.T) {
 							},
 							// Even if raw sensitive values somehow landed in DB, API-level redaction must mask them.
 							"rows": []map[string]any{
-								{"emp_id": "E001", "ah_name": "SHOULD_BE_REDACTED", "email": "secret@example.com", "site": "BATU_HIJAU"},
+								{"emp_id": "E001", "ah_name": "SHOULD_BE_REDACTED", "email": "secret@example.com", "site": "SITE_NORTH"},
 							},
 							"row_limit":         10,
 							"row_count_sampled": 1,
@@ -170,7 +170,7 @@ func TestM1_SampleDataAndSampleQueries(t *testing.T) {
 	if sdResp.Rows[0]["email"] != "[REDACTED]" {
 		t.Fatalf("expected propagated PII email redacted, got %v", sdResp.Rows[0]["email"])
 	}
-	if sdResp.Rows[0]["site"] != "BATU_HIJAU" {
+	if sdResp.Rows[0]["site"] != "SITE_NORTH" {
 		t.Fatalf("expected non-sensitive site untouched, got %v", sdResp.Rows[0]["site"])
 	}
 

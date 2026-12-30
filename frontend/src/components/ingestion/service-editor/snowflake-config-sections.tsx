@@ -20,20 +20,20 @@ export function SnowflakeConfigSections({
   return (
     <>
       {/* Connection & Authentication */}
-      <SectionCard title="Connection & Authentication" description="Snowflake account, credentials, and secret env var references.">
+      <SectionCard title="Connection & Authentication" description="Snowflake account and encrypted credentials.">
         <div className="space-y-3">
           <div className="grid gap-3 sm:grid-cols-2">
-            <Field label="Account" hint="org-account, e.g. abc123.ap-southeast-3.aws">
-              <Input value={form.account} onChange={(e) => set('account', e.target.value)} placeholder="ce72134.ap-southeast-3.aws" />
+            <Field label="Account" hint="org-account, e.g. myorg-prod or xy12345.us-east-1">
+              <Input value={form.account} onChange={(e) => set('account', e.target.value)} placeholder="myorg-prod" />
             </Field>
             <Field label="Username">
-              <Input value={form.username} onChange={(e) => set('username', e.target.value)} placeholder="SVC_LENSADATA_INGEST" />
+              <Input value={form.username} onChange={(e) => set('username', e.target.value)} placeholder="LENSADATA_SVC" />
             </Field>
             <Field label="Role">
-              <Input value={form.role} onChange={(e) => set('role', e.target.value)} placeholder="RL_INGESTION_LENSADATA" />
+              <Input value={form.role} onChange={(e) => set('role', e.target.value)} placeholder="LENSADATA_READER" />
             </Field>
             <Field label="Warehouse">
-              <Input value={form.warehouse} onChange={(e) => set('warehouse', e.target.value)} placeholder="WH_OPS_XS" />
+              <Input value={form.warehouse} onChange={(e) => set('warehouse', e.target.value)} placeholder="COMPUTE_WH" />
             </Field>
           </div>
           <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
@@ -138,7 +138,7 @@ export function SnowflakeConfigSections({
               <Input
                 value={form.databases_include}
                 onChange={(e) => set('databases_include', e.target.value)}
-                placeholder="DEV_ENT_AMMAN_DATA"
+                placeholder="ANALYTICS_DB"
                 className="font-mono text-xs"
               />
             </Field>
@@ -303,7 +303,7 @@ export function SnowflakeConfigSections({
           />
           {form.include_dq_scores && (
             <div className="py-2.5 pl-3">
-              <Field label="DQ Score Table (DB.SCHEMA.TABLE)" hint="e.g. DEV_ENT_AMMAN_DATA.DBT_TEST__AUDIT.DQ_CURRENT_SCORE">
+              <Field label="DQ Score Table (DB.SCHEMA.TABLE)" hint="e.g. ANALYTICS_DB.DBT_TEST__AUDIT.DQ_CURRENT_SCORE">
                 <Input
                   value={form.dq_score_table}
                   onChange={(e) => set('dq_score_table', e.target.value)}

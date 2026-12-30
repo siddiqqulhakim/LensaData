@@ -157,8 +157,8 @@ func TestM3_SnowflakeMarketplaceDataProducts(t *testing.T) {
 						"state":             "PUBLISHED",
 						"distribution":      "ORGANIZATION",
 						"owner_name":        "Mining Analytics Team",
-						"approver_contact":  "owner@amman.example",
-						"support_contact":   "support@amman.example",
+						"approver_contact":  "owner@example.com",
+						"support_contact":   "support@example.com",
 						"share_name":        "SH_MINING_PRODUCTION",
 						"categories":        []string{"Mining", "Operations"},
 						"business_needs":    []string{"Daily production reporting", "Executive KPIs"},
@@ -211,7 +211,7 @@ func TestM3_SnowflakeMarketplaceDataProducts(t *testing.T) {
 		"event_time": time.Now().UTC().Format(time.RFC3339),
 		"producer":   "https://lensadata.local/test-m3-dbt",
 		"run_id":     "m3-dbt-1",
-		"job":        map[string]any{"namespace": "dbt", "name": "amman_dbt"},
+		"job":        map[string]any{"namespace": "dbt", "name": "analytics_dbt"},
 		"metadata": map[string]any{
 			"lensadata_dbt": map[string]any{
 				"batch_index": 0,

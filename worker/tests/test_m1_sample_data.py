@@ -64,7 +64,7 @@ class FakeCursor:
 
 def test_sample_data_redacts_masked_and_pii_and_never_logs_values():
     obj = {
-        "database": "DEV_ENT_AMMAN_DATA",
+        "database": "ANALYTICS_DB",
         "schema": "SCH_SILVER",
         "name": "TBL_EMP",
         "table_type": "BASE TABLE",
@@ -132,7 +132,7 @@ def test_sanitize_sample_value_types_and_truncation():
 
 def test_sample_queries_sql_pushdown_filter_and_starter_fallback():
     obj1 = {
-        "database": "DEV_ENT_AMMAN_DATA",
+        "database": "ANALYTICS_DB",
         "schema": "SCH_SILVER",
         "name": "TBL_HAUL",
         "table_type": "BASE TABLE",
@@ -140,7 +140,7 @@ def test_sample_queries_sql_pushdown_filter_and_starter_fallback():
         "pk": [], "fk": {}, "tags": [], "policies": [], "grants": [], "semantic_view": None,
     }
     obj2 = {
-        "database": "DEV_ENT_AMMAN_DATA",
+        "database": "ANALYTICS_DB",
         "schema": "SCH_SILVER",
         "name": "TBL_EMPTY_HIST",
         "table_type": "BASE TABLE",
@@ -154,8 +154,8 @@ def test_sample_queries_sql_pushdown_filter_and_starter_fallback():
         ("ACCOUNT_USAGE.QUERY_HISTORY", (
             ["query_text", "execution_count", "avg_duration_ms", "last_executed_at"],
             [
-                ("SELECT haul_id FROM DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_HAUL LIMIT 50", 25, 140, datetime(2026, 12, 30, tzinfo=timezone.utc)),
-                ("SELECT 'password=abc' FROM DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_HAUL", 99, 10, datetime(2026, 12, 30, tzinfo=timezone.utc)),
+                ("SELECT haul_id FROM ANALYTICS_DB.SCH_SILVER.TBL_HAUL LIMIT 50", 25, 140, datetime(2026, 12, 30, tzinfo=timezone.utc)),
+                ("SELECT 'password=abc' FROM ANALYTICS_DB.SCH_SILVER.TBL_HAUL", 99, 10, datetime(2026, 12, 30, tzinfo=timezone.utc)),
             ],
         )),
     ])
@@ -163,7 +163,7 @@ def test_sample_queries_sql_pushdown_filter_and_starter_fallback():
     hist_n, starter_n = _extract_sample_queries(
         cur,
         {"include_sample_queries": True, "sample_queries_per_asset": 5, "query_history_lookback_hours": 24},
-        "amman_snowflake",
+        "snowflake_prod",
         [obj1, obj2],
         warnings,
     )
@@ -187,13 +187,13 @@ def test_sample_queries_sql_pushdown_filter_and_starter_fallback():
     validator = _load_validator()
     for o in (obj1, obj2):
         o.update({"row_count": 10, "bytes": 100, "created_at": "", "last_altered_at": "", "comment": "", "owner": "", "clustering_key": "", "retention_time": None})
-    assets = build_assets_from_objects([obj1, obj2], "amman_snowflake")
+    assets = build_assets_from_objects([obj1, obj2], "snowflake_prod")
     events = build_snowflake_events(
         assets,
         run_id="sf-m1-schema-test",
         service_id="00000000-0000-0000-0000-000000000001",
-        service_name="amman_snowflake",
-        scope={"databases": ["DEV_ENT_AMMAN_DATA"], "schemas": [], "include_views": True},
+        service_name="snowflake_prod",
+        scope={"databases": ["ANALYTICS_DB"], "schemas": [], "include_views": True},
     )
     for ev in events:
         validator.validate(ev)

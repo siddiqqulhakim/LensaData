@@ -368,6 +368,6 @@ def test_manifest_enrichment_project_config_meta_catalog() -> None:
 
 
 def test_service_name_overrides_fqn_prefix() -> None:
-    models, _, _ = parse_dbt_target(FIXTURE_DIR, service_name="amman_snowflake")
-    assert all(m.asset_key.startswith("amman_snowflake.") for m in models)
+    models, _, _ = parse_dbt_target(FIXTURE_DIR, service_name="snowflake_prod")
+    assert all(m.asset_key.startswith("snowflake_prod.") for m in models)
     assert all(m.platform == "snowflake" for m in models)

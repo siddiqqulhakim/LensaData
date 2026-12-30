@@ -20,6 +20,30 @@
 
 ---
 
+## Comparison: LensaData vs DataHub vs OpenMetadata
+
+All three are open-source Metadata Management & Data Governance platforms, but each makes different architectural trade-offs:
+
+| Dimension | **LensaData** | **DataHub** | **OpenMetadata** |
+|---|---|---|---|
+| **Infrastructure** | **Single-DB** (PostgreSQL 17 / ParadeDB handles storage, BM25 search, vector, and job queue) | Multi-component: **Kafka + Elasticsearch/OpenSearch + MySQL/Postgres + GMS** | Multi-component: **MySQL/Postgres + Elasticsearch/OpenSearch + orchestrator** |
+| **Resource Footprint** | **Very light (~1–2 GB RAM, 1–2 vCPU)** — runs smoothly on a single small VM or dev laptop | **Heavy (~8–16+ GB RAM, 4+ vCPU)** — multi-node cluster recommended for production | **Medium–heavy (~6–8+ GB RAM, 4 vCPU)** — JVM server + ES/OpenSearch + DB |
+| **Speed (Startup & Runtime)** | **< 1 min startup**; Go API + lean UI (~45 kB entry) + local Postgres BM25 (no ES hop); Snowflake `ACCESS_HISTORY` uses SQL pushdown & resumable checkpoints | Slower cold boot (Kafka + ES + JVM); excels at high-throughput real-time streaming once running | Moderate startup (JVM + ES + orchestrator); fast search & UI with dedicated resources |
+| **Estimated Cost (Self-Hosted)** | **Very low (~$15–$50/mo)** — 1 VM + 1 Postgres, minimal DevOps overhead | **High (~$300–$1,000+/mo)** — managed Kafka + OpenSearch + RDS + compute (or DataHub Cloud) | **Medium–high (~$150–$500+/mo)** — OpenSearch + RDS + compute + orchestrator (or Collate Cloud) |
+| **Tech Stack** | Go (`chi`, `River`), Python (`sqlglot`), React 19 + TS | Java (Spring/GMS), Python ingestion, React | Java (Dropwizard), Python ingestion, React |
+| **Connector Ecosystem** | **Deep focus on dbt & Snowflake** (additional connectors planned) | **Broad (70+ connectors)** across warehouses, BI, streaming, ML | **Broad (80+ connectors)** across warehouses, BI, pipelines, ML |
+| **Governance & Approvals** | **Built-in 2-stage approvals** (*Steward → Owner*), inline editing, **manual override locks** (re-ingest never overwrites curated fields), automatic PII propagation | Strong metadata graph & real-time streaming; advanced approval workflows often require customization or Cloud edition | Strong collaboration UX (tasks/threads, glossary, built-in DQ profiler) |
+| **Deep Snowflake Support** | Native: **Semantic Views**, masking/row access policies, grants, multi-layer redacted sample data, `ACCESS_HISTORY` SQL pushdown, `GET_LINEAGE`, & Internal Marketplace | Mature broad Snowflake support (some advanced governance in commercial edition) | Mature broad Snowflake & DQ support with JSON-first schemas |
+| **RBAC & Auth** | Domain-scoped *default-deny* RBAC, AES-256-GCM encrypted credentials; **OIDC/SSO on roadmap** | Mature enterprise OIDC/SAML & RBAC | Mature policy-based RBAC & OIDC/SAML |
+| **Community & Maturity** | Young & lean — easy to understand, customize, and self-host | Very mature, large enterprise adoption & ecosystem | Very mature, active community & rich all-in-one UI |
+
+### Which One Should You Choose?
+- **Choose LensaData** if you want a **lightweight, single-Postgres open-source platform (no Kafka or Elasticsearch)** that starts in minutes with Docker Compose, is easy for a small/mid-sized team to own and customize, offers deep **Snowflake + dbt** support, and includes **2-stage approvals + manual override locks** out of the box.
+- **Choose DataHub** if you operate at large scale with Kafka-based real-time metadata streaming and need dozens of connectors across BI, streaming, and ML stacks.
+- **Choose OpenMetadata** if you want the broadest out-of-the-box connector catalog and a mature all-in-one collaboration suite, and are comfortable running Elasticsearch/OpenSearch plus an orchestrator.
+
+---
+
 ## Quick Start
 
 ### Prerequisites

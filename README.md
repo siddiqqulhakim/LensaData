@@ -20,6 +20,30 @@
 
 ---
 
+## Perbandingan: LensaData vs DataHub vs OpenMetadata
+
+Ketiga platform ini sama-sama merupakan proyek *open-source* untuk Metadata Management & Data Governance, namun dirancang dengan *trade-off* arsitektur dan fokus yang berbeda:
+
+| Aspek | **LensaData** | **DataHub** | **OpenMetadata** |
+|---|---|---|---|
+| **Infrastruktur** | **Single-DB** (PostgreSQL 17 / ParadeDB untuk storage, BM25 search, vector, dan job queue) | Multi-komponen: **Kafka + Elasticsearch/OpenSearch + MySQL/Postgres + GMS** | Multi-komponen: **MySQL/Postgres + Elasticsearch/OpenSearch + orchestrator** |
+| **Kebutuhan Resource** | **Sangat ringan (~1–2 GB RAM, 1–2 vCPU)** — nyaman di 1 VM kecil / laptop dev | **Tinggi (~8–16+ GB RAM, 4+ vCPU)** — butuh cluster multi-node untuk produksi | **Menengah–tinggi (~6–8+ GB RAM, 4 vCPU)** — JVM server + ES/OpenSearch + DB |
+| **Kecepatan (Startup & Runtime)** | **Startup < 1 menit**; API Go + UI ringan (entry ~45 kB) + BM25 lokal tanpa hop ES; Snowflake `ACCESS_HISTORY` pakai SQL pushdown & checkpoint resume | Cold start lambat (Kafka + ES + JVM); unggul pada *real-time streaming* di skala besar setelah cluster siap | Startup menengah (JVM + ES + orchestrator); pencarian & UI responsif pada resource memadai |
+| **Estimasi Biaya (Self-Hosted)** | **Sangat hemat (~$15–$50/bln)** — 1 VM + 1 Postgres, minim overhead DevOps | **Tinggi (~$300–$1.000+/bln)** — managed Kafka + OpenSearch + RDS + compute (atau DataHub Cloud) | **Menengah–tinggi (~$150–$500+/bln)** — OpenSearch + RDS + compute + orchestrator (atau Collate Cloud) |
+| **Tech Stack** | Go (`chi`, `River`), Python (`sqlglot`), React 19 + TS | Java (Spring/GMS), Python ingestion, React | Java (Dropwizard), Python ingestion, React |
+| **Cakupan Konektor** | **Fokus mendalam pada dbt & Snowflake** (konektor lain menyusul) | **Sangat luas (70+ konektor)** lintas warehouse, BI, streaming, ML | **Sangat luas (80+ konektor)** lintas warehouse, BI, pipeline, ML |
+| **Governance & Approval** | **Approval 2-tahap bawaan** (*Steward → Owner*), *inline edit*, **manual override lock** (anti tertimpa re-ingest), propagasi PII otomatis | Sangat kuat di metadata graph & event streaming; workflow approval lanjutan sering butuh kustomisasi / edisi Cloud | Kuat di kolaborasi (tasks/threads, glossary, DQ profiler bawaan) |
+| **Integrasi Snowflake Lanjutan** | Native: **Semantic Views**, *masking/row access policies*, *grants*, redaksi *sample data* berlapis, `ACCESS_HISTORY` SQL pushdown, `GET_LINEAGE`, & Internal Marketplace | Dukungan Snowflake luas (beberapa fitur tata kelola lanjutan di edisi komersial) | Dukungan Snowflake & DQ luas dengan skema JSON-first |
+| **RBAC & Keamanan** | *Default-deny* per domain, kredensial terenkripsi AES-256-GCM; **OIDC/SSO sedang dalam roadmap** | OIDC/SAML & RBAC enterprise sangat matang | OIDC/SAML & RBAC berbasis policy sangat matang |
+| **Komunitas & Kematangan** | Baru & ringan — mudah dibaca, dikustomisasi, dan di-maintain | Sangat matang, ekosistem & adopsi enterprise besar | Sangat matang, komunitas aktif & UI sangat lengkap |
+
+### Kapan Memilih Masing-Masing?
+- **Pilih LensaData** jika Anda menginginkan platform *open-source* yang **ringan tanpa Kafka/Elasticsearch**, cepat dijalankan di Docker Compose, mudah dikustomisasi (Go + React + Python + 1 Postgres), punya dukungan **Snowflake + dbt** mendalam, serta butuh **approval 2-tahap & proteksi edit manual** sejak hari pertama.
+- **Pilih DataHub** jika Anda beroperasi pada skala besar dengan arsitektur *real-time event streaming* (Kafka) dan membutuhkan puluhan konektor lintas ekosistem data & ML.
+- **Pilih OpenMetadata** jika Anda membutuhkan jumlah konektor terbanyak dengan fitur kolaborasi *all-in-one* yang matang dan siap mengelola Elasticsearch/OpenSearch beserta orchestrator-nya.
+
+---
+
 ## Mulai Cepat (Quick Start)
 
 ### Prasyarat

@@ -371,8 +371,8 @@ func (s *Server) resolveUploadService(ctx context.Context, serviceIDRaw, explici
 		return svc.ID, strings.ToLower(name), nil
 	}
 	name := strings.ToLower(strings.TrimSpace(explicitServiceName))
-	if name == "" && platform == "snowflake" {
-		name = "amman_snowflake"
+	if name == "" && platform != "" {
+		name = strings.ToLower(strings.TrimSpace(platform))
 	}
 	return pgtype.UUID{}, name, nil
 }

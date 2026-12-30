@@ -183,8 +183,8 @@ export function ServiceEditorDrawer({
                       setForm((f) => ({
                         ...f,
                         platform: p,
-                        name: p === 'snowflake' ? '' : 'dbt_amman_platform',
-                        display_name: p === 'snowflake' ? '' : 'dbt Amman Platform',
+                        name: p === 'snowflake' ? '' : 'dbt_analytics',
+                        display_name: p === 'snowflake' ? '' : 'dbt Analytics',
                       }))
                       setStep('form')
                     }}
@@ -223,12 +223,12 @@ export function ServiceEditorDrawer({
                       value={form.name}
                       disabled={Boolean(editing)}
                       onChange={(e) => set('name', e.target.value.toLowerCase())}
-                      placeholder={form.platform === 'snowflake' ? 'amman_snowflake' : 'dbt_amman_platform'}
+                      placeholder={form.platform === 'snowflake' ? 'snowflake_prod' : 'dbt_analytics'}
                       className="font-mono text-xs"
                     />
                   </Field>
                   <Field label="Display Name">
-                    <Input value={form.display_name} onChange={(e) => set('display_name', e.target.value)} placeholder="Amman Snowflake" />
+                    <Input value={form.display_name} onChange={(e) => set('display_name', e.target.value)} placeholder="Production Snowflake" />
                   </Field>
                   <div className="sm:col-span-2">
                     <Field label="Description">
@@ -258,7 +258,7 @@ export function ServiceEditorDrawer({
               ) : (
                 <SectionCard title="dbt Configuration" description="Where dbt FQNs resolve and whether the connector is active.">
                   <div className="space-y-4">
-                    <Field label="Target Service" hint="Warehouse service that dbt FQNs resolve to (e.g. amman_snowflake)">
+                    <Field label="Target Service" hint="Warehouse service that dbt FQNs resolve to (e.g. snowflake_prod)">
                       <SearchableCombobox
                         value={form.target_service_id}
                         onValueChange={(v) => set('target_service_id', v)}

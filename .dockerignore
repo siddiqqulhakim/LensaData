@@ -19,10 +19,8 @@ Thumbs.db
 frontend
 backend
 
-# Docs, prompts, scratch & deploy
+# Docs, scratch & deploy
 deploy
-prompts
-AMMAN_REQUIREMENTS
 test
 .playwright-mcp
 *.md

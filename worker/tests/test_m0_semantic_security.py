@@ -63,7 +63,7 @@ class FakeCursor:
 
 def test_parse_describe_semantic_view_and_extract_edges():
     desc_rows = [
-        {"object_kind": "TABLE", "object_name": "haul", "parent_entity": "", "property": "BASE_TABLE_NAME", "property_value": '"DEV_ENT_AMMAN_DATA"."SCH_GOLD"."TBL_HAUL"'},
+        {"object_kind": "TABLE", "object_name": "haul", "parent_entity": "", "property": "BASE_TABLE_NAME", "property_value": '"ANALYTICS_DB"."SCH_GOLD"."TBL_HAUL"'},
         {"object_kind": "TABLE", "object_name": "haul", "parent_entity": "", "property": "PRIMARY_KEY", "property_value": '["HAUL_ID"]'},
         {"object_kind": "DIMENSION", "object_name": "site_name", "parent_entity": "haul", "property": "EXPRESSION", "property_value": "haul.SITE"},
         {"object_kind": "DIMENSION", "object_name": "site_name", "parent_entity": "haul", "property": "DATA_TYPE", "property_value": "VARCHAR"},
@@ -72,11 +72,11 @@ def test_parse_describe_semantic_view_and_extract_edges():
         {"object_kind": "RELATIONSHIP", "object_name": "haul_to_site", "parent_entity": "haul", "property": "REF_TABLE_NAME", "property_value": "dim_site"},
     ]
     parsed = parse_describe_semantic_view(
-        desc_rows, service_name="amman_snowflake", default_db="DEV_ENT_AMMAN_DATA", default_schema="SCH_GOLD"
+        desc_rows, service_name="snowflake_prod", default_db="ANALYTICS_DB", default_schema="SCH_GOLD"
     )
     assert len(parsed["logical_tables"]) == 1
-    assert parsed["logical_tables"][0]["base_table"] == "dev_ent_amman_data.sch_gold.tbl_haul"
-    assert parsed["source_tables"] == ["amman_snowflake.dev_ent_amman_data.sch_gold.tbl_haul"]
+    assert parsed["logical_tables"][0]["base_table"] == "analytics_db.sch_gold.tbl_haul"
+    assert parsed["source_tables"] == ["snowflake_prod.analytics_db.sch_gold.tbl_haul"]
     assert len(parsed["dimensions"]) == 1
     assert len(parsed["facts"]) == 1
     assert len(parsed["metrics"]) == 1
@@ -96,8 +96,8 @@ def test_parse_describe_semantic_view_and_extract_edges():
     warnings: list[str] = []
     objs, edges = _extract_semantic_views(
         cur,
-        {"databases_include": ["DEV_ENT_AMMAN_DATA"], "include_semantic_views": True, "include_ddl": True},
-        "amman_snowflake",
+        {"databases_include": ["ANALYTICS_DB"], "include_semantic_views": True, "include_ddl": True},
+        "snowflake_prod",
         warnings,
     )
     assert len(objs) == 1
@@ -106,8 +106,8 @@ def test_parse_describe_semantic_view_and_extract_edges():
     assert "SITE_NAME" in objs[0]["columns"]
     assert objs[0]["columns"]["TOTAL_TONNES"]["meta"]["semantic_role"] == "metric"
     assert edges == [{
-        "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_gold.tbl_haul",
-        "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_gold.sv_haul_kpi",
+        "source_asset_key": "snowflake_prod.analytics_db.sch_gold.tbl_haul",
+        "target_asset_key": "snowflake_prod.analytics_db.sch_gold.sv_haul_kpi",
         "edge_source": "snowflake_semantic_view",
     }]
 
@@ -117,8 +117,8 @@ def test_semantic_views_graceful_warning_on_error():
     warnings: list[str] = []
     objs, edges = _extract_semantic_views(
         cur,
-        {"databases_include": ["DEV_ENT_AMMAN_DATA"], "include_semantic_views": True},
-        "amman_snowflake",
+        {"databases_include": ["ANALYTICS_DB"], "include_semantic_views": True},
+        "snowflake_prod",
         warnings,
     )
     assert objs == []
@@ -129,7 +129,7 @@ def test_semantic_views_graceful_warning_on_error():
 
 def test_attach_policies_account_usage_and_fallback():
     obj = {
-        "database": "DEV_ENT_AMMAN_DATA",
+        "database": "ANALYTICS_DB",
         "schema": "SCH_SILVER",
         "name": "TBL_EMP",
         "table_type": "BASE TABLE",
@@ -144,11 +144,11 @@ def test_attach_policies_account_usage_and_fallback():
                 "ref_column_name", "ref_arg_column_names", "tag_database", "tag_schema", "tag_name",
             ],
             [
-                ("DEV_ENT_AMMAN_DATA", "SCH_GOVERNANCE", "MP_MASK_PII_NAME", "MASKING_POLICY", "ACTIVE",
-                 "DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_EMP", "TABLE", "AH_NAME", '["AH_NAME"]',
-                 "DEV_ENT_AMMAN_DATA", "SCH_GOVERNANCE", "TAG_PII"),
-                ("DEV_ENT_AMMAN_DATA", "SCH_GOVERNANCE", "RAP_BY_SITE", "ROW_ACCESS_POLICY", "ACTIVE",
-                 "DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_EMP", "TABLE", None, '["SITE"]',
+                ("ANALYTICS_DB", "SCH_GOVERNANCE", "MP_MASK_PII_NAME", "MASKING_POLICY", "ACTIVE",
+                 "ANALYTICS_DB", "SCH_SILVER", "TBL_EMP", "TABLE", "AH_NAME", '["AH_NAME"]',
+                 "ANALYTICS_DB", "SCH_GOVERNANCE", "TAG_PII"),
+                ("ANALYTICS_DB", "SCH_GOVERNANCE", "RAP_BY_SITE", "ROW_ACCESS_POLICY", "ACTIVE",
+                 "ANALYTICS_DB", "SCH_SILVER", "TBL_EMP", "TABLE", None, '["SITE"]',
                  None, None, None),
             ],
         )),
@@ -163,7 +163,7 @@ def test_attach_policies_account_usage_and_fallback():
 
     # Fallback when ACCOUNT_USAGE fails
     obj2 = {
-        "database": "DEV_ENT_AMMAN_DATA",
+        "database": "ANALYTICS_DB",
         "schema": "SCH_SILVER",
         "name": "TBL_EMP",
         "table_type": "BASE TABLE",
@@ -175,7 +175,7 @@ def test_attach_policies_account_usage_and_fallback():
         ("INFORMATION_SCHEMA.POLICY_REFERENCES", (
             ["policy_db", "policy_schema", "policy_name", "policy_kind", "policy_status",
              "ref_column_name", "ref_arg_column_names", "tag_database", "tag_schema", "tag_name"],
-            [("DEV_ENT_AMMAN_DATA", "SCH_GOVERNANCE", "MP_MASK_PII_NAME", "MASKING_POLICY", "ACTIVE",
+            [("ANALYTICS_DB", "SCH_GOVERNANCE", "MP_MASK_PII_NAME", "MASKING_POLICY", "ACTIVE",
               "AH_NAME", '["AH_NAME"]', None, None, None)],
         )),
     ])
@@ -189,7 +189,7 @@ def test_attach_policies_account_usage_and_fallback():
 
 def test_attach_grants_dedupe_and_graceful_warning():
     obj = {
-        "database": "DEV_ENT_AMMAN_DATA",
+        "database": "ANALYTICS_DB",
         "schema": "SCH_SILVER",
         "name": "TBL_EMP",
         "table_type": "BASE TABLE",
@@ -199,9 +199,9 @@ def test_attach_grants_dedupe_and_graceful_warning():
         ("GRANTS_TO_ROLES", (
             ["table_catalog", "table_schema", "name", "granted_on", "privilege", "grantee_name", "granted_to", "grant_option", "granted_by"],
             [
-                ("DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_EMP", "TABLE", "SELECT", "RL_READER", "ROLE", False, "SECURITYADMIN"),
-                ("DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_EMP", "TABLE", "SELECT", "RL_READER", "ROLE", False, "SECURITYADMIN"),
-                ("DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_EMP", "TABLE", "OWNERSHIP", "RL_OWNER", "ROLE", True, "SYSADMIN"),
+                ("ANALYTICS_DB", "SCH_SILVER", "TBL_EMP", "TABLE", "SELECT", "RL_READER", "ROLE", False, "SECURITYADMIN"),
+                ("ANALYTICS_DB", "SCH_SILVER", "TBL_EMP", "TABLE", "SELECT", "RL_READER", "ROLE", False, "SECURITYADMIN"),
+                ("ANALYTICS_DB", "SCH_SILVER", "TBL_EMP", "TABLE", "OWNERSHIP", "RL_OWNER", "ROLE", True, "SYSADMIN"),
             ],
         )),
     ])
@@ -214,7 +214,7 @@ def test_attach_grants_dedupe_and_graceful_warning():
 
 def test_secure_view_ddl_restricted_warning():
     obj = {
-        "database": "DEV_ENT_AMMAN_DATA",
+        "database": "ANALYTICS_DB",
         "schema": "SCH_GOLD",
         "name": "VW_SEC_EXECUTIVE_SUMMARY",
         "table_type": "VIEW",
@@ -234,7 +234,7 @@ def test_secure_view_ddl_restricted_warning():
 def test_chunking_large_grants_and_policies_validates_schema():
     validator = _load_validator()
     obj = {
-        "database": "DEV_ENT_AMMAN_DATA",
+        "database": "ANALYTICS_DB",
         "schema": "SCH_SILVER",
         "name": "TBL_HEAVY_SEC",
         "table_type": "BASE TABLE",
@@ -255,9 +255,9 @@ def test_chunking_large_grants_and_policies_validates_schema():
         "policies": [
             {
                 "policy_name": f"MP_POL_{i}",
-                "policy_db": "DEV_ENT_AMMAN_DATA",
+                "policy_db": "ANALYTICS_DB",
                 "policy_schema": "SCH_GOVERNANCE",
-                "policy_fqn": f"dev_ent_amman_data.sch_governance.mp_pol_{i}",
+                "policy_fqn": f"analytics_db.sch_governance.mp_pol_{i}",
                 "policy_kind": "MASKING_POLICY",
                 "ref_column_name": "id",
                 "ref_arg_column_names": ["id"],
@@ -278,19 +278,19 @@ def test_chunking_large_grants_and_policies_validates_schema():
         ],
         "semantic_view": None,
     }
-    assets = build_assets_from_objects([obj], "amman_snowflake", policies_included=True, grants_included=True)
+    assets = build_assets_from_objects([obj], "snowflake_prod", policies_included=True, grants_included=True)
     events = build_snowflake_events(
         assets,
         run_id="sf-m0-chunk-test",
         service_id="00000000-0000-0000-0000-000000000001",
-        service_name="amman_snowflake",
-        scope={"databases": ["DEV_ENT_AMMAN_DATA"], "schemas": [], "include_views": True},
+        service_name="snowflake_prod",
+        scope={"databases": ["ANALYTICS_DB"], "schemas": [], "include_views": True},
         chunk_bytes=8000,
         policies_included=True,
         grants_included=True,
         edges=[{
-            "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_heavy_sec",
-            "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_gold.sv_kpi",
+            "source_asset_key": "snowflake_prod.analytics_db.sch_silver.tbl_heavy_sec",
+            "target_asset_key": "snowflake_prod.analytics_db.sch_gold.sv_kpi",
             "edge_source": "snowflake_semantic_view",
         }],
     )

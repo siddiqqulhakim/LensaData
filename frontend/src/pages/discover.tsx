@@ -339,7 +339,7 @@ export default function DiscoverPage() {
           onChange={(e) => setServiceInput(e.target.value)}
           onBlur={() => setFilter('service', serviceInput.trim())}
           onKeyDown={(e) => { if (e.key === 'Enter') setFilter('service', serviceInput.trim()) }}
-          placeholder="e.g. amman_snowflake"
+          placeholder="e.g. snowflake_prod"
           className="h-10 text-sm"
         />
       </div>
@@ -350,7 +350,7 @@ export default function DiscoverPage() {
           onChange={(e) => setDatabaseInput(e.target.value)}
           onBlur={() => setFilter('database', databaseInput.trim())}
           onKeyDown={(e) => { if (e.key === 'Enter') setFilter('database', databaseInput.trim()) }}
-          placeholder="e.g. DEV_ENT_AMMAN_DATA"
+          placeholder="e.g. ANALYTICS_DB"
           className="h-10 text-sm"
         />
       </div>

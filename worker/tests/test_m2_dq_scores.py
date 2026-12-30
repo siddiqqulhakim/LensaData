@@ -47,7 +47,7 @@ class FakeCursor:
 def test_extract_dq_current_scores_disabled_by_default():
     cur = FakeCursor([], [])
     warnings: list[str] = []
-    res = extract_dq_current_scores(cur, {}, "amman_snowflake", warnings)
+    res = extract_dq_current_scores(cur, {}, "snowflake_prod", warnings)
     assert res == []
     assert cur.executed == []
 
@@ -56,18 +56,18 @@ def test_extract_dq_current_scores_opt_in_and_schema_valid():
     cur = FakeCursor(
         ["asset_fqn", "data_product_code", "dimension", "score_pct", "status", "tests_total", "tests_passed", "tests_failed", "computed_at"],
         [
-            ("DEV_ENT_AMMAN_DATA.SCH_GOLD.TBL_HAUL", "DP01", "overall", Decimal("95.50"), "pass", 20, 19, 1, datetime(2026, 12, 30, tzinfo=timezone.utc)),
+            ("ANALYTICS_DB.SCH_GOLD.TBL_HAUL", "DP01", "overall", Decimal("95.50"), "pass", 20, 19, 1, datetime(2026, 12, 30, tzinfo=timezone.utc)),
         ],
     )
     warnings: list[str] = []
     scores = extract_dq_current_scores(
         cur,
-        {"include_dq_scores": True, "dq_score_table": "DEV_ENT_AMMAN_DATA.DBT_TEST__AUDIT.DQ_CURRENT_SCORE"},
-        "amman_snowflake",
+        {"include_dq_scores": True, "dq_score_table": "ANALYTICS_DB.DBT_TEST__AUDIT.DQ_CURRENT_SCORE"},
+        "snowflake_prod",
         warnings,
     )
     assert len(scores) == 1
-    assert scores[0]["asset_fqn"] == "amman_snowflake.dev_ent_amman_data.sch_gold.tbl_haul"
+    assert scores[0]["asset_fqn"] == "snowflake_prod.analytics_db.sch_gold.tbl_haul"
     assert scores[0]["score_pct"] == 95.5
 
     validator = _load_validator()
@@ -75,8 +75,8 @@ def test_extract_dq_current_scores_opt_in_and_schema_valid():
         [],
         run_id="sf-m2-dq-test",
         service_id="00000000-0000-0000-0000-000000000001",
-        service_name="amman_snowflake",
-        scope={"databases": ["DEV_ENT_AMMAN_DATA"], "schemas": [], "include_views": True},
+        service_name="snowflake_prod",
+        scope={"databases": ["ANALYTICS_DB"], "schemas": [], "include_views": True},
         dq_scores=scores,
     )
     for ev in events:

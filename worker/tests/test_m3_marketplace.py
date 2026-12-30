@@ -59,8 +59,8 @@ subtitle: Daily ore production and equipment utilization
 description: |
   Trusted metrics for executive reporting.
   Updated daily at 06:00 WITA.
-support_contact: data-platform@amman.example
-approver_contact: mining-owner@amman.example
+support_contact: data-platform@example.com
+approver_contact: mining-owner@example.com
 categories:
   - Mining
   - Operations
@@ -75,7 +75,7 @@ usage_examples:
     description: Highest ore tonnage shifts in the last 7 days
     query: |
       SELECT shift_date, SUM(tonnage) AS total_tonnage
-      FROM DEV_ENT_AMMAN_DATA.MART.FACT_PRODUCTION
+      FROM ANALYTICS_DB.MART.FACT_PRODUCTION
       GROUP BY 1
       ORDER BY 2 DESC
       LIMIT 10;
@@ -97,7 +97,7 @@ def test_extract_marketplace_listings_provider_and_consumer_with_schema():
 title: Ore Production Data Product
 subtitle: Certified production tables
 description: Curated daily mining metrics.
-support_contact: support@amman.example
+support_contact: support@example.com
 categories:
   - Mining
 usage_examples:
@@ -110,7 +110,7 @@ usage_examples:
         {
             "SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE": (
                 ["global_name", "name", "title", "subtitle", "state", "provider_name", "share", "database_name"],
-                [("ORG_CONS_LISTING", "CONSUMER_ORE_DATA", "Consumer Ore Data", "Inbound share", "PUBLISHED", "AMMAN_HQ", "SH_INBOUND", "IMPORTED_ORE_DB")],
+                [("ORG_CONS_LISTING", "CONSUMER_ORE_DATA", "Consumer Ore Data", "Inbound share", "PUBLISHED", "ACME_ORG", "SH_INBOUND", "IMPORTED_ORE_DB")],
             ),
             'DESCRIBE AVAILABLE LISTING ORG_CONS_LISTING': (
                 ["global_name", "name", "title", "manifest_yaml", "share", "database_name"],
@@ -147,18 +147,18 @@ usage_examples:
     listings = _extract_marketplace_listings(
         cur,
         {"include_marketplace_listings": True, "include_org_usage_listings": True, "fallback_tag_data_product": False},
-        "amman_snowflake",
+        "snowflake_prod",
         objects,
         warnings,
     )
     assert len(listings) == 2
     by_g = {x["global_name"]: x for x in listings}
     assert by_g["ORG_PROV_LISTING"]["member_asset_keys"] == [
-        "amman_snowflake.prod_db.mart.fact_ore",
-        "amman_snowflake.prod_db.mart.vw_ore_summary",
+        "snowflake_prod.prod_db.mart.fact_ore",
+        "snowflake_prod.prod_db.mart.vw_ore_summary",
     ]
     assert by_g["ORG_CONS_LISTING"]["member_asset_keys"] == [
-        "amman_snowflake.imported_ore_db.public.v_shared_metrics",
+        "snowflake_prod.imported_ore_db.public.v_shared_metrics",
     ]
     assert len(by_g["ORG_PROV_LISTING"]["usage_examples"]) == 1
     assert any("ORGANIZATION_USAGE.LISTINGS" in w for w in warnings)
@@ -168,7 +168,7 @@ usage_examples:
         [],
         run_id="sf-m3-test",
         service_id="00000000-0000-0000-0000-000000000001",
-        service_name="amman_snowflake",
+        service_name="snowflake_prod",
         scope={"databases": ["PROD_DB"], "schemas": [], "include_views": True},
         marketplace_listings=listings,
         marketplace_listings_included=True,
@@ -271,7 +271,7 @@ def test_internal_sharing_and_describe_available_listing_top_level_json():
             ),
             "SHOW GRANTS TO SHARE SH_PROV": (
                 ["granted_on", "name"],
-                [("TABLE", "DEV_ENT_AMMAN_DATA.MART.FACT_HAUL")],
+                [("TABLE", "ANALYTICS_DB.MART.FACT_HAUL")],
             ),
         }
     )
@@ -279,7 +279,7 @@ def test_internal_sharing_and_describe_available_listing_top_level_json():
     listings = _extract_marketplace_listings(
         cur,
         {"include_marketplace_listings": True, "include_org_usage_listings": False, "fallback_tag_data_product": False},
-        "amman_snowflake",
+        "snowflake_prod",
         [],
         warnings,
     )
@@ -293,8 +293,8 @@ def test_internal_sharing_and_describe_available_listing_top_level_json():
     assert fsf["usage_examples"][0]["title"] == "Quick Start: Latest FSF Samples"
     assert fsf["business_needs"] == ["Smelter Operations: Monitor daily assay results"]
     assert "data_dictionary" in fsf["manifest"]
-    assert "amman_snowflake.lims_db.gold.sv_fsf_lab_results" in fsf["member_asset_keys"]
-    assert "amman_snowflake.lims_db.silver.slv_fsf_feed_fsfe" in fsf["member_asset_keys"]
+    assert "snowflake_prod.lims_db.gold.sv_fsf_lab_results" in fsf["member_asset_keys"]
+    assert "snowflake_prod.lims_db.silver.slv_fsf_feed_fsfe" in fsf["member_asset_keys"]
     assert by_g["GZ_SHARED_MINING"]["visibility"] == "public"
     assert by_g["GZ_PROV_INTERNAL"]["visibility"] == "public"
 
@@ -303,8 +303,8 @@ def test_internal_sharing_and_describe_available_listing_top_level_json():
         [],
         run_id="sf-m3-internal",
         service_id="00000000-0000-0000-0000-000000000001",
-        service_name="amman_snowflake",
-        scope={"databases": ["DEV_ENT_AMMAN_DATA"], "schemas": [], "include_views": True},
+        service_name="snowflake_prod",
+        scope={"databases": ["ANALYTICS_DB"], "schemas": [], "include_views": True},
         marketplace_listings=listings,
         marketplace_listings_included=True,
     ):
@@ -325,7 +325,7 @@ def test_account_usage_listings_and_grants_to_shares_fallback(monkeypatch):
     })
     fake_docs = {
         "https://example.invalid/featured.json": {
-            "database": "DEV_ENT_AMMAN_DATA",
+            "database": "ANALYTICS_DB",
             "dataDictionaryObjects": {
                 "SCH_SILVER": {
                     "TABLE": [
@@ -363,8 +363,8 @@ def test_account_usage_listings_and_grants_to_shares_fallback(monkeypatch):
             "SELECT GRANTED_ON, OBJECT_NAME, OBJECT_DATABASE, OBJECT_SCHEMA FROM SNOWFLAKE.ACCOUNT_USAGE.GRANTS_TO_SHARES WHERE SHARE_NAME = 'SHR_MINING_AREA'": (
                 ["granted_on", "object_name", "object_database", "object_schema"],
                 [
-                    ("TABLE", "TBL_DP_F_STOCKPILE_BALANCE", "DEV_ENT_AMMAN_DATA", "SCH_SILVER"),
-                    ("SEMANTIC_VIEW", "SV_MINING_AREA", "DEV_ENT_AMMAN_DATA", "SCH_GOLD"),
+                    ("TABLE", "TBL_DP_F_STOCKPILE_BALANCE", "ANALYTICS_DB", "SCH_SILVER"),
+                    ("SEMANTIC_VIEW", "SV_MINING_AREA", "ANALYTICS_DB", "SCH_GOLD"),
                 ],
             ),
         }
@@ -372,8 +372,8 @@ def test_account_usage_listings_and_grants_to_shares_fallback(monkeypatch):
     warnings: list[str] = []
     listings = _extract_marketplace_listings(
         cur,
-        {"databases_include": ["DEV_ENT_AMMAN_DATA"], "include_marketplace_listings": True, "include_org_usage_listings": False},
-        "amman_snowflake",
+        {"databases_include": ["ANALYTICS_DB"], "include_marketplace_listings": True, "include_org_usage_listings": False},
+        "snowflake_prod",
         [],
         warnings,
     )
@@ -383,11 +383,11 @@ def test_account_usage_listings_and_grants_to_shares_fallback(monkeypatch):
     assert mining["listing_name"] == "MINING_AREA_DATA_PRODUCT"
     assert mining["visibility"] == "public"
     assert set(mining["member_asset_keys"]) == {
-        "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_stockpile_balance",
-        "amman_snowflake.dev_ent_amman_data.sch_gold.sv_mining_area",
+        "snowflake_prod.analytics_db.sch_silver.tbl_dp_f_stockpile_balance",
+        "snowflake_prod.analytics_db.sch_gold.sv_mining_area",
     }
 
     fsf = by_g["GZU0Z6F8QN"]
     assert fsf["manifest"]["data_dictionary"]["featured"]["objects"][0]["name"] == "SLV_FSF_FEED_FSFE"
     assert len(fsf["manifest"]["data_dictionary"]["featured"]["objects"][0]["columns"]) == 2
-    assert "amman_snowflake.dev_ent_amman_data.sch_silver.slv_fsf_feed_fsfe" in fsf["member_asset_keys"]
+    assert "snowflake_prod.analytics_db.sch_silver.slv_fsf_feed_fsfe" in fsf["member_asset_keys"]

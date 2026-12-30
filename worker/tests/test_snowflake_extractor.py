@@ -214,7 +214,7 @@ def test_key_pair_auth_missing_key_error():
 
 
 def test_build_fqn_is_full_lowercase():
-    assert sx.build_fqn("Amman_Snowflake", "DEV_DB", "SCH_X", "TBL_Y") == "amman_snowflake.dev_db.sch_x.tbl_y"
+    assert sx.build_fqn("Snowflake_Prod", "DEV_DB", "SCH_X", "TBL_Y") == "snowflake_prod.dev_db.sch_x.tbl_y"
 
 
 # ---------------------------------------------------------------------------
@@ -239,12 +239,12 @@ def test_extract_metadata_lowercases_assets_and_applies_filters(monkeypatch):
         "tables_exclude": ["VW_*"], "include_views": True, "include_ddl": True,
         "include_constraints": True, "include_object_tags": True,
     }
-    assets, warnings = sx.extract_metadata(cfg, "Amman_Snowflake")
+    assets, warnings = sx.extract_metadata(cfg, "Snowflake_Prod")
     keys = {a["asset_key"] for a in assets}
     # VW_X excluded by wildcard; TBL_MERGE + DT_DAILY remain.
     assert keys == {
-        "amman_snowflake.test_db.sch_a.tbl_merge",
-        "amman_snowflake.test_db.sch_gold.dt_daily",
+        "snowflake_prod.test_db.sch_a.tbl_merge",
+        "snowflake_prod.test_db.sch_gold.dt_daily",
     }
     merge = next(a for a in assets if a["asset_key"].endswith("tbl_merge"))
     assert merge["table_type"] == "BASE TABLE"
@@ -479,7 +479,7 @@ def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch):
 # Fase 4B — DDL lineage (sqlglot), OBJECT_DEPENDENCIES, query history, chunking
 # ---------------------------------------------------------------------------
 
-DT_DDL = """CREATE OR REPLACE DYNAMIC TABLE DEV_ENT_AMMAN_DATA.SCH_GOLD.DT_FUEL_EFFICIENCY_BY_TRUCK
+DT_DDL = """CREATE OR REPLACE DYNAMIC TABLE ANALYTICS_DB.SCH_GOLD.DT_FUEL_EFFICIENCY_BY_TRUCK
 TARGET_LAG = '1 minute'
 WAREHOUSE = WH_OPS_XS
 AS
@@ -487,25 +487,25 @@ SELECT
     h.TRUCK_NAME AS truck_name,
     h.TONS AS total_tonnes,
     f.FUEL_LITERS AS fuel_liters
-FROM DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_DP_F_OPERATION_HAUL h
-JOIN DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_DP_F_FUEL_VOLUME f
+FROM ANALYTICS_DB.SCH_SILVER.TBL_DP_F_OPERATION_HAUL h
+JOIN ANALYTICS_DB.SCH_SILVER.TBL_DP_F_FUEL_VOLUME f
   ON h.TRUCK_ID = f.TRUCK_ID
 """
 
-VIEW_DDL = """CREATE OR REPLACE VIEW DEV_ENT_AMMAN_DATA.SCH_GOLD.VW_TRUCK_360 AS
+VIEW_DDL = """CREATE OR REPLACE VIEW ANALYTICS_DB.SCH_GOLD.VW_TRUCK_360 AS
 SELECT t.TRUCK_NAME AS truck_name, t.TOTAL_TONNES AS total_tonnes
-FROM DEV_ENT_AMMAN_DATA.SCH_GOLD.DT_FUEL_EFFICIENCY_BY_TRUCK t
+FROM ANALYTICS_DB.SCH_GOLD.DT_FUEL_EFFICIENCY_BY_TRUCK t
 """
 
-MV_DDL = """CREATE OR REPLACE MATERIALIZED VIEW DEV_ENT_AMMAN_DATA.SCH_GOLD.MV_FLEET_STATUS_CURRENT
+MV_DDL = """CREATE OR REPLACE MATERIALIZED VIEW ANALYTICS_DB.SCH_GOLD.MV_FLEET_STATUS_CURRENT
 AS
 SELECT s.TRUCK_NAME AS truck_name
-FROM DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_FLEET_STATUS s
+FROM ANALYTICS_DB.SCH_SILVER.TBL_FLEET_STATUS s
 """
 
 
-def _asset_for_ddl(name: str, schema: str, ddl: str, table_type: str, columns: list[str], database: str = "DEV_ENT_AMMAN_DATA"):
-    key = sx.build_fqn("amman_snowflake", database, schema, name)
+def _asset_for_ddl(name: str, schema: str, ddl: str, table_type: str, columns: list[str], database: str = "ANALYTICS_DB"):
+    key = sx.build_fqn("snowflake_prod", database, schema, name)
     return {
         "asset_key": key,
         "database": database,
@@ -523,11 +523,11 @@ def test_extract_ddl_lineage_dynamic_table():
         ["TRUCK_NAME", "TOTAL_TONNES", "FUEL_LITERS"],
     )
     warnings: list[str] = []
-    edges, col_edges = sx.extract_ddl_lineage(asset, "amman_snowflake", warnings)
+    edges, col_edges = sx.extract_ddl_lineage(asset, "snowflake_prod", warnings)
     pairs = {(e["source_asset_key"], e["target_asset_key"]) for e in edges}
     assert pairs == {
-        ("amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_operation_haul", asset["asset_key"]),
-        ("amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_fuel_volume", asset["asset_key"]),
+        ("snowflake_prod.analytics_db.sch_silver.tbl_dp_f_operation_haul", asset["asset_key"]),
+        ("snowflake_prod.analytics_db.sch_silver.tbl_dp_f_fuel_volume", asset["asset_key"]),
     }
     assert all(e["edge_source"] == "snowflake_ddl" for e in edges)
     assert warnings == []
@@ -541,16 +541,16 @@ def test_extract_ddl_lineage_dynamic_table():
 
 def test_extract_ddl_lineage_view_and_materialized_view():
     view_asset = _asset_for_ddl("VW_TRUCK_360", "SCH_GOLD", VIEW_DDL, "VIEW", ["TRUCK_NAME", "TOTAL_TONNES"])
-    edges, col_edges = sx.extract_ddl_lineage(view_asset, "amman_snowflake", [])
+    edges, col_edges = sx.extract_ddl_lineage(view_asset, "snowflake_prod", [])
     assert {(e["source_asset_key"], e["target_asset_key"]) for e in edges} == {
-        ("amman_snowflake.dev_ent_amman_data.sch_gold.dt_fuel_efficiency_by_truck", view_asset["asset_key"]),
+        ("snowflake_prod.analytics_db.sch_gold.dt_fuel_efficiency_by_truck", view_asset["asset_key"]),
     }
     assert ("truck_name", "truck_name") in {(c["source_column"], c["target_column"]) for c in col_edges}
 
     mv_asset = _asset_for_ddl("MV_FLEET_STATUS_CURRENT", "SCH_GOLD", MV_DDL, "MATERIALIZED VIEW", ["TRUCK_NAME"])
-    edges2, col_edges2 = sx.extract_ddl_lineage(mv_asset, "amman_snowflake", [])
+    edges2, col_edges2 = sx.extract_ddl_lineage(mv_asset, "snowflake_prod", [])
     assert {(e["source_asset_key"], e["target_asset_key"]) for e in edges2} == {
-        ("amman_snowflake.dev_ent_amman_data.sch_silver.tbl_fleet_status", mv_asset["asset_key"]),
+        ("snowflake_prod.analytics_db.sch_silver.tbl_fleet_status", mv_asset["asset_key"]),
     }
     assert ("truck_name", "truck_name") in {(c["source_column"], c["target_column"]) for c in col_edges2}
 
@@ -558,23 +558,23 @@ def test_extract_ddl_lineage_view_and_materialized_view():
 def test_extract_ddl_lineage_invalid_sql_non_fatal():
     bad = _asset_for_ddl("VW_BROKEN", "SCH_GOLD", "CREATE VIEW X AS SELECT FROM WHERE ???", "VIEW", ["A"])
     warnings: list[str] = []
-    edges, col_edges = sx.extract_ddl_lineage(bad, "amman_snowflake", warnings)
+    edges, col_edges = sx.extract_ddl_lineage(bad, "snowflake_prod", warnings)
     assert edges == [] and col_edges == []
 
     no_body = _asset_for_ddl("VW_NOBODY", "SCH_GOLD", "CREATE VIEW X AS", "VIEW", ["A"])
-    edges2, col_edges2 = sx.extract_ddl_lineage(no_body, "amman_snowflake", warnings)
+    edges2, col_edges2 = sx.extract_ddl_lineage(no_body, "snowflake_prod", warnings)
     assert edges2 == [] and col_edges2 == []
 
     table_asset = _asset_for_ddl("TBL_BASE", "SCH_SILVER", "CREATE TABLE T (A NUMBER)", "BASE TABLE", ["A"])
-    assert sx.extract_ddl_lineage(table_asset, "amman_snowflake", warnings) == ([], [])
+    assert sx.extract_ddl_lineage(table_asset, "snowflake_prod", warnings) == ([], [])
 
 
 def test_extract_object_dependencies_secure_view():
     rows = [
-        ("DEV_ENT_AMMAN_DATA", "SCH_GOLD", "DT_FUEL_EFFICIENCY_BY_TRUCK", "DYNAMIC TABLE",
-         "DEV_ENT_AMMAN_DATA", "SCH_MART", "VW_SEC_EXECUTIVE_SUMMARY", "VIEW"),
-        ("DEV_ENT_AMMAN_DATA", "SCH_GOLD", "DT_FUEL_EFFICIENCY_BY_TRUCK", "DYNAMIC TABLE",
-         "DEV_ENT_AMMAN_DATA", "SCH_GOLD", "VW_TRUCK_360", "VIEW"),
+        ("ANALYTICS_DB", "SCH_GOLD", "DT_FUEL_EFFICIENCY_BY_TRUCK", "DYNAMIC TABLE",
+         "ANALYTICS_DB", "SCH_MART", "VW_SEC_EXECUTIVE_SUMMARY", "VIEW"),
+        ("ANALYTICS_DB", "SCH_GOLD", "DT_FUEL_EFFICIENCY_BY_TRUCK", "DYNAMIC TABLE",
+         "ANALYTICS_DB", "SCH_GOLD", "VW_TRUCK_360", "VIEW"),
     ]
     cols = [
         "referenced_database", "referenced_schema", "referenced_object_name", "referenced_object_domain",
@@ -594,12 +594,12 @@ def test_extract_object_dependencies_secure_view():
             return list(self._rows)
 
     warnings: list[str] = []
-    edges = sx.extract_object_dependencies(DepCursor(), "amman_snowflake", ["DEV_ENT_AMMAN_DATA"], warnings)
+    edges = sx.extract_object_dependencies(DepCursor(), "snowflake_prod", ["ANALYTICS_DB"], warnings)
     assert warnings == []
     targets = {(e["source_asset_key"], e["target_asset_key"], e["edge_source"]) for e in edges}
     assert (
-        "amman_snowflake.dev_ent_amman_data.sch_gold.dt_fuel_efficiency_by_truck",
-        "amman_snowflake.dev_ent_amman_data.sch_mart.vw_sec_executive_summary",
+        "snowflake_prod.analytics_db.sch_gold.dt_fuel_efficiency_by_truck",
+        "snowflake_prod.analytics_db.sch_mart.vw_sec_executive_summary",
         "snowflake_dependency",
     ) in targets
 
@@ -610,7 +610,7 @@ def test_extract_object_dependencies_secure_view():
             raise RuntimeError("Insufficient privileges")
 
     warnings2: list[str] = []
-    assert sx.extract_object_dependencies(ErrCursor(), "amman_snowflake", ["DEV_ENT_AMMAN_DATA"], warnings2) == []
+    assert sx.extract_object_dependencies(ErrCursor(), "snowflake_prod", ["ANALYTICS_DB"], warnings2) == []
     assert any("OBJECT_DEPENDENCIES unavailable" in w for w in warnings2)
 
 
@@ -666,11 +666,11 @@ def test_extract_query_history_lineage_optional(monkeypatch):
             return list(self._rows)
 
     warnings: list[str] = []
-    lineages = sx.extract_query_history_lineage(QhCursor(), {"databases_include": ["DEV_DB"]}, "amman_snowflake", warnings)
+    lineages = sx.extract_query_history_lineage(QhCursor(), {"databases_include": ["DEV_DB"]}, "snowflake_prod", warnings)
     assert len(lineages) == 1
     lin = lineages[0]
-    assert lin.target_asset_key == "amman_snowflake.dev_db.sch.t"
-    assert lin.table_edges == [{"source_asset_key": "amman_snowflake.dev_db.sch.src", "target_asset_key": "amman_snowflake.dev_db.sch.t"}]
+    assert lin.target_asset_key == "snowflake_prod.dev_db.sch.t"
+    assert lin.table_edges == [{"source_asset_key": "snowflake_prod.dev_db.sch.src", "target_asset_key": "snowflake_prod.dev_db.sch.t"}]
     assert warnings == []
 
 
@@ -698,7 +698,7 @@ def test_query_history_sql_is_executed_without_percent_params():
     assert warnings == []
 
 
-DYNAMIC_CTE_DDL = """create or replace dynamic table DEV_ENT_AMMAN_DATA.SCH_GOLD.DT_FUEL_EFFICIENCY_BY_TRUCK(
+DYNAMIC_CTE_DDL = """create or replace dynamic table ANALYTICS_DB.SCH_GOLD.DT_FUEL_EFFICIENCY_BY_TRUCK(
 \tSHIFT_DATE,
 \tTRUCK_NAME,
 \tTOTAL_TONNES
@@ -707,7 +707,7 @@ DYNAMIC_CTE_DDL = """create or replace dynamic table DEV_ENT_AMMAN_DATA.SCH_GOLD
  as
 WITH haul AS (
     SELECT SHIFT_DATE, TRUCK_NAME, SUM(TONS) AS TOTAL_TONS
-    FROM DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_DP_F_OPERATION_HAUL
+    FROM ANALYTICS_DB.SCH_SILVER.TBL_DP_F_OPERATION_HAUL
     GROUP BY SHIFT_DATE, TRUCK_NAME
 )
 SELECT
@@ -732,9 +732,9 @@ def test_extract_ddl_lineage_dynamic_table_with_cte_and_column_list():
         ["SHIFT_DATE", "TRUCK_NAME", "TOTAL_TONNES"],
     )
     warnings: list[str] = []
-    edges, col_edges = sx.extract_ddl_lineage(asset, "amman_snowflake", warnings)
+    edges, col_edges = sx.extract_ddl_lineage(asset, "snowflake_prod", warnings)
     assert {(e["source_asset_key"], e["target_asset_key"]) for e in edges} == {
-        ("amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_operation_haul", asset["asset_key"]),
+        ("snowflake_prod.analytics_db.sch_silver.tbl_dp_f_operation_haul", asset["asset_key"]),
     }
     assert warnings == []
     pairs = {(c["source_column"], c["target_column"]) for c in col_edges}
@@ -745,14 +745,14 @@ def test_extract_ddl_lineage_dynamic_table_with_cte_and_column_list():
 def test_extract_object_dependencies_filters_scope_and_invalid_identifiers():
     rows = [
         # in-scope valid
-        ("DEV_ENT_AMMAN_DATA", "SCH_GOLD", "DT_FUEL_EFFICIENCY_BY_TRUCK", "DYNAMIC TABLE",
-         "DEV_ENT_AMMAN_DATA", "SCH_GOLD", "VW_SEC_EXECUTIVE_SUMMARY", "VIEW"),
+        ("ANALYTICS_DB", "SCH_GOLD", "DT_FUEL_EFFICIENCY_BY_TRUCK", "DYNAMIC TABLE",
+         "ANALYTICS_DB", "SCH_GOLD", "VW_SEC_EXECUTIVE_SUMMARY", "VIEW"),
         # out-of-scope database
         ("SNOWFLAKE", "ACCOUNT_USAGE", "TASK_VERSIONS", "TABLE",
-         "DEV_ENT_AMMAN_DATA", "SCH_UTILITY", "OPS_SNOW_DOMAIN_TASKS", "VIEW"),
+         "ANALYTICS_DB", "SCH_UTILITY", "OPS_SNOW_DOMAIN_TASKS", "VIEW"),
         # internal system-named object (invalid identifier)
-        ("DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_DP_F_OPERATION_HAUL", "TABLE",
-         "DEV_ENT_AMMAN_DATA", "SCH_SILVER", "/3734315245\\/1050\\IDX_MV_", "MATERIALIZED VIEW"),
+        ("ANALYTICS_DB", "SCH_SILVER", "TBL_DP_F_OPERATION_HAUL", "TABLE",
+         "ANALYTICS_DB", "SCH_SILVER", "/3734315245\\/1050\\IDX_MV_", "MATERIALIZED VIEW"),
     ]
     cols = [
         "referenced_database", "referenced_schema", "referenced_object_name", "referenced_object_domain",
@@ -771,10 +771,10 @@ def test_extract_object_dependencies_filters_scope_and_invalid_identifiers():
             return list(self._rows)
 
     warnings: list[str] = []
-    edges = sx.extract_object_dependencies(Cur(), "amman_snowflake", ["DEV_ENT_AMMAN_DATA"], warnings)
+    edges = sx.extract_object_dependencies(Cur(), "snowflake_prod", ["ANALYTICS_DB"], warnings)
     assert [(e["source_asset_key"], e["target_asset_key"]) for e in edges] == [
-        ("amman_snowflake.dev_ent_amman_data.sch_gold.dt_fuel_efficiency_by_truck",
-         "amman_snowflake.dev_ent_amman_data.sch_gold.vw_sec_executive_summary"),
+        ("snowflake_prod.analytics_db.sch_gold.dt_fuel_efficiency_by_truck",
+         "snowflake_prod.analytics_db.sch_gold.vw_sec_executive_summary"),
     ]
 
 
@@ -841,11 +841,11 @@ def test_parse_query_history_rows_dedupes_and_keeps_edge():
         {"query_id": "q1", "query_text": "CREATE TABLE DEV_DB.SCH.T AS SELECT ID FROM DEV_DB.SCH.SRC",
          "start_time": None, "database_name": "DEV_DB", "schema_name": "SCH"},
     ]
-    lins = sx.parse_query_history_rows(rows, "amman_snowflake", workers=1)
+    lins = sx.parse_query_history_rows(rows, "snowflake_prod", workers=1)
     assert len(lins) == 1
-    assert lins[0].target_asset_key == "amman_snowflake.dev_db.sch.t"
-    assert lins[0].table_edges == [{"source_asset_key": "amman_snowflake.dev_db.sch.src",
-                                    "target_asset_key": "amman_snowflake.dev_db.sch.t"}]
+    assert lins[0].target_asset_key == "snowflake_prod.dev_db.sch.t"
+    assert lins[0].table_edges == [{"source_asset_key": "snowflake_prod.dev_db.sch.src",
+                                    "target_asset_key": "snowflake_prod.dev_db.sch.t"}]
 
 
 def test_build_query_events_batches_queries():
@@ -1025,42 +1025,42 @@ def test_is_tmp_name_filter():
 
 def test_get_lineage_row_filtering():
     base = {
-        "source_object_database": "DEV_ENT_AMMAN_DATA", "source_object_schema": "SCH_BRONZE",
+        "source_object_database": "ANALYTICS_DB", "source_object_schema": "SCH_BRONZE",
         "source_object_name": "STG_SHIFT_GPS", "source_object_domain": "TABLE",
-        "target_object_database": "DEV_ENT_AMMAN_DATA", "target_object_schema": "SCH_SILVER",
+        "target_object_database": "ANALYTICS_DB", "target_object_schema": "SCH_SILVER",
         "target_object_name": "TBL_DP_F_GPS_SEC", "target_object_domain": "TABLE",
         "distance": 1,
     }
-    te, ce = sx._get_lineage_row_to_edge(base, service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"})
+    te, ce = sx._get_lineage_row_to_edge(base, service_name="snowflake_prod", db_scope={"ANALYTICS_DB"})
     assert te == {
-        "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_bronze.stg_shift_gps",
-        "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_gps_sec",
+        "source_asset_key": "snowflake_prod.analytics_db.sch_bronze.stg_shift_gps",
+        "target_asset_key": "snowflake_prod.analytics_db.sch_silver.tbl_dp_f_gps_sec",
         "edge_source": "snowflake_get_lineage",
     }
     assert ce is None
 
     # Column-level row (both column names present).
     col = dict(base, source_column_name="LAT", target_column_name="LATITUDES")
-    _, ce = sx._get_lineage_row_to_edge(col, service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"})
+    _, ce = sx._get_lineage_row_to_edge(col, service_name="snowflake_prod", db_scope={"ANALYTICS_DB"})
     assert ce["source_column"] == "lat" and ce["target_column"] == "latitudes"
     assert ce["edge_source"] == "snowflake_get_lineage"
 
     # Transitive rows (DISTANCE > 1) are not direct edges.
-    assert sx._get_lineage_row_to_edge(dict(base, distance=2), service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+    assert sx._get_lineage_row_to_edge(dict(base, distance=2), service_name="snowflake_prod", db_scope={"ANALYTICS_DB"}) == (None, None)
 
     # Out-of-scope database dropped.
-    assert sx._get_lineage_row_to_edge(dict(base, source_object_database="ENT_AMMAN_DATA"), service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+    assert sx._get_lineage_row_to_edge(dict(base, source_object_database="ENT_DEMO_DATA"), service_name="snowflake_prod", db_scope={"ANALYTICS_DB"}) == (None, None)
 
     # MASKED (***) target dropped.
-    assert sx._get_lineage_row_to_edge(dict(base, target_object_database="***", target_object_schema="***", target_object_name="***"), service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+    assert sx._get_lineage_row_to_edge(dict(base, target_object_database="***", target_object_schema="***", target_object_name="***"), service_name="snowflake_prod", db_scope={"ANALYTICS_DB"}) == (None, None)
 
     # Temporary target dropped.
-    assert sx._get_lineage_row_to_edge(dict(base, target_object_name="TBL_DP_F_GPS_SEC__dbt_tmp"), service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+    assert sx._get_lineage_row_to_edge(dict(base, target_object_name="TBL_DP_F_GPS_SEC__dbt_tmp"), service_name="snowflake_prod", db_scope={"ANALYTICS_DB"}) == (None, None)
 
     # Self edge dropped.
     same = dict(base, source_object_database=base["target_object_database"], source_object_schema=base["target_object_schema"],
                 source_object_name=base["target_object_name"])
-    assert sx._get_lineage_row_to_edge(same, service_name="amman_snowflake", db_scope={"DEV_ENT_AMMAN_DATA"}) == (None, None)
+    assert sx._get_lineage_row_to_edge(same, service_name="snowflake_prod", db_scope={"ANALYTICS_DB"}) == (None, None)
 
 
 def test_fetch_get_lineage_sql_shape():
@@ -1077,11 +1077,11 @@ def test_fetch_get_lineage_sql_shape():
             return list(self._rows)
 
     cur = Cap()
-    rows = sx._fetch_get_lineage(cur, "DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_SHIFT_GPS", "TABLE", direction="UPSTREAM", max_distance=10)
+    rows = sx._fetch_get_lineage(cur, "ANALYTICS_DB.SCH_BRONZE.STG_SHIFT_GPS", "TABLE", direction="UPSTREAM", max_distance=10)
     assert rows == [{"source_object_name": "STG_SHIFT_GPS"}]
     up = cur.sql.upper()
     assert "SNOWFLAKE.CORE.GET_LINEAGE(" in up
-    assert "OBJECT_NAME => 'DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_SHIFT_GPS'" in up
+    assert "OBJECT_NAME => 'ANALYTICS_DB.SCH_BRONZE.STG_SHIFT_GPS'" in up
     assert "OBJECT_DOMAIN => 'TABLE'" in up
     assert "DIRECTION => 'UPSTREAM'" in up
     assert "MAX_DISTANCE => 10" in up
@@ -1090,12 +1090,12 @@ def test_fetch_get_lineage_sql_shape():
 def test_extract_get_lineage_for_objects_table_and_column(monkeypatch):
     """GET_LINEAGE table + column calls, parallelism and tmp/scope filtering."""
     objects = [
-        {"database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_BRONZE", "name": "STG_SHIFT_GPS", "columns": {}},
-        {"database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_SILVER", "name": "TBL_DP_F_GPS_SEC", "columns": {"LAT": {}, "LON": {}}},
+        {"database": "ANALYTICS_DB", "schema": "SCH_BRONZE", "name": "STG_SHIFT_GPS", "columns": {}},
+        {"database": "ANALYTICS_DB", "schema": "SCH_SILVER", "name": "TBL_DP_F_GPS_SEC", "columns": {"LAT": {}, "LON": {}}},
     ]
     row_up = {
-        "source_object_database": "DEV_ENT_AMMAN_DATA", "source_object_schema": "SCH_BRONZE", "source_object_name": "STG_SHIFT_GPS",
-        "target_object_database": "DEV_ENT_AMMAN_DATA", "target_object_schema": "SCH_SILVER", "target_object_name": "TBL_DP_F_GPS_SEC",
+        "source_object_database": "ANALYTICS_DB", "source_object_schema": "SCH_BRONZE", "source_object_name": "STG_SHIFT_GPS",
+        "target_object_database": "ANALYTICS_DB", "target_object_schema": "SCH_SILVER", "target_object_name": "TBL_DP_F_GPS_SEC",
         "distance": 1,
     }
     row_col = dict(row_up, source_column_name="LAT", target_column_name="LATITUDES")
@@ -1126,9 +1126,9 @@ def test_extract_get_lineage_for_objects_table_and_column(monkeypatch):
         def close(self):
             self.closed = True
 
-    cfg = {"include_get_lineage": True, "include_get_lineage_column": True, "databases_include": ["DEV_ENT_AMMAN_DATA"]}
+    cfg = {"include_get_lineage": True, "include_get_lineage_column": True, "databases_include": ["ANALYTICS_DB"]}
     t_edges, c_edges, done = sx.extract_get_lineage_for_objects(
-        cfg, objects, "amman_snowflake", [], connection_factory=lambda: FakeConn(),
+        cfg, objects, "snowflake_prod", [], connection_factory=lambda: FakeConn(),
     )
     assert done == 2
     # Table calls: 1 per object × 2 directions = 4; column calls: 2 columns × 2 directions = 4.
@@ -1138,23 +1138,23 @@ def test_extract_get_lineage_for_objects_table_and_column(monkeypatch):
     assert len(col_calls) == 4
     # Table edges deduped to one distinct edge even though each object reports both directions.
     assert {(e["source_asset_key"], e["target_asset_key"]) for e in t_edges} == {
-        ("amman_snowflake.dev_ent_amman_data.sch_bronze.stg_shift_gps",
-         "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_gps_sec")
+        ("snowflake_prod.analytics_db.sch_bronze.stg_shift_gps",
+         "snowflake_prod.analytics_db.sch_silver.tbl_dp_f_gps_sec")
     }
     assert any(c["source_column"] == "lat" and c["target_column"] == "latitudes" for c in c_edges)
 
     # Column calls are skipped unless explicitly enabled; max_columns caps them.
     calls.clear()
-    cfg2 = {"include_get_lineage": True, "databases_include": ["DEV_ENT_AMMAN_DATA"]}
-    t2, c2, _ = sx.extract_get_lineage_for_objects(cfg2, objects, "amman_snowflake", [], connection_factory=lambda: FakeConn())
+    cfg2 = {"include_get_lineage": True, "databases_include": ["ANALYTICS_DB"]}
+    t2, c2, _ = sx.extract_get_lineage_for_objects(cfg2, objects, "snowflake_prod", [], connection_factory=lambda: FakeConn())
     assert all("OBJECT_DOMAIN => 'COLUMN'" not in c for c in calls)
     assert c2 == []
 
     calls.clear()
     cfg3 = {"include_get_lineage": True, "include_get_lineage_column": True, "get_lineage_max_columns": 1,
-            "databases_include": ["DEV_ENT_AMMAN_DATA"]}
+            "databases_include": ["ANALYTICS_DB"]}
     warnings3: list[str] = []
-    sx.extract_get_lineage_for_objects(cfg3, objects, "amman_snowflake", warnings3, connection_factory=lambda: FakeConn())
+    sx.extract_get_lineage_for_objects(cfg3, objects, "snowflake_prod", warnings3, connection_factory=lambda: FakeConn())
     assert len([c for c in calls if "OBJECT_DOMAIN => 'COLUMN'" in c]) == 2  # one column × two directions
     assert any("capped" in w for w in warnings3)
 
@@ -1167,14 +1167,14 @@ def test_query_history_parser_skips_tmp_target():
         query_text="CREATE TABLE DEV_DB.SCH.TBL_X__DBT_TMP AS SELECT ID FROM DEV_DB.SCH.SRC",
         dialect="snowflake", default_database="DEV_DB", default_schema="SCH",
     )
-    assert parse_query_record(rec, default_platform="amman_snowflake") is None
+    assert parse_query_record(rec, default_platform="snowflake_prod") is None
     # Upstream temp table is ignored but the real query still yields lineage.
     rec2 = QueryRecord(
         query_id="q-ok",
         query_text="INSERT INTO DEV_DB.SCH.TBL_T SELECT ID FROM DEV_DB.SCH.TBL_X__DBT_TMP",
         dialect="snowflake", default_database="DEV_DB", default_schema="SCH",
     )
-    lin = parse_query_record(rec2, default_platform="amman_snowflake")
+    lin = parse_query_record(rec2, default_platform="snowflake_prod")
     assert lin is not None
     assert lin.table_edges == []
 
@@ -1204,7 +1204,7 @@ def test_get_lineage_phase_checkpointed_in_stateful_run(tmp_path, monkeypatch):
     # Checkpoint already finished metadata; get_lineage cursor is at object index 1 of 2.
     def _obj(schema: str, name: str) -> dict:
         return {
-            "database": "DEV_ENT_AMMAN_DATA", "schema": schema, "name": name,
+            "database": "ANALYTICS_DB", "schema": schema, "name": name,
             "table_type": "BASE TABLE", "columns": {}, "pk": [], "fk": {}, "tags": [],
             "comment": "", "row_count": None, "bytes": None, "created_at": "", "last_altered_at": "",
             "ddl": "", "owner": "", "clustering_key": "", "retention_time": None,
@@ -1226,8 +1226,8 @@ def test_get_lineage_phase_checkpointed_in_stateful_run(tmp_path, monkeypatch):
     ckpt.save_json("sf-gl-1", "get_lineage.json", {
         "next_index": 1,
         "table_edges": [{
-            "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_bronze.stg_shift_gps",
-            "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_dp_f_gps_sec",
+            "source_asset_key": "snowflake_prod.analytics_db.sch_bronze.stg_shift_gps",
+            "target_asset_key": "snowflake_prod.analytics_db.sch_silver.tbl_dp_f_gps_sec",
             "edge_source": "snowflake_get_lineage",
         }],
         "column_edges": [],
@@ -1241,12 +1241,12 @@ def test_get_lineage_phase_checkpointed_in_stateful_run(tmp_path, monkeypatch):
 
         def execute(self, sql, params=None):
             queried.append(sql)
-            if "OBJECT_SILVER" in sql or "TBL_DP_F_GPS_SEC" in sql or "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_DP_F_GPS_SEC" in sql:
+            if "OBJECT_SILVER" in sql or "TBL_DP_F_GPS_SEC" in sql or "ANALYTICS_DB.SCH_SILVER.TBL_DP_F_GPS_SEC" in sql:
                 cols = ["source_object_database", "source_object_schema", "source_object_name",
                         "target_object_database", "target_object_schema", "target_object_name", "distance"]
                 self.description = [(c,) for c in cols]
-                self._rows = [("DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_DP_F_GPS_SEC",
-                               "DEV_ENT_AMMAN_DATA", "SCH_GOLD", "V_GOLD_DAILY", 1)]
+                self._rows = [("ANALYTICS_DB", "SCH_SILVER", "TBL_DP_F_GPS_SEC",
+                               "ANALYTICS_DB", "SCH_GOLD", "V_GOLD_DAILY", 1)]
             else:
                 self.description = None
                 self._rows = []
@@ -1290,9 +1290,9 @@ def test_get_lineage_phase_checkpointed_in_stateful_run(tmp_path, monkeypatch):
         url = f"http://127.0.0.1:{api.server_address[1]}"
         monkeypatch.setenv("INGESTION_API_URL", url)
         code, summary = run_ingest_snowflake({
-            "run_id": "sf-gl-1", "service_id": "svc-id", "service_name": "amman_snowflake",
+            "run_id": "sf-gl-1", "service_id": "svc-id", "service_name": "snowflake_prod",
             "connection_config": {
-                "databases_include": ["DEV_ENT_AMMAN_DATA"],
+                "databases_include": ["ANALYTICS_DB"],
                 "include_get_lineage": True,
                 "include_query_history": True,
                 "include_ddl": False, "include_object_tags": False,
@@ -1468,16 +1468,16 @@ def test_fetch_access_history_sql_and_parse_native_edges():
             {"objectName": "DEV_DB.SCH_SILVER.TBL_X", "columns": [{"columnName": "LAT"}]},
         ],
     }]
-    table_edges, col_edges = sx.parse_access_history_rows(rows, "amman_snowflake", db_scope={"DEV_DB"})
+    table_edges, col_edges = sx.parse_access_history_rows(rows, "snowflake_prod", db_scope={"DEV_DB"})
     assert table_edges == [{
-        "source_asset_key": "amman_snowflake.dev_db.sch_bronze.stg_x",
-        "target_asset_key": "amman_snowflake.dev_db.sch_silver.tbl_x",
+        "source_asset_key": "snowflake_prod.dev_db.sch_bronze.stg_x",
+        "target_asset_key": "snowflake_prod.dev_db.sch_silver.tbl_x",
         "edge_source": "snowflake_access_history",
     }]
     assert col_edges == [{
-        "source_asset_key": "amman_snowflake.dev_db.sch_bronze.stg_x",
+        "source_asset_key": "snowflake_prod.dev_db.sch_bronze.stg_x",
         "source_column": "lat",
-        "target_asset_key": "amman_snowflake.dev_db.sch_silver.tbl_x",
+        "target_asset_key": "snowflake_prod.dev_db.sch_silver.tbl_x",
         "target_column": "lat",
         "transform": "Native",
         "edge_source": "snowflake_access_history",
@@ -1553,14 +1553,14 @@ def test_fetch_access_history_edges_pushdown_sql_and_filtering():
             assert params is None and "%s" not in sql
             self.description = [(c,) for c in ["src_obj", "src_col", "tgt_obj", "tgt_col"]]
             self._rows = [
-                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
-                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A", "AMT", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "TOTAL_AMT"),
+                ("ANALYTICS_DB.SCH_BRONZE.STG_A", "ID", "ANALYTICS_DB.SCH_SILVER.TBL_A", "ID"),
+                ("ANALYTICS_DB.SCH_BRONZE.STG_A", "AMT", "ANALYTICS_DB.SCH_SILVER.TBL_A", "TOTAL_AMT"),
                 # Duplicate should dedupe cleanly
-                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
+                ("ANALYTICS_DB.SCH_BRONZE.STG_A", "ID", "ANALYTICS_DB.SCH_SILVER.TBL_A", "ID"),
                 # Tmp / masked / self-loop rows must be filtered out
-                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A__DBT_TMP", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
-                ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_A", "***", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
-                ("DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_A", "ID"),
+                ("ANALYTICS_DB.SCH_BRONZE.STG_A__DBT_TMP", "ID", "ANALYTICS_DB.SCH_SILVER.TBL_A", "ID"),
+                ("ANALYTICS_DB.SCH_BRONZE.STG_A", "***", "ANALYTICS_DB.SCH_SILVER.TBL_A", "ID"),
+                ("ANALYTICS_DB.SCH_SILVER.TBL_A", "ID", "ANALYTICS_DB.SCH_SILVER.TBL_A", "ID"),
             ]
 
         def fetchall(self):
@@ -1570,16 +1570,16 @@ def test_fetch_access_history_edges_pushdown_sql_and_filtering():
     ws = datetime(2026, 11, 30, 0, 0, tzinfo=timezone.utc)
     we = datetime(2026, 12, 30, 0, 0, tzinfo=timezone.utc)
     t_edges, c_edges = sx.fetch_access_history_edges_pushdown(
-        cur, ["DEV_ENT_AMMAN_DATA"], window_start=ws, window_end=we, service_name="amman_snowflake"
+        cur, ["ANALYTICS_DB"], window_start=ws, window_end=we, service_name="snowflake_prod"
     )
     up = cur.sql.upper()
     assert "LATERAL FLATTEN" in up
     assert "DIRECTSOURCES" in up and "BASESOURCES" in up
-    assert '"DEV_ENT_AMMAN_DATA".INFORMATION_SCHEMA.TABLES' in up
+    assert '"ANALYTICS_DB".INFORMATION_SCHEMA.TABLES' in up
     assert "SELECT DISTINCT" in up
     assert t_edges == [{
-        "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_bronze.stg_a",
-        "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_a",
+        "source_asset_key": "snowflake_prod.analytics_db.sch_bronze.stg_a",
+        "target_asset_key": "snowflake_prod.analytics_db.sch_silver.tbl_a",
         "edge_source": "snowflake_access_history",
     }]
     assert len(c_edges) == 2
@@ -1601,13 +1601,13 @@ def test_stateful_run_merges_and_ships_access_history_pushdown_edges(tmp_path, m
 
     objects = [
         {
-            "database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_BRONZE", "name": "STG_SRC",
+            "database": "ANALYTICS_DB", "schema": "SCH_BRONZE", "name": "STG_SRC",
             "table_type": "BASE TABLE", "columns": {"id": {"name": "id", "data_type": "NUMBER", "ordinal_position": 1, "is_nullable": False, "default_value": None, "comment": ""}}, "pk": [], "fk": {}, "tags": [],
             "comment": "", "row_count": None, "bytes": None, "created_at": "", "last_altered_at": "",
             "ddl": "", "owner": "", "clustering_key": "", "retention_time": None,
         },
         {
-            "database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_SILVER", "name": "TBL_TGT",
+            "database": "ANALYTICS_DB", "schema": "SCH_SILVER", "name": "TBL_TGT",
             "table_type": "BASE TABLE", "columns": {"id": {"name": "id", "data_type": "NUMBER", "ordinal_position": 1, "is_nullable": False, "default_value": None, "comment": ""}}, "pk": [], "fk": {}, "tags": [],
             "comment": "", "row_count": None, "bytes": None, "created_at": "", "last_altered_at": "",
             "ddl": "", "owner": "", "clustering_key": "", "retention_time": None,
@@ -1630,7 +1630,7 @@ def test_stateful_run_merges_and_ships_access_history_pushdown_edges(tmp_path, m
             if "ACCESS_HISTORY" in sql.upper():
                 self.description = [(c,) for c in ["src_obj", "src_col", "tgt_obj", "tgt_col"]]
                 self._rows = [
-                    ("DEV_ENT_AMMAN_DATA.SCH_BRONZE.STG_SRC", "ID", "DEV_ENT_AMMAN_DATA.SCH_SILVER.TBL_TGT", "ID"),
+                    ("ANALYTICS_DB.SCH_BRONZE.STG_SRC", "ID", "ANALYTICS_DB.SCH_SILVER.TBL_TGT", "ID"),
                 ]
             else:
                 self.description = None
@@ -1674,9 +1674,9 @@ def test_stateful_run_merges_and_ships_access_history_pushdown_edges(tmp_path, m
     try:
         url = f"http://127.0.0.1:{api.server_address[1]}"
         code, summary = sx.run_ingest_snowflake({
-            "run_id": "sf-ah-1", "service_id": "svc-id", "service_name": "amman_snowflake",
+            "run_id": "sf-ah-1", "service_id": "svc-id", "service_name": "snowflake_prod",
             "connection_config": {
-                "databases_include": ["DEV_ENT_AMMAN_DATA"],
+                "databases_include": ["ANALYTICS_DB"],
                 "include_access_history": True,
                 "include_query_history": False,
                 "include_ddl": False, "include_object_tags": False,
@@ -1765,30 +1765,30 @@ def test_build_snowflake_lineage_drops_inaccessible_object_dependency_stubs():
     scanned DB must be dropped so ghost stub assets (0 columns) are not created."""
     assets = [
         {
-            "asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_a",
-            "database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_SILVER", "name": "TBL_A",
+            "asset_key": "snowflake_prod.analytics_db.sch_silver.tbl_a",
+            "database": "ANALYTICS_DB", "schema": "SCH_SILVER", "name": "TBL_A",
             "table_type": "BASE TABLE", "ddl": "", "columns": [],
         },
         {
-            "asset_key": "amman_snowflake.dev_ent_amman_data.sch_gold.vw_b",
-            "database": "DEV_ENT_AMMAN_DATA", "schema": "SCH_GOLD", "name": "VW_B",
+            "asset_key": "snowflake_prod.analytics_db.sch_gold.vw_b",
+            "database": "ANALYTICS_DB", "schema": "SCH_GOLD", "name": "VW_B",
             "table_type": "VIEW", "ddl": "", "columns": [],
         },
     ]
     dep_edges = [
         # Valid edge between two accessible objects in scanned DB -> kept
         {
-            "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_a",
-            "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_gold.vw_b",
+            "source_asset_key": "snowflake_prod.analytics_db.sch_silver.tbl_a",
+            "target_asset_key": "snowflake_prod.analytics_db.sch_gold.vw_b",
             "edge_source": "snowflake_dependency",
         },
         # Ghost target in same scanned DB not present in INFORMATION_SCHEMA.TABLES -> dropped
         {
-            "source_asset_key": "amman_snowflake.dev_ent_amman_data.sch_silver.tbl_a",
-            "target_asset_key": "amman_snowflake.dev_ent_amman_data.sch_data_marketplace_poc.v_quality",
+            "source_asset_key": "snowflake_prod.analytics_db.sch_silver.tbl_a",
+            "target_asset_key": "snowflake_prod.analytics_db.sch_data_marketplace_poc.v_quality",
             "edge_source": "snowflake_dependency",
         },
     ]
-    edges, _ = sx.build_snowflake_lineage(assets, "amman_snowflake", dep_edges, [])
+    edges, _ = sx.build_snowflake_lineage(assets, "snowflake_prod", dep_edges, [])
     assert len(edges) == 1
     assert edges[0]["target_asset_key"].endswith(".sch_gold.vw_b")

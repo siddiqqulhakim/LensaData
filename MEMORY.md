@@ -212,4 +212,4 @@ cmp -s api/ingestion-schema.json backend/internal/httpapi/schema/ingestion-schem
 5. **Uploads volume permissions**: Dockerfiles create `/data/uploads` owned by uid `10001` (`appuser`) before `USER appuser` so non-root containers can write uploads/checkpoints.
 6. **Frontend ESLint & performance**: keep `npm run lint` at **0 errors, 0 warnings** (keep non-component helpers/hooks out of `.tsx` component files); never add `key={location.pathname}` to `<main>` (breaks tab state on `/table/:fqn/:tab` and `/marketplace/:slug/:tab`); keep heavy views (`LineageFlowExplorer`, `QualityExplorer`, drawers, routes) lazy-loaded.
 7. **Nuke cleanup**: `NukeAssetsTx` (`backend/internal/httpapi/nuke.go`) must be updated whenever a new operational table is added in a migration.
-8. **Remaining roadmap items**: Real OIDC/SSO (M4, `/auth/callback`) and fine-grained RBAC segregation (M5) — see `AMMAN_REQUIREMENTS/`.
+8. **Remaining roadmap items**: Real OIDC/SSO (`/auth/callback`) and fine-grained RBAC segregation.

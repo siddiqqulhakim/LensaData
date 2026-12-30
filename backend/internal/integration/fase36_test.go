@@ -422,27 +422,27 @@ func TestFase38_ByFQNAndExploreFilters(t *testing.T) {
 	viewer := env.login("viewer@lensadata.local")
 	ctx := context.Background()
 	t.Cleanup(func() {
-		_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key IN ('amman_snowflake.test_db.test_sch.tbl_fqn','amman_snowflake.test_db.test_sch.fv_test$1','amman_snowflake.test_db.test_sch.tbl_q')`)
+		_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key IN ('snowflake_prod.test_db.test_sch.tbl_fqn','snowflake_prod.test_db.test_sch.fv_test$1','snowflake_prod.test_db.test_sch.tbl_q')`)
 		_, _ = env.pool.Exec(ctx, `DELETE FROM ingestion_runs WHERE run_id IN ('dbt-test-f38-fqn','dbt-test-f38-quality')`)
 	})
 
 	asset := map[string]any{
-		"asset_key": "amman_snowflake.test_db.test_sch.tbl_fqn", "platform": "snowflake", "database": "TEST_DB",
+		"asset_key": "snowflake_prod.test_db.test_sch.tbl_fqn", "platform": "snowflake", "database": "TEST_DB",
 		"schema": "TEST_SCH", "name": "TBL_FQN", "asset_type": "model", "domain_slug": "mining",
 		"meta": map[string]any{"data_product": "DP-FQN-TEST", "data_owner": "owner@lensadata.local"},
 	}
 	dollarAsset := map[string]any{
-		"asset_key": "amman_snowflake.test_db.test_sch.fv_test$1", "platform": "snowflake", "database": "TEST_DB",
+		"asset_key": "snowflake_prod.test_db.test_sch.fv_test$1", "platform": "snowflake", "database": "TEST_DB",
 		"schema": "TEST_SCH", "name": "FV_TEST$1", "asset_type": "table", "domain_slug": "mining",
 	}
 	if code, body := ingestDbt(env, dbtBatch("dbt-test-f38-fqn", 0, 1, true, []map[string]any{asset, dollarAsset}, nil)); code != http.StatusAccepted {
 		t.Fatalf("ingest: %d %v", code, body)
 	}
 	var assetID string
-	_ = env.pool.QueryRow(ctx, `SELECT id::text FROM catalog_assets WHERE asset_key='amman_snowflake.test_db.test_sch.tbl_fqn'`).Scan(&assetID)
+	_ = env.pool.QueryRow(ctx, `SELECT id::text FROM catalog_assets WHERE asset_key='snowflake_prod.test_db.test_sch.tbl_fqn'`).Scan(&assetID)
 
 	// by-fqn exact + case-insensitive
-	for _, fqn := range []string{"amman_snowflake.test_db.test_sch.tbl_fqn", "AMMAN_SNOWFLAKE.TEST_DB.TEST_SCH.TBL_FQN"} {
+	for _, fqn := range []string{"snowflake_prod.test_db.test_sch.tbl_fqn", "SNOWFLAKE_PROD.TEST_DB.TEST_SCH.TBL_FQN"} {
 		rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/"+fqn, nil, viewer, nil)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("by-fqn %s: %d %s", fqn, rec.Code, rec.Body.String())
@@ -455,33 +455,33 @@ func TestFase38_ByFQNAndExploreFilters(t *testing.T) {
 			} `json:"asset"`
 		}
 		_ = json.Unmarshal(rec.Body.Bytes(), &out)
-		if out.Asset.ID != assetID || out.Asset.FQN != "amman_snowflake.test_db.test_sch.tbl_fqn" || out.Asset.Service != "amman_snowflake" {
+		if out.Asset.ID != assetID || out.Asset.FQN != "snowflake_prod.test_db.test_sch.tbl_fqn" || out.Asset.Service != "snowflake_prod" {
 			t.Fatalf("by-fqn payload = %+v", out.Asset)
 		}
 	}
 	// URL-encoded '$' (%24) in FQN (e.g. Snowflake Feature Views like fv_spo_refined_12h$1)
-	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/amman_snowflake.test_db.test_sch.fv_test%241", nil, viewer, nil); rec.Code != http.StatusOK {
+	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/snowflake_prod.test_db.test_sch.fv_test%241", nil, viewer, nil); rec.Code != http.StatusOK {
 		t.Fatalf("by-fqn %%24 encoded: %d %s", rec.Code, rec.Body.String())
 	}
 	// invalid FQN and missing
 	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/not-an-fqn", nil, viewer, nil); rec.Code != http.StatusBadRequest {
 		t.Fatalf("invalid fqn: %d, want 400", rec.Code)
 	}
-	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/amman_snowflake.db.sch.nope", nil, viewer, nil); rec.Code != http.StatusNotFound {
+	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/snowflake_prod.db.sch.nope", nil, viewer, nil); rec.Code != http.StatusNotFound {
 		t.Fatalf("missing fqn: %d, want 404", rec.Code)
 	}
 	// steward (mining) may read mining asset by FQN
 	steward := env.login("steward@lensadata.local")
-	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/amman_snowflake.test_db.test_sch.tbl_fqn", nil, steward, nil); rec.Code != http.StatusOK {
+	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/snowflake_prod.test_db.test_sch.tbl_fqn", nil, steward, nil); rec.Code != http.StatusOK {
 		t.Fatalf("steward by-fqn: %d", rec.Code)
 	}
 	// norole 403
 	norole := env.login("norole@lensadata.local")
-	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/amman_snowflake.test_db.test_sch.tbl_fqn", nil, norole, nil); rec.Code != http.StatusForbidden {
+	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/snowflake_prod.test_db.test_sch.tbl_fqn", nil, norole, nil); rec.Code != http.StatusForbidden {
 		t.Fatalf("norole by-fqn: %d, want 403", rec.Code)
 	}
 	// explore filters
-	rec := env.do(http.MethodGet, "/api/v1/catalog/assets?service=amman_snowflake&database=TEST_DB&schema=TEST_SCH&q=tbl_fqn", nil, admin, nil)
+	rec := env.do(http.MethodGet, "/api/v1/catalog/assets?service=snowflake_prod&database=TEST_DB&schema=TEST_SCH&q=tbl_fqn", nil, admin, nil)
 	var list struct {
 		Total  int `json:"total"`
 		Assets []struct {
@@ -491,10 +491,10 @@ func TestFase38_ByFQNAndExploreFilters(t *testing.T) {
 		} `json:"assets"`
 	}
 	_ = json.Unmarshal(rec.Body.Bytes(), &list)
-	if list.Total != 1 || len(list.Assets) != 1 || list.Assets[0].FQN != "amman_snowflake.test_db.test_sch.tbl_fqn" || list.Assets[0].Service != "amman_snowflake" {
+	if list.Total != 1 || len(list.Assets) != 1 || list.Assets[0].FQN != "snowflake_prod.test_db.test_sch.tbl_fqn" || list.Assets[0].Service != "snowflake_prod" {
 		t.Fatalf("explore filters = %+v", list)
 	}
-	rec = env.do(http.MethodGet, "/api/v1/catalog/assets?data_product=DP-FQN-TEST&service=amman_snowflake", nil, admin, nil)
+	rec = env.do(http.MethodGet, "/api/v1/catalog/assets?data_product=DP-FQN-TEST&service=snowflake_prod", nil, admin, nil)
 	_ = json.Unmarshal(rec.Body.Bytes(), &list)
 	if list.Total != 1 {
 		t.Fatalf("data_product filter total = %d, want 1", list.Total)
@@ -506,7 +506,7 @@ func TestFase38_UserCRUDAndQualityEnrichment(t *testing.T) {
 	cleanupGovernance(t, env.pool.Pool)
 	t.Cleanup(func() {
 		cleanupGovernance(t, env.pool.Pool)
-		_, _ = env.pool.Exec(context.Background(), `DELETE FROM catalog_assets WHERE asset_key IN ('amman_snowflake.test_db.test_sch.tbl_fqn','amman_snowflake.test_db.test_sch.tbl_q')`)
+		_, _ = env.pool.Exec(context.Background(), `DELETE FROM catalog_assets WHERE asset_key IN ('snowflake_prod.test_db.test_sch.tbl_fqn','snowflake_prod.test_db.test_sch.tbl_q')`)
 		_, _ = env.pool.Exec(context.Background(), `DELETE FROM ingestion_runs WHERE run_id IN ('dbt-test-f38-fqn','dbt-test-f38-quality')`)
 	})
 	admin := env.login("admin@lensadata.local")
@@ -634,11 +634,11 @@ func TestFase38_UserCRUDAndQualityEnrichment(t *testing.T) {
 	}
 
 	// ---- Enriched quality assertions ----
-	asset := map[string]any{"asset_key": "amman_snowflake.test_db.test_sch.tbl_q", "platform": "snowflake", "database": "TEST_DB", "schema": "TEST_SCH", "name": "TBL_Q", "asset_type": "model", "domain_slug": "mining"}
+	asset := map[string]any{"asset_key": "snowflake_prod.test_db.test_sch.tbl_q", "platform": "snowflake", "database": "TEST_DB", "schema": "TEST_SCH", "name": "TBL_Q", "asset_type": "model", "domain_slug": "mining"}
 	blocking := true
 	threshold := 95.0
 	assertion := map[string]any{
-		"asset_key": "amman_snowflake.test_db.test_sch.tbl_q", "column_name": "order_id", "assertion_type": "custom",
+		"asset_key": "snowflake_prod.test_db.test_sch.tbl_q", "column_name": "order_id", "assertion_type": "custom",
 		"name": "test_f38_rule", "status": "fail", "dimension": "completeness", "severity": "error",
 		"blocking": blocking, "threshold_pct": threshold, "level": "column",
 		"dbt_unique_id": "test.pkg.f38_rule", "attached_node": "model.pkg.tbl_q", "alias": "should_not_be_null_x",
@@ -657,7 +657,7 @@ func TestFase38_UserCRUDAndQualityEnrichment(t *testing.T) {
 	if code, body := ingestDbt(env, batch); code != http.StatusAccepted {
 		t.Fatalf("ingest with enriched assertion: %d %v", code, body)
 	}
-	rec = env.do(http.MethodGet, "/api/v1/quality/assertions?fqn=amman_snowflake.test_db.test_sch.tbl_q&dimension=completeness&severity=error&blocking=true&level=column&status=fail&q=f38_rule", nil, admin, nil)
+	rec = env.do(http.MethodGet, "/api/v1/quality/assertions?fqn=snowflake_prod.test_db.test_sch.tbl_q&dimension=completeness&severity=error&blocking=true&level=column&status=fail&q=f38_rule", nil, admin, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("quality list: %d %s", rec.Code, rec.Body.String())
 	}
@@ -687,7 +687,7 @@ func TestFase38_UserCRUDAndQualityEnrichment(t *testing.T) {
 		t.Fatalf("meta.description = %v", metaMap["description"])
 	}
 	// summary reflects enriched statuses/dimensions/blocking
-	rec = env.do(http.MethodGet, "/api/v1/quality/assertions?fqn=amman_snowflake.test_db.test_sch.tbl_q", nil, viewer, nil)
+	rec = env.do(http.MethodGet, "/api/v1/quality/assertions?fqn=snowflake_prod.test_db.test_sch.tbl_q", nil, viewer, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("viewer quality fqn: %d", rec.Code)
 	}
@@ -699,7 +699,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 	t.Cleanup(func() {
 		cleanupGovernance(t, env.pool.Pool)
 		ctx := context.Background()
-		_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key IN ('amman_snowflake.test_db.test_sch.tbl_meta_sync','amman_snowflake.test_db.test_sch.tbl_meta_sync2')`)
+		_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key IN ('snowflake_prod.test_db.test_sch.tbl_meta_sync','snowflake_prod.test_db.test_sch.tbl_meta_sync2')`)
 		_, _ = env.pool.Exec(ctx, `DELETE FROM ingestion_runs WHERE run_id IN ('dbt-test-f39-meta-1','dbt-test-f39-meta-2')`)
 		_, _ = env.pool.Exec(ctx, `DELETE FROM domains WHERE slug IN ('equipment_haulage_operations_f39','new_operations_f39')`)
 		_, _ = env.pool.Exec(ctx, `DELETE FROM users WHERE email LIKE '%@placeholder.local' AND email LIKE 'data_platform_f39%'`)
@@ -711,7 +711,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 
 	// 1) dbt meta auto-creates domain (slug snake_case) and placeholder owner, assigns both.
 	asset := map[string]any{
-		"asset_key": "amman_snowflake.test_db.test_sch.tbl_meta_sync", "platform": "snowflake",
+		"asset_key": "snowflake_prod.test_db.test_sch.tbl_meta_sync", "platform": "snowflake",
 		"database": "TEST_DB", "schema": "TEST_SCH", "name": "TBL_META_SYNC", "asset_type": "model",
 		"meta": map[string]any{
 			"data_domain": "Equipment & Haulage Operations F39",
@@ -729,7 +729,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 		FROM catalog_assets a
 		JOIN domains d ON d.id = a.domain_id
 		JOIN users u ON u.id = a.owner_user_id
-		WHERE a.asset_key = 'amman_snowflake.test_db.test_sch.tbl_meta_sync'
+		WHERE a.asset_key = 'snowflake_prod.test_db.test_sch.tbl_meta_sync'
 	`).Scan(&assetID, &domainSource, &domID, &domSlug, &ownerName, &ownerActive)
 	if domSlug != "equipment_haulage_operations_f39" {
 		t.Fatalf("auto domain slug = %q, want equipment_haulage_operations_f39", domSlug)
@@ -763,7 +763,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 	}
 
 	// 2) Manual owner override must survive re-ingest; domain override is manual only if domain_source changed.
-	rec = env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/amman_snowflake.test_db.test_sch.tbl_meta_sync", nil, admin, nil)
+	rec = env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/snowflake_prod.test_db.test_sch.tbl_meta_sync", nil, admin, nil)
 	var detail struct {
 		Asset struct {
 			EditVersion   int     `json:"edit_version"`
@@ -783,13 +783,13 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 	}
 	// Re-ingest with a different owner name; manual owner must remain engineer.
 	asset2 := map[string]any{
-		"asset_key": "amman_snowflake.test_db.test_sch.tbl_meta_sync", "platform": "snowflake",
+		"asset_key": "snowflake_prod.test_db.test_sch.tbl_meta_sync", "platform": "snowflake",
 		"database": "TEST_DB", "schema": "TEST_SCH", "name": "TBL_META_SYNC", "asset_type": "model",
 		"columns": []map[string]any{{"name": "COL_A", "ordinal_position": 1}},
 		"meta": map[string]any{"data_domain": "New Operations F39", "data_owner": "new_owner_f39"},
 	}
 	if code, body := ingestDbt(env, dbtBatch("dbt-test-f39-meta-2", 0, 1, true, []map[string]any{asset2, {
-		"asset_key": "amman_snowflake.test_db.test_sch.tbl_meta_sync2", "platform": "snowflake",
+		"asset_key": "snowflake_prod.test_db.test_sch.tbl_meta_sync2", "platform": "snowflake",
 		"database": "TEST_DB", "schema": "TEST_SCH", "name": "TBL_META_SYNC2", "asset_type": "model",
 		"meta": map[string]any{"data_domain": "New Operations F39", "data_owner": "new_owner_f39"},
 	}}, nil)); code != http.StatusAccepted {
@@ -798,7 +798,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 	var keptOwner string
 	_ = env.pool.QueryRow(ctx, `
 		SELECT u.email FROM catalog_assets a JOIN users u ON u.id = a.owner_user_id
-		WHERE a.asset_key='amman_snowflake.test_db.test_sch.tbl_meta_sync'`).Scan(&keptOwner)
+		WHERE a.asset_key='snowflake_prod.test_db.test_sch.tbl_meta_sync'`).Scan(&keptOwner)
 	if keptOwner != "engineer@lensadata.local" {
 		t.Fatalf("manual owner overwritten on re-ingest: %s", keptOwner)
 	}
@@ -806,14 +806,14 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 	_ = env.pool.QueryRow(ctx, `
 		SELECT d.slug, u.display_name FROM catalog_assets a
 		JOIN domains d ON d.id=a.domain_id JOIN users u ON u.id=a.owner_user_id
-		WHERE a.asset_key='amman_snowflake.test_db.test_sch.tbl_meta_sync2'`).Scan(&newDom, &newOwner)
+		WHERE a.asset_key='snowflake_prod.test_db.test_sch.tbl_meta_sync2'`).Scan(&newDom, &newOwner)
 	if newDom != "new_operations_f39" || newOwner != "new_owner_f39" {
 		t.Fatalf("second asset sync = %s / %s", newDom, newOwner)
 	}
 
 	// 3) Quality pagination + summary respecting same filters.
 	assets3 := []map[string]any{
-		{"asset_key": "amman_snowflake.test_db.test_sch.tbl_meta_sync", "platform": "snowflake", "database": "TEST_DB", "schema": "TEST_SCH", "name": "TBL_META_SYNC", "asset_type": "model"},
+		{"asset_key": "snowflake_prod.test_db.test_sch.tbl_meta_sync", "platform": "snowflake", "database": "TEST_DB", "schema": "TEST_SCH", "name": "TBL_META_SYNC", "asset_type": "model"},
 	}
 	p := dbtBatch("dbt-test-f39-meta-2", 0, 1, true, assets3, nil)
 	_ = p
@@ -821,7 +821,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 	statuses := []string{"pass", "pass", "pass", "fail", "warn", "error", "not_run"}
 	for i, st := range statuses {
 		assertions = append(assertions, map[string]any{
-			"asset_key": "amman_snowflake.test_db.test_sch.tbl_meta_sync", "assertion_type": "unique", "name": "f39_a" + string(rune('0'+i)),
+			"asset_key": "snowflake_prod.test_db.test_sch.tbl_meta_sync", "assertion_type": "unique", "name": "f39_a" + string(rune('0'+i)),
 			"status": st, "dimension": "uniqueness", "severity": "error", "blocking": i == 0 || i == 1, "level": "column", "column_name": "COL_A",
 		})
 	}
@@ -831,7 +831,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 		t.Fatalf("ingest assertions: %d %v", code, body)
 	}
 	// pagination: 25/page default -> with 7 assertions page=1 page_size=3 has 3 rows.
-	rec = env.do(http.MethodGet, "/api/v1/quality/assertions?fqn=amman_snowflake.test_db.test_sch.tbl_meta_sync&page=2&page_size=3", nil, admin, nil)
+	rec = env.do(http.MethodGet, "/api/v1/quality/assertions?fqn=snowflake_prod.test_db.test_sch.tbl_meta_sync&page=2&page_size=3", nil, admin, nil)
 	var pag struct {
 		Total   int              `json:"total"`
 		Limit   int              `json:"limit"`
@@ -845,7 +845,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 		t.Fatalf("pagination = %+v", pag)
 	}
 	// summary reflects filters: dimension=uniqueness & status=fail -> total=1, pass_rate=0
-	rec = env.do(http.MethodGet, "/api/v1/quality/summary?fqn=amman_snowflake.test_db.test_sch.tbl_meta_sync&dimension=uniqueness&status=fail", nil, admin, nil)
+	rec = env.do(http.MethodGet, "/api/v1/quality/summary?fqn=snowflake_prod.test_db.test_sch.tbl_meta_sync&dimension=uniqueness&status=fail", nil, admin, nil)
 	var sum struct {
 		Total int `json:"total"`
 		Fail int `json:"fail"`
@@ -861,7 +861,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 		t.Fatalf("filtered by_dimension = %+v", sum.ByDimension)
 	}
 	// blocking filter on summary
-	rec = env.do(http.MethodGet, "/api/v1/quality/summary?fqn=amman_snowflake.test_db.test_sch.tbl_meta_sync&blocking=true", nil, admin, nil)
+	rec = env.do(http.MethodGet, "/api/v1/quality/summary?fqn=snowflake_prod.test_db.test_sch.tbl_meta_sync&blocking=true", nil, admin, nil)
 	_ = json.Unmarshal(rec.Body.Bytes(), &sum)
 	if sum.Total != 2 || sum.Blocking != 2 {
 		t.Fatalf("blocking summary = %+v", sum)
@@ -884,7 +884,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 		}
 	}
 	if termID != "" {
-		rec = env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/amman_snowflake.test_db.test_sch.tbl_meta_sync", nil, admin, nil)
+		rec = env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/snowflake_prod.test_db.test_sch.tbl_meta_sync", nil, admin, nil)
 		_ = json.Unmarshal(rec.Body.Bytes(), &detail)
 		rec = env.do(http.MethodPost, "/api/v1/catalog/assets/"+assetID+"/edits", map[string]any{
 			"base_edit_version": detail.Asset.EditVersion,
@@ -898,7 +898,7 @@ func TestFase39_DbtMetaGovernanceSyncAndQualityFilters(t *testing.T) {
 		if linkID == "" {
 			t.Fatalf("glossary link not created")
 		}
-		rec = env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/amman_snowflake.test_db.test_sch.tbl_meta_sync", nil, admin, nil)
+		rec = env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/snowflake_prod.test_db.test_sch.tbl_meta_sync", nil, admin, nil)
 		_ = json.Unmarshal(rec.Body.Bytes(), &detail)
 		rec = env.do(http.MethodPost, "/api/v1/catalog/assets/"+assetID+"/edits", map[string]any{
 			"base_edit_version": detail.Asset.EditVersion,
@@ -932,7 +932,7 @@ func TestFase310_UnifiedTags(t *testing.T) {
 	ctx := context.Background()
 	t.Cleanup(func() {
 		cleanupGovernance(t, env.pool.Pool)
-		_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key IN ('amman_snowflake.tags_db.tags_sch.tbl_tag_test')`)
+		_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key IN ('snowflake_prod.tags_db.tags_sch.tbl_tag_test')`)
 		_, _ = env.pool.Exec(ctx, `DELETE FROM ingestion_runs WHERE run_id = 'dbt-test-f310-tags'`)
 		_, _ = env.pool.Exec(ctx, `DELETE FROM tag_groups WHERE slug = 'custom_f310'`)
 		_, _ = env.pool.Exec(ctx, `DELETE FROM tags WHERE fqn IN ('general.f310_tag','general.f310_tag2','dbt.dq','general.freestyle')`)
@@ -1058,7 +1058,7 @@ func TestFase310_UnifiedTags(t *testing.T) {
 
 	// ingest asset with tags (dbt) and check tags, domain_name detail
 	asset := map[string]any{
-		"asset_key": "amman_snowflake.tags_db.tags_sch.tbl_tag_test", "platform": "snowflake",
+		"asset_key": "snowflake_prod.tags_db.tags_sch.tbl_tag_test", "platform": "snowflake",
 		"database": "TAGS_DB", "schema": "TAGS_SCH", "name": "TBL_TAG_TEST", "asset_type": "model",
 		"domain_slug": "mining", "tags": []string{"dq", "freestyle"},
 		"columns": []map[string]any{{"name": "col_x", "ordinal_position": 1, "tags": []string{"dq"}}},
@@ -1066,7 +1066,7 @@ func TestFase310_UnifiedTags(t *testing.T) {
 	if code, body := ingestDbt(env, dbtBatch("dbt-test-f310-tags", 0, 1, true, []map[string]any{asset}, nil)); code != http.StatusAccepted {
 		t.Fatalf("ingest tags asset: %d %v", code, body)
 	}
-	rec = env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/amman_snowflake.tags_db.tags_sch.tbl_tag_test", nil, viewer, nil)
+	rec = env.do(http.MethodGet, "/api/v1/catalog/assets/by-fqn/snowflake_prod.tags_db.tags_sch.tbl_tag_test", nil, viewer, nil)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("detail by-fqn: %d %s", rec.Code, rec.Body.String())
 	}
@@ -1163,7 +1163,7 @@ func TestFase310_UnifiedTags(t *testing.T) {
 
 	// Sensitivity exclusive + legacy mirror + propagation + column-level glossary.
 	if code, body := ingestDbt(env, dbtBatch("dbt-test-f310-tags", 0, 1, true, []map[string]any{
-		{"asset_key": "amman_snowflake.tags_db.tags_sch.tbl_tag_test", "platform": "snowflake", "database": "TAGS_DB", "schema": "TAGS_SCH", "name": "TBL_TAG_TEST", "asset_type": "model", "domain_slug": "mining",
+		{"asset_key": "snowflake_prod.tags_db.tags_sch.tbl_tag_test", "platform": "snowflake", "database": "TAGS_DB", "schema": "TAGS_SCH", "name": "TBL_TAG_TEST", "asset_type": "model", "domain_slug": "mining",
 			"columns": []map[string]any{{"name": "col_x", "ordinal_position": 1}}},
 	}, nil)); code != http.StatusAccepted {
 		t.Fatalf("re-ingest: %d %v", code, body)

@@ -1,21 +1,7 @@
 -- +goose Up
 -- Fase 3.8 — FQN-based asset identity (service prefix), enriched dbt quality assertions.
 
--- 1) Rewrite existing asset keys to use the amman_snowflake service prefix.
---    Existing keys are `<platform>.<database>.<schema>.<name>` where platform = snowflake.
---    FQN becomes `<service>.<database>.<schema>.<name>`; platform column stays `snowflake`.
--- +goose StatementBegin
-UPDATE catalog_assets
-SET asset_key = 'amman_snowflake.' || substr(asset_key, length('snowflake.') + 1)
-WHERE asset_key LIKE 'snowflake.%'
-  AND NOT EXISTS (
-    SELECT 1 FROM catalog_assets other
-    WHERE other.id <> catalog_assets.id
-      AND other.asset_key = 'amman_snowflake.' || substr(catalog_assets.asset_key, length('snowflake.') + 1)
-  );
--- +goose StatementEnd
-
--- 2) Explicit indexed service/database/schema columns for fast /explore filtering.
+-- 1) Explicit indexed service/database/schema columns for fast /explore filtering.
 -- +goose StatementBegin
 ALTER TABLE catalog_assets ADD COLUMN IF NOT EXISTS service_name TEXT NOT NULL DEFAULT '';
 UPDATE catalog_assets SET service_name = split_part(asset_key, '.', 1) WHERE service_name = '';
@@ -29,7 +15,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_catalog_assets_asset_key_lower ON catalog_a
 CREATE INDEX IF NOT EXISTS idx_catalog_assets_data_product ON catalog_assets ((meta->>'data_product'));
 -- +goose StatementEnd
 
--- 3) Enriched dbt test attributes on quality_assertions.
+-- 2) Enriched dbt test attributes on quality_assertions.
 -- +goose StatementBegin
 ALTER TABLE quality_assertions ADD COLUMN IF NOT EXISTS dimension TEXT NULL;
 ALTER TABLE quality_assertions ADD COLUMN IF NOT EXISTS severity TEXT NULL;
@@ -104,7 +90,4 @@ DROP INDEX IF EXISTS idx_catalog_assets_schema_name;
 DROP INDEX IF EXISTS idx_catalog_assets_database_name;
 DROP INDEX IF EXISTS idx_catalog_assets_service_name;
 ALTER TABLE catalog_assets DROP COLUMN IF EXISTS service_name;
-UPDATE catalog_assets
-SET asset_key = 'snowflake.' || substr(asset_key, length('amman_snowflake.') + 1)
-WHERE asset_key LIKE 'amman_snowflake.%';
 -- +goose StatementEnd
