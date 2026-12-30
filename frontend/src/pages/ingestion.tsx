@@ -1,6 +1,7 @@
 import { useCallback, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
+  AlertTriangle,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -13,6 +14,7 @@ import {
   RotateCcw,
   Plus,
   RefreshCw,
+  Search,
   Trash2,
   UploadCloud,
   XCircle,
@@ -162,6 +164,103 @@ function RunProgressBar({ run }: { run: IngestionRun }) {
   )
 }
 
+function RunWarningsPanel({ warnings }: { warnings: string[] }) {
+  const [expanded, setExpanded] = useState(false)
+  const [query, setQuery] = useState('')
+  const toast = useToast()
+
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    if (!q) return warnings
+    return warnings.filter((w) => w.toLowerCase().includes(q))
+  }, [warnings, query])
+
+  if (warnings.length === 0) return null
+
+  const copyAll = () => {
+    void navigator.clipboard?.writeText(warnings.join('\n'))
+    toast.success(`Copied ${warnings.length} warning${warnings.length === 1 ? '' : 's'}`)
+  }
+
+  return (
+    <div className="rounded-md border border-amber-200 bg-amber-50 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+      <div className="flex items-center gap-2 px-2.5 py-1.5">
+        <button
+          type="button"
+          onClick={() => setExpanded((v) => !v)}
+          aria-expanded={expanded}
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-left hover:text-amber-950 dark:hover:text-amber-100"
+        >
+          {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
+          <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-amber-600 dark:text-amber-400" />
+          <span className="shrink-0 font-semibold">Warnings ({warnings.length})</span>
+          {!expanded && (
+            <span className="truncate font-normal text-amber-700/80 dark:text-amber-300/75">
+              — {warnings[0]}
+            </span>
+          )}
+        </button>
+        <div className="flex shrink-0 items-center gap-1.5">
+          <button
+            type="button"
+            onClick={copyAll}
+            title="Copy all warnings"
+            aria-label="Copy all warnings"
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-700 hover:bg-amber-100 dark:text-amber-300 dark:hover:bg-amber-900/50"
+          >
+            <Copy className="h-3 w-3" /> Copy
+          </button>
+          <button
+            type="button"
+            onClick={() => setExpanded((v) => !v)}
+            className="rounded px-1.5 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-100 dark:text-amber-200 dark:hover:bg-amber-900/50"
+          >
+            {expanded ? 'Hide' : 'Show'}
+          </button>
+        </div>
+      </div>
+
+      {expanded && (
+        <div className="border-t border-amber-200/80 px-2.5 py-2 dark:border-amber-800/70">
+          {warnings.length > 5 && (
+            <div className="mb-2 flex items-center gap-2">
+              <div className="relative flex-1">
+                <Search className="pointer-events-none absolute left-2 top-1/2 h-3 w-3 -translate-y-1/2 text-amber-600/70 dark:text-amber-400/70" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Filter warnings…"
+                  aria-label="Filter warnings"
+                  className="h-7 w-full rounded border border-amber-300/80 bg-white/80 pl-6 pr-2 text-xs text-slate-800 placeholder:text-slate-400 focus:border-amber-500 focus:outline-none dark:border-amber-800 dark:bg-slate-900/70 dark:text-slate-100"
+                />
+              </div>
+              {query.trim() && (
+                <span className="shrink-0 text-[11px] tabular-nums text-amber-700 dark:text-amber-300">
+                  {filtered.length}/{warnings.length}
+                </span>
+              )}
+            </div>
+          )}
+          <div className="max-h-56 overflow-y-auto pr-1">
+            {filtered.length === 0 ? (
+              <div className="py-2 text-center text-[11px] text-amber-700/80 dark:text-amber-300/70">
+                No warnings match “{query}”.
+              </div>
+            ) : (
+              <ul className="list-disc space-y-1 pl-4">
+                {filtered.map((w, i) => (
+                  <li key={i} className="break-words leading-snug">{w}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function RunSummaryStrip({ run }: { run: IngestionRun }) {
   const parts: string[] = [
     `${run.assets_upserted} assets upserted`,
@@ -281,14 +380,7 @@ function RunRow({ run, onRetried }: { run: IngestionRun; onRetried?: () => void 
                 <span className="font-semibold">Error:</span> {run.error_message}
               </div>
             )}
-            {warnings.length > 0 && (
-              <div className="rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
-                <div className="font-semibold">Warnings ({warnings.length})</div>
-                <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                  {warnings.map((w, i) => <li key={i} className="break-words">{w}</li>)}
-                </ul>
-              </div>
-            )}
+            <RunWarningsPanel warnings={warnings} />
             {resumable && (
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-amber-200 bg-amber-50 px-2.5 py-1.5 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
                 <span className="flex-1">This run stopped before finishing. Resume from its checkpoint to skip completed phases.</span>
