@@ -118,11 +118,18 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 ## 4. Core Domain Rules & Invariants (CRITICAL)
 
 ### Auth & RBAC
-- **Fail-closed dev login**: `config.IsDev()` is true ONLY for exact `APP_ENV == "development"`. `/auth/callback` returns `404` (OIDC not yet implemented).
+- **Fail-closed dev login**: `config.IsDev()` is true ONLY for exact `APP_ENV == "development"`. `GET /api/v1/auth/login` and `POST /api/v1/auth/dev-login` return `404` outside development; `GET /api/v1/auth/callback` always returns `404` (OIDC not yet implemented).
+- **Session cookie**: `lensadata_session` (`HttpOnly`, `SameSite=Lax`, HMAC-SHA256 signed with `SESSION_SECRET`, `Secure` when `COOKIE_SECURE=true`).
 - **Default-deny, zero hardcoded admin bypass**: user with no `user_role_bindings` gets `permissions: []` (`norole@lensadata.local`); admin access comes strictly from a binding to a role containing `admin:manage`.
 - **`authz.Can(user, perm, domainID)`**: `nil` = global bindings only; non-`nil` = union of global + domain bindings.
+- **Seed RBAC (`00003_seed_rbac.sql`, idempotent)**:
+  - Domains: `mining`, `processing`, `ops`, `default`.
+  - Permissions (5): `metadata:read`, `metadata:write`, `glossary:approve`, `ingestion:run`, `admin:manage`.
+  - Roles (6, data-driven): `viewer` (`metadata:read`), `custodian` & `data_engineer` (`metadata:read`, `metadata:write`, `ingestion:run`), `data_steward` & `data_owner` (`metadata:read`, `metadata:write`, `glossary:approve`), `admin` (all 5).
+  - Dev users (7): `admin@`, `engineer@`, `custodian@`, `viewer@` (global); `steward@`, `owner@` (domain `mining`); `norole@lensadata.local` (no bindings).
 - **Anti-lockout**: cannot delete/deactivate or remove the last active global admin binding (`409`); cannot self-delete (`409`); domain `default` cannot be deactivated/deleted (`409`).
 - **Auth loader** uses a single batched `ListRolePermissionsForUser` SQL query per request (no N+1 per-role query).
+- **Admin Nuke (`POST /api/v1/admin/nuke`)**: requires `admin:manage` + `{"confirm":"NUKE"}`; wipes all operational/config tables in one transaction while preserving the acting admin, `admin` role + permissions, and global admin binding, plus best-effort cleanup of `UPLOADS_DIR`.
 
 ### Catalog, FQN & Zero-Data-Loss Merge
 - **Canonical FQN**: full lowercase 4-segment `<service>.<database>.<schema>.<name>` (`uq_catalog_assets_asset_key_lower`).
@@ -145,9 +152,18 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 
 ### Snowflake Ingestion & Worker Architecture
 - **Encrypted credentials**: typed/uploaded in UI (`credentials` object), stored AES-256-GCM in `services.secrets_enc` (key derived from `SESSION_SECRET` — shared by `api` and `job-worker`). Legacy `*_env` refs are stripped/ignored.
-- **Stateful async execution**: `POST /internal/ingest-snowflake` returns `202`; `job-worker` polls `/internal/ingest-status/{run_id}` every 5s up to `SNOWFLAKE_JOB_TIMEOUT` (default `2h`). Single-flight per service (`409` if already `queued`/`running`). Checkpoints live in `/data/uploads/checkpoints/<run_id>/` on shared `lensadata_uploads` volume.
+- **dbt upload & CLI**: `POST /api/v1/ingestion/dbt/upload` (multipart up to 100 MiB; Nginx `client_max_body_size 105m`) accepts `manifest.json` (required), `catalog.json`, `run_results.json`, and enqueues River job `dbt_upload_ingest`. CLI: `python -m metadata_worker ingest-dbt --dir <path>`. Auto-syncs `meta.data_domain` & `meta.data_owner` (placeholder user `<slug>@placeholder.local`) and catalog profile stats.
+- **Stateful async execution**: `POST /api/v1/services/{id}/run` enqueues River `snowflake_ingest`; `POST /internal/ingest-snowflake` returns `202`; `job-worker` polls `/internal/ingest-status/{run_id}` every 5s up to `SNOWFLAKE_JOB_TIMEOUT` (default `2h`). Single-flight per service (`409` if already `queued`/`running`). Resume via `POST /api/v1/ingestion/runs/{run_id}/retry`; logs via `GET /api/v1/ingestion/runs/{run_id}/logs`.
+- **Checkpoint phases** (`/data/uploads/checkpoints/<run_id>/` on shared `lensadata_uploads` volume): `tables`, `columns`, `constraints_ddl`, `tags`, `semantic_views`, `policies`, `grants`, `sample_data`, `sample_queries`, `object_dependencies`, `dq_scores`, `marketplace_listings`, `get_lineage`, `extract`, `access_history`, `query_history`, `send`.
 - **Query/Access History performance**: `sql_lineage.py` slices schema per query (`_subset_schema`), qualifies once per query, reuses `root_scope`, and enforces caps (`64 KB` SQL / `150` target cols); `ProcessPoolExecutor` uses `initializer=_init_qh_worker` + `max_tasks_per_child=200`. `ACCESS_HISTORY` uses single-query Snowflake SQL pushdown (`LATERAL FLATTEN`). `GET_LINEAGE` uses thread-local pooled connections.
 - **HTTP & cursor hygiene**: persistent `httpx.Client` in `IngestionClient`, `runlog`, and progress reporter; `_LoggingCursor` context manager; shared `*http.Client` in Go `Server` and `jobs` workers.
+
+### Docker Compose Startup Sequence
+1. `postgres` → `pg_isready` healthy (`127.0.0.1:5432`)
+2. `migrate` → goose (`00001`–`00024`) → River migrate → verify `pg_search`, `vector`, `pg_trgm` → exit 0
+3. `api` (`127.0.0.1:8080`, healthcheck `/readyz`) & `job-worker` → start after `migrate` succeeds
+4. `ingestion-worker` (`:8090` internal) → starts after `api` healthy → schema self-check + `/healthz` → optional `DBT_AUTO_INGEST` → internal HTTP server + idle loop
+5. `frontend` (`:3000`) → starts after `api` healthy
 
 ---
 
