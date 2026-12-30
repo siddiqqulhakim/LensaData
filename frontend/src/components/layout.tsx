@@ -31,8 +31,8 @@ import { cn } from '@/lib/utils'
 const navItems = [
   { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
   { to: '/explore', label: 'Explore', icon: Compass },
-  { to: '/quality', label: 'Data Quality', icon: BarChart3 },
   { to: '/marketplace', label: 'Marketplace', icon: Store },
+  { to: '/quality', label: 'Data Quality', icon: BarChart3 },
 ]
 
 const governItems = [
@@ -175,25 +175,6 @@ export function AppShell() {
             {!collapsed && (
               <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">Settings</div>
             )}
-            <NavLink
-              to="/settings"
-              end
-              onClick={() => setMobileOpen(false)}
-              className={({ isActive }) => navLinkClass(isActive)}
-            >
-              <Settings className="h-4 w-4 shrink-0" />
-              {!collapsed && <span>Settings</span>}
-            </NavLink>
-            {canAdmin && (
-              <NavLink
-                to="/settings/users"
-                onClick={() => setMobileOpen(false)}
-                className={({ isActive }) => navLinkClass(isActive)}
-              >
-                <Users className="h-4 w-4 shrink-0" />
-                {!collapsed && <span>Users</span>}
-              </NavLink>
-            )}
             {canIngest && (
               <NavLink
                 to="/settings/ingestion"
@@ -204,6 +185,25 @@ export function AppShell() {
                 {!collapsed && <span>Ingestion</span>}
               </NavLink>
             )}
+            {canAdmin && (
+              <NavLink
+                to="/settings/users"
+                onClick={() => setMobileOpen(false)}
+                className={({ isActive }) => navLinkClass(isActive)}
+              >
+                <Users className="h-4 w-4 shrink-0" />
+                {!collapsed && <span>Users</span>}
+              </NavLink>
+            )}
+            <NavLink
+              to="/settings"
+              end
+              onClick={() => setMobileOpen(false)}
+              className={({ isActive }) => navLinkClass(isActive)}
+            >
+              <Settings className="h-4 w-4 shrink-0" />
+              {!collapsed && <span>Settings</span>}
+            </NavLink>
           </div>
         </nav>
 
