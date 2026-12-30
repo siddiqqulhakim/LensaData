@@ -1085,6 +1085,97 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
 
+  /catalog/assets/{id}/sample-data:
+    get:
+      tags: [Catalog]
+      summary: Redacted sample data rows for an asset (writes audit log)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Sample data preview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSampleData'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /catalog/assets/{id}/sample-queries:
+    get:
+      tags: [Catalog]
+      summary: List sample queries for an asset (manual, query_history, auto_template)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Sample queries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queries]
+                properties:
+                  queries:
+                    type: array
+                    items: { $ref: '#/components/schemas/AssetSampleQuery' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Catalog]
+      summary: Create a manual curated sample query on an asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SampleQueryCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSampleQuery'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /catalog/assets/{id}/sample-queries/{qid}:
+    patch:
+      tags: [Catalog]
+      summary: Update a sample query on an asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: qid, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SampleQueryPatch'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSampleQuery'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    delete:
+      tags: [Catalog]
+      summary: Delete a sample query on an asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: qid, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
   /admin/domains:
     get:
       tags: [Admin]
@@ -3370,3 +3461,67 @@ components:
         source_tables:
           type: array
           items: { type: string }
+    SampleDataColumn:
+      type: object
+      required: [name, data_type, is_masked, redacted]
+      properties:
+        name: { type: string }
+        data_type: { type: string }
+        is_masked: { type: boolean }
+        redacted: { type: boolean }
+        redact_reason: { type: string }
+    AssetSampleData:
+      type: object
+      required: [has_sample_data, asset_id, columns, rows, row_limit, row_count_sampled, redacted_columns, warnings]
+      properties:
+        has_sample_data: { type: boolean }
+        asset_id: { type: string, format: uuid }
+        columns:
+          type: array
+          items: { $ref: '#/components/schemas/SampleDataColumn' }
+        rows:
+          type: array
+          items: { type: object, additionalProperties: true }
+        row_limit: { type: integer }
+        row_count_sampled: { type: integer }
+        redacted_columns:
+          type: array
+          items: { type: string }
+        warnings:
+          type: array
+          items: { type: string }
+        sampled_at: { type: string, format: date-time, nullable: true }
+    AssetSampleQuery:
+      type: object
+      required: [id, asset_id, title, description, sql_text, language, source, execution_count, is_public, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        sql_text: { type: string }
+        language: { type: string }
+        source: { type: string, enum: [manual, query_history, auto_template] }
+        execution_count: { type: integer }
+        avg_duration_ms: { type: integer, nullable: true }
+        last_executed_at: { type: string, format: date-time, nullable: true }
+        is_public: { type: boolean }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    SampleQueryCreate:
+      type: object
+      required: [title, sql_text]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        sql_text: { type: string }
+        is_public: { type: boolean }
+    SampleQueryPatch:
+      type: object
+      properties:
+        title: { type: string }
+        description: { type: string }
+        sql_text: { type: string }
+        is_public: { type: boolean }

@@ -874,3 +874,15 @@ Ditambahkan 2026-12-30.
 - **Backend (`catalog/snowflake.go`, `httpapi/catalog.go`, `routes.go`)**: upsert idempotent & stale cleanup lintas batch untuk policies/grants + `is_masked` recompute; `GET /api/v1/catalog/assets/{id}/security`; filter list `has_policy`, `policy_kind`, `is_secure`, `asset_type=semantic_view`; prioritas `snowflake_semantic_view: 4`; detail aset memuat `security`, `semantic_view`, `is_secure`, `snowflake_owner_role`, dan `columns[].is_masked`.
 - **Frontend**: tab `Security` (`/table/:fqn/security`), panel struktur Semantic View & badge `Masked` di tab `Schema`, notice ramah `Secure View` di tab `SQL`, filter `Semantic View` & `Security / Policy` di Explore, toggle + capability checklist di `ServiceEditorDrawer`.
 - **Verify**: worker pytest 92 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM0_SemanticViewSecurityAndPolicies`) ok; frontend lint (0 errors) + tsc + vite build ok.
+
+---
+
+# MILESTONE 1 (AMMAN) — Sample Data, Sample Queries & Safe Preview Controls
+
+Ditambahkan 2026-12-30.
+- **Migration `00022_sample_data_and_queries.sql`**: tabel `asset_sample_data` (PK `asset_id`, JSONB `columns`/`rows`, `redacted_columns[]`, `warnings[]`, `sampled_at`) dan `asset_sample_queries` (`source` IN `manual|query_history|auto_template`, `is_public`, `sql_hash` unique per `(asset_id, source, sql_hash)`). Ditambahkan ke `NukeAssetsTx` & `nuke_test.go`.
+- **Ingestion contract (`api/ingestion-schema.json` + embed copy)**: `snowflake_asset` ditambah `sample_data`, `sample_queries`, `sample_data_included`, `sample_queries_included`, `$defs.snowflake_sample_data` & `$defs.snowflake_sample_query`.
+- **Worker (`snowflake_extractor.py`)**: fase stateful `sample_data` (opt-in `include_sample_data=False`, default `sample_rows=10`, `sample_include_views=False`, `sample_max_assets=100`, `sample_skip_pii_columns=True`, `sample_timeout_seconds=15`, sanitasi Decimal/datetime/binary/str/variant, cap 512 KB, tidak pernah log isi baris) dan `sample_queries` (SQL pushdown `GROUP BY` + `QUALIFY` + `LIMIT` di `ACCOUNT_USAGE.QUERY_HISTORY` tanpa `%s` params, filter secret/tmp, fallback `auto_template`).
+- **Backend (`catalog/snowflake.go`, `httpapi/sample_data.go`, `routes.go`)**: `GET /api/v1/catalog/assets/{id}/sample-data` (defense-in-depth redaction kolom `is_masked` + tag/klasifikasi `pii.sensitive`/`sensitivity.restricted` manual maupun propagated + audit `asset.sample_data_viewed`), `GET/POST/PATCH/DELETE /api/v1/catalog/assets/{id}/sample-queries` (re-ingest auto tidak pernah menghapus `source='manual'`).
+- **Frontend**: tab `Sample Data` (`/table/:fqn/sample-data`), sub-tab `Sample Queries` di tab `SQL` (dengan inline CRUD + `Show in Marketplace` toggle), dan kontrol opt-in Sample Data & Sample Queries di `ServiceEditorDrawer`.
+- **Verify**: worker pytest 95 passed; backend `go vet` + `go test -count=1 ./...` (termasuk `TestM1_SampleDataAndSampleQueries`) ok; frontend lint (0 errors) + tsc + vite build ok.

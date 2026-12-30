@@ -310,6 +310,14 @@ export const api = {
     request<QualityAssertionList>(`/quality/assertions${toQuery({ ...p })}`),
   assetProfile: (id: string) => request<AssetProfile>(`/catalog/assets/${id}/profile`),
   assetSecurity: (id: string) => request<AssetSecurityDetail>(`/catalog/assets/${id}/security`),
+  assetSampleData: (id: string) => request<AssetSampleData>(`/catalog/assets/${id}/sample-data`),
+  assetSampleQueries: (id: string) => request<{ queries: AssetSampleQuery[] }>(`/catalog/assets/${id}/sample-queries`),
+  createSampleQuery: (id: string, body: SampleQueryCreate) =>
+    request<AssetSampleQuery>(`/catalog/assets/${id}/sample-queries`, { method: 'POST', body: JSON.stringify(body) }),
+  updateSampleQuery: (id: string, qid: string, body: SampleQueryPatch) =>
+    request<AssetSampleQuery>(`/catalog/assets/${id}/sample-queries/${qid}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  deleteSampleQuery: (id: string, qid: string) =>
+    request<void>(`/catalog/assets/${id}/sample-queries/${qid}`, { method: 'DELETE' }),
   qualityAssertions: (p: QualityListParams = {}) =>
     request<QualityAssertionList>(`/quality/assertions${toQuery({ ...p })}`),
   qualitySummary: (p: QualityListParams = {}) =>
@@ -363,6 +371,10 @@ export type AssetSecuritySummary = Schema['AssetSecuritySummary']
 export type AssetPolicy = Schema['AssetPolicy']
 export type AssetGrant = Schema['AssetGrant']
 export type SemanticViewMetadata = Schema['SemanticViewMetadata']
+export type AssetSampleData = Schema['AssetSampleData']
+export type AssetSampleQuery = Schema['AssetSampleQuery']
+export type SampleQueryCreate = Schema['SampleQueryCreate']
+export type SampleQueryPatch = Schema['SampleQueryPatch']
 export type AdminDomain = Schema['AdminDomain']
 export type DomainCreate = Schema['DomainCreate']
 export type DomainPatch = Schema['DomainPatch']

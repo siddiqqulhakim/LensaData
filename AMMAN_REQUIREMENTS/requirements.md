@@ -78,7 +78,7 @@ flowchart LR
 | Milestone | Fokus | Kebutuhan Terkait | Migrasi DB | Estimasi (1 dev) |
 |---|---|---|---|---|
 | **M0** | Semantic View, Security Info & Policy Applied (**DONE**) | #4 (penuh), #5 (parsial), #7 (parsial) | `00021_semantic_views_and_security.sql` | 5–7 hari kerja |
-| **M1** | Sample Data, Sample Queries & Safe Preview | #2 (parsial), #5 (parsial) | `00022_sample_data_and_queries.sql` | 4–6 hari kerja |
+| **M1** | Sample Data, Sample Queries & Safe Preview (**DONE**) | #2 (parsial), #5 (parsial) | `00022_sample_data_and_queries.sql` | 4–6 hari kerja |
 | **M2** | `DQ_CURRENT_SCORE` (dari dbt) & Lineage Provenance Polish | #2 (parsial), #5 (parsial), #7 (penuh), #8 (penuh) | `00023_dq_current_score.sql` | 2–4 hari kerja |
 | **M3** | Snowflake Data Product Marketplace | #1 (penuh), #2 (penuh), #3 (penuh) | `00024_data_products_marketplace.sql` | 6–8 hari kerja |
 | **M4** | Snowflake SSO / OIDC Auth & Hardening Sesi *(Akhir)* | #9 (penuh) | `00025_auth_oidc_sessions.sql` | 4–6 hari kerja |

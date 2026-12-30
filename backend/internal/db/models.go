@@ -98,6 +98,38 @@ type AssetProfile struct {
 	ProfiledAt  pgtype.Timestamptz `json:"profiled_at"`
 }
 
+type AssetSampleDatum struct {
+	AssetID         pgtype.UUID        `json:"asset_id"`
+	Columns         []byte             `json:"columns"`
+	Rows            []byte             `json:"rows"`
+	RowLimit        int32              `json:"row_limit"`
+	RowCountSampled int32              `json:"row_count_sampled"`
+	RedactedColumns []string           `json:"redacted_columns"`
+	Warnings        []string           `json:"warnings"`
+	RunID           pgtype.Text        `json:"run_id"`
+	SampledAt       pgtype.Timestamptz `json:"sampled_at"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
+type AssetSampleQuery struct {
+	ID             pgtype.UUID        `json:"id"`
+	AssetID        pgtype.UUID        `json:"asset_id"`
+	Title          string             `json:"title"`
+	Description    string             `json:"description"`
+	SqlText        string             `json:"sql_text"`
+	Language       string             `json:"language"`
+	Source         string             `json:"source"`
+	ExecutionCount int32              `json:"execution_count"`
+	AvgDurationMs  pgtype.Int4        `json:"avg_duration_ms"`
+	LastExecutedAt pgtype.Timestamptz `json:"last_executed_at"`
+	IsPublic       bool               `json:"is_public"`
+	SqlHash        string             `json:"sql_hash"`
+	LastSeenRunID  pgtype.Text        `json:"last_seen_run_id"`
+	CreatedBy      pgtype.UUID        `json:"created_by"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
+}
+
 type AuditLog struct {
 	ID           pgtype.UUID        `json:"id"`
 	ActorUserID  pgtype.UUID        `json:"actor_user_id"`

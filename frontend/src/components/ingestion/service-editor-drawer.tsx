@@ -35,6 +35,14 @@ type ServiceFormState = {
   include_semantic_views: boolean
   include_policies: boolean
   include_grants: boolean
+  include_sample_data: boolean
+  sample_rows: string
+  sample_include_views: boolean
+  sample_max_assets: string
+  sample_skip_pii_columns: boolean
+  sample_timeout_seconds: string
+  include_sample_queries: boolean
+  sample_queries_per_asset: string
   include_query_history: boolean
   include_access_history: boolean
   include_get_lineage: boolean
@@ -72,6 +80,14 @@ const emptyForm: ServiceFormState = {
   include_semantic_views: true,
   include_policies: true,
   include_grants: true,
+  include_sample_data: false,
+  sample_rows: '10',
+  sample_include_views: false,
+  sample_max_assets: '100',
+  sample_skip_pii_columns: true,
+  sample_timeout_seconds: '15',
+  include_sample_queries: true,
+  sample_queries_per_asset: '5',
   include_query_history: false,
   include_access_history: false,
   include_get_lineage: false,
@@ -117,6 +133,14 @@ function formFromService(s: Service): ServiceFormState {
     include_semantic_views: bool('include_semantic_views', true),
     include_policies: bool('include_policies', true),
     include_grants: bool('include_grants', true),
+    include_sample_data: bool('include_sample_data', false),
+    sample_rows: num('sample_rows', 10),
+    sample_include_views: bool('sample_include_views', false),
+    sample_max_assets: num('sample_max_assets', 100),
+    sample_skip_pii_columns: bool('sample_skip_pii_columns', true),
+    sample_timeout_seconds: num('sample_timeout_seconds', 15),
+    include_sample_queries: bool('include_sample_queries', true),
+    sample_queries_per_asset: num('sample_queries_per_asset', 5),
     include_query_history: bool('include_query_history', false),
     include_access_history: bool('include_access_history', false),
     include_get_lineage: bool('include_get_lineage', false),
@@ -153,6 +177,14 @@ function buildConnectionConfig(f: ServiceFormState): Record<string, unknown> {
     include_semantic_views: f.include_semantic_views,
     include_policies: f.include_policies,
     include_grants: f.include_grants,
+    include_sample_data: f.include_sample_data,
+    sample_rows: Number(f.sample_rows) || 10,
+    sample_include_views: f.sample_include_views,
+    sample_max_assets: Number(f.sample_max_assets) || 100,
+    sample_skip_pii_columns: f.sample_skip_pii_columns,
+    sample_timeout_seconds: Number(f.sample_timeout_seconds) || 15,
+    include_sample_queries: f.include_sample_queries,
+    sample_queries_per_asset: Number(f.sample_queries_per_asset) || 5,
     include_query_history: f.include_query_history,
     include_access_history: f.include_access_history,
     include_get_lineage: f.include_get_lineage,
@@ -781,6 +813,72 @@ export function ServiceEditorDrawer({
                         checked={form.include_grants}
                         onChange={(v) => set('include_grants', v)}
                       />
+                      <ToggleRow
+                        label="Include Sample Data (Opt-in)"
+                        description="Preview up to 10–50 rows per table. Touches actual table data and uses warehouse credits; masked/PII columns are redacted when Skip PII is enabled."
+                        checked={form.include_sample_data}
+                        onChange={(v) => set('include_sample_data', v)}
+                      />
+                      {form.include_sample_data && (
+                        <div className="space-y-3 py-2.5 pl-3">
+                          <div className="grid grid-cols-3 gap-3">
+                            <Field label="Sample Rows (1–50)">
+                              <Input
+                                value={form.sample_rows}
+                                onChange={(e) => set('sample_rows', e.target.value)}
+                                inputMode="numeric"
+                                className="h-9"
+                              />
+                            </Field>
+                            <Field label="Max Assets (1–1000)">
+                              <Input
+                                value={form.sample_max_assets}
+                                onChange={(e) => set('sample_max_assets', e.target.value)}
+                                inputMode="numeric"
+                                className="h-9"
+                              />
+                            </Field>
+                            <Field label="Timeout (5–60s)">
+                              <Input
+                                value={form.sample_timeout_seconds}
+                                onChange={(e) => set('sample_timeout_seconds', e.target.value)}
+                                inputMode="numeric"
+                                className="h-9"
+                              />
+                            </Field>
+                          </div>
+                          <ToggleRow
+                            label="Redact PII / Restricted / Masked Columns"
+                            description="Skip selecting masked or PII-tagged columns and replace values with [REDACTED]."
+                            checked={form.sample_skip_pii_columns}
+                            onChange={(v) => set('sample_skip_pii_columns', v)}
+                          />
+                          <ToggleRow
+                            label="Include Views in Sampling"
+                            description="Off by default to avoid expensive full scans on complex views."
+                            checked={form.sample_include_views}
+                            onChange={(v) => set('sample_include_views', v)}
+                          />
+                        </div>
+                      )}
+                      <ToggleRow
+                        label="Include Sample Queries"
+                        description="Extract top popular SELECT queries per asset from ACCOUNT_USAGE.QUERY_HISTORY (SQL pushdown) with safe starter query fallback."
+                        checked={form.include_sample_queries}
+                        onChange={(v) => set('include_sample_queries', v)}
+                      />
+                      {form.include_sample_queries && (
+                        <div className="py-2.5 pl-3">
+                          <Field label="Sample Queries per Asset (1–20)">
+                            <Input
+                              value={form.sample_queries_per_asset}
+                              onChange={(e) => set('sample_queries_per_asset', e.target.value)}
+                              inputMode="numeric"
+                              className="h-9 w-28"
+                            />
+                          </Field>
+                        </div>
+                      )}
                       <ToggleRow
                         label="Include Query History Lineage"
                         description="Parse CTAS/CREATE VIEW/INSERT/MERGE/UPDATE from ACCOUNT_USAGE.QUERY_HISTORY (uses extra warehouse credits & 45–180m latency). Runs alongside GET_LINEAGE; SELECT * and unqualified columns are resolved from catalog schema."

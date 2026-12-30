@@ -10,18 +10,22 @@ import {
   Copy,
   Database,
   EyeOff,
+  FileCode2,
   GitBranch,
   Layers,
   Lock,
+  Pencil,
+  Plus,
   Search,
   Shield,
   Table2,
+  Trash2,
   TriangleAlert,
 } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import { formatBytes, formatCompactNumber } from '@/components/quality-explorer'
 import { PlatformIcon } from '@/components/platform-icon'
-import type { AssetEditRequest, AssetSecurityDetail, ImpactSummary, SemanticViewMetadata, TagItem } from '@/api/client'
+import type { AssetEditRequest, AssetSampleData, AssetSampleQuery, AssetSecurityDetail, ImpactSummary, SemanticViewMetadata, TagItem } from '@/api/client'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import { GlossaryChip, GlossaryTermPicker, MultiTagPicker, SearchableCombobox, SelectMenu, TagChip } from '@/components/ui/pickers'
 import LineageFlowExplorer from '@/components/lineage-flow'
@@ -44,8 +48,8 @@ import {
 import { formatDateTime, relativeTime, cn } from '@/lib/utils'
 import { ForbiddenPage } from '@/pages/errors'
 
-type Tab = 'schema' | 'quality' | 'profile' | 'properties' | 'sql' | 'lineage' | 'security'
-const TAB_KEYS: Tab[] = ['schema', 'quality', 'profile', 'properties', 'sql', 'lineage', 'security']
+type Tab = 'schema' | 'quality' | 'profile' | 'properties' | 'sql' | 'lineage' | 'security' | 'sample-data'
+const TAB_KEYS: Tab[] = ['schema', 'quality', 'profile', 'properties', 'sql', 'lineage', 'security', 'sample-data']
 
 type Edits = {
   description?: string
@@ -129,7 +133,7 @@ export default function AssetDetailPage() {
   const [saveError, setSaveError] = useState<string | null>(null)
   const [columnSearch, setColumnSearch] = useState('')
   const [columnSort, setColumnSort] = useState<'ordinal' | 'name' | 'type'>('ordinal')
-  const [sqlMode, setSqlMode] = useState<'compiled' | 'raw' | 'ddl'>('raw')
+  const [sqlMode, setSqlMode] = useState<'compiled' | 'raw' | 'ddl' | 'sample-queries'>('raw')
   const [expandedDesc, setExpandedDesc] = useState<Record<string, boolean>>({})
 
   const detail = useQuery({
@@ -152,6 +156,8 @@ export default function AssetDetailPage() {
   const glossaryTerms = useQuery({ queryKey: ['glossary-terms-picker'], queryFn: () => api.glossaryTerms({ limit: 100 }), enabled: Boolean(id), retry: false })
   const profile = useQuery({ queryKey: ['asset-profile', id], queryFn: () => api.assetProfile(id!), enabled: Boolean(id) && tab === 'profile', retry: false })
   const securityDetail = useQuery({ queryKey: ['asset-security', id], queryFn: () => api.assetSecurity(id!), enabled: Boolean(id) && tab === 'security', retry: false })
+  const sampleData = useQuery({ queryKey: ['asset-sample-data', id], queryFn: () => api.assetSampleData(id!), enabled: Boolean(id) && tab === 'sample-data', retry: false })
+  const sampleQueries = useQuery({ queryKey: ['asset-sample-queries', id], queryFn: () => api.assetSampleQueries(id!), enabled: Boolean(id) && tab === 'sql', retry: false })
 
   useEffect(() => {
     setEdits(emptyEdits)
@@ -312,11 +318,13 @@ export default function AssetDetailPage() {
   const compiledCode = dbtMeta.dbt?.compiled_code ?? ''
   const rawCode = dbtMeta.dbt?.raw_code ?? ''
   const ddlCode = asset.ddl ?? ''
-  const sqlModes: { key: 'raw' | 'compiled' | 'ddl'; label: string; content: string }[] = []
+  const sqlModes: { key: 'raw' | 'compiled' | 'ddl' | 'sample-queries'; label: string; content: string }[] = []
   if (rawCode) sqlModes.push({ key: 'raw', label: 'Raw', content: rawCode })
   if (compiledCode) sqlModes.push({ key: 'compiled', label: 'Compiled', content: compiledCode })
   if (ddlCode) sqlModes.push({ key: 'ddl', label: 'DDL (Snowflake)', content: ddlCode })
-  const initialSqlMode = (sqlMode as string) && sqlModes.some((m) => m.key === sqlMode) ? sqlMode : (rawCode ? 'raw' : compiledCode ? 'compiled' : 'ddl')
+  const sqCount = sampleQueries.data?.queries.length ?? 0
+  sqlModes.push({ key: 'sample-queries', label: sqCount > 0 ? `Sample Queries (${sqCount})` : 'Sample Queries', content: '' })
+  const initialSqlMode = sqlModes.some((m) => m.key === sqlMode) ? sqlMode : (rawCode ? 'raw' : compiledCode ? 'compiled' : ddlCode ? 'ddl' : 'sample-queries')
   const activeSql = sqlModes.find((m) => m.key === initialSqlMode)?.content ?? ''
   const copy = (text: string, what: string) => {
     void navigator.clipboard?.writeText(text).then(() => toast.success(`${what} copied`)).catch(() => toast.error('Copy failed'))
@@ -560,6 +568,7 @@ export default function AssetDetailPage() {
                 ['sql', 'SQL', Database],
                 ['lineage', 'Lineage', GitBranch],
                 ['security', security && security.policy_count > 0 ? `Security (${security.policy_count})` : 'Security', Shield],
+                ['sample-data', 'Sample Data', FileCode2],
               ] as [Tab, string, typeof Table2][]
             ).map(([key, label, Icon]) => (
               <button
@@ -798,30 +807,37 @@ export default function AssetDetailPage() {
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
                 <CardTitle className="text-base">SQL</CardTitle>
-                {sqlModes.length > 0 && (
-                  <div className="flex items-center gap-2">
-                    {sqlModes.length > 1 && (
-                      <div className="inline-flex rounded-full bg-slate-100 p-1 dark:bg-slate-800">
-                        {sqlModes.map((m) => (
-                          <button
-                            key={m.key}
-                            type="button"
-                            onClick={() => setSqlMode(m.key)}
-                            className={`rounded-full px-3 py-1 text-xs font-medium ${initialSqlMode === m.key ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100' : 'text-slate-500'}`}
-                          >
-                            {m.label}
-                          </button>
-                        ))}
-                      </div>
-                    )}
+                <div className="flex items-center gap-2">
+                  <div className="inline-flex flex-wrap rounded-full bg-slate-100 p-1 dark:bg-slate-800">
+                    {sqlModes.map((m) => (
+                      <button
+                        key={m.key}
+                        type="button"
+                        onClick={() => setSqlMode(m.key)}
+                        className={`rounded-full px-3 py-1 text-xs font-medium ${initialSqlMode === m.key ? 'bg-white text-slate-900 shadow-sm dark:bg-slate-700 dark:text-slate-100' : 'text-slate-500'}`}
+                      >
+                        {m.label}
+                      </button>
+                    ))}
+                  </div>
+                  {initialSqlMode !== 'sample-queries' && activeSql && (
                     <Button size="sm" variant="outline" onClick={() => copy(activeSql, 'SQL')}>
                       <Copy className="h-3.5 w-3.5" /> Copy SQL
                     </Button>
-                  </div>
-                )}
+                  )}
+                </div>
               </CardHeader>
               <CardContent>
-                {activeSql ? (
+                {initialSqlMode === 'sample-queries' ? (
+                  <SampleQueriesPanel
+                    assetId={asset.id}
+                    queries={sampleQueries.data?.queries ?? []}
+                    isLoading={sampleQueries.isLoading}
+                    canWrite={canEdit}
+                    onCopy={(text) => copy(text, 'Sample SQL')}
+                    onChanged={() => void queryClient.invalidateQueries({ queryKey: ['asset-sample-queries', id] })}
+                  />
+                ) : activeSql ? (
                   <pre className="max-h-[520px] overflow-auto rounded-lg border border-slate-200 bg-slate-50 p-4 font-mono text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">{activeSql}</pre>
                 ) : asset.is_secure ? (
                   <div className="flex items-start gap-2.5 rounded-lg border border-amber-200 bg-amber-50/70 p-4 text-sm text-amber-900 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-200">
@@ -862,6 +878,8 @@ export default function AssetDetailPage() {
           {tab === 'properties' && <PropertiesTab asset={asset} dbtMeta={dbtMeta} />}
 
           {tab === 'security' && <SecurityTab security={securityDetail} />}
+
+          {tab === 'sample-data' && <SampleDataTab sampleData={sampleData} />}
         </div>
 
         <aside className="w-full space-y-4 xl:w-80 xl:shrink-0">
@@ -1442,6 +1460,314 @@ function SecurityTab({ security }: { security: { isLoading: boolean; isError: bo
           )}
         </CardContent>
       </Card>
+    </div>
+  )
+}
+
+function SampleDataTab({ sampleData }: { sampleData: { isLoading: boolean; isError: boolean; data?: AssetSampleData } }) {
+  if (sampleData.isLoading) {
+    return <Card><CardContent className="p-6 text-sm text-slate-500">Loading sample data…</CardContent></Card>
+  }
+  if (sampleData.isError || !sampleData.data) {
+    return <Card><CardContent className="p-6 text-sm text-slate-500">Sample data could not be loaded.</CardContent></Card>
+  }
+  const data = sampleData.data
+  if (!data.has_sample_data) {
+    return (
+      <Card>
+        <CardContent className="rounded-lg p-8 text-center">
+          <p className="text-sm font-medium text-slate-600 dark:text-slate-300">No sample data recorded yet</p>
+          <p className="mt-1 text-xs text-slate-500">
+            Enable <span className="font-mono">Include Sample Data</span> in Settings → Ingestion on the Snowflake service and run ingestion.
+          </p>
+        </CardContent>
+      </Card>
+    )
+  }
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center gap-2 text-xs">
+        <Badge variant="outline">{data.row_count_sampled} row{data.row_count_sampled === 1 ? '' : 's'} sampled (limit {data.row_limit})</Badge>
+        {data.sampled_at && (
+          <span className="text-slate-500" title={formatDateTime(data.sampled_at)}>
+            Sampled {relativeTime(data.sampled_at)}
+          </span>
+        )}
+        {data.redacted_columns.length > 0 && (
+          <Badge variant="palette" className={maskedBadgeClass}>
+            <span className="inline-flex items-center gap-1">
+              <EyeOff className="h-3 w-3" /> {data.redacted_columns.length} redacted: {data.redacted_columns.join(', ')}
+            </span>
+          </Badge>
+        )}
+      </div>
+
+      {data.warnings.length > 0 && (
+        <div className="rounded-lg border border-amber-200 bg-amber-50/70 px-3 py-2 text-xs text-amber-800 dark:border-amber-800 dark:bg-amber-950/30 dark:text-amber-300">
+          {data.warnings.map((w, i) => <div key={i}>{w}</div>)}
+        </div>
+      )}
+
+      <Card>
+        <CardContent className="p-0">
+          <div className="max-h-[540px] overflow-auto">
+            <table className="w-full text-xs">
+              <thead className="sticky top-0 z-10 border-b border-slate-200 bg-slate-50 text-left text-[11px] uppercase text-slate-500 dark:border-slate-800 dark:bg-slate-900">
+                <tr>
+                  <th className="px-3 py-2 font-medium text-slate-400">#</th>
+                  {data.columns.map((c) => (
+                    <th key={c.name} className="whitespace-nowrap px-3 py-2 font-mono font-medium">
+                      <div className="inline-flex items-center gap-1.5">
+                        <span>{c.name}</span>
+                        {(c.redacted || c.is_masked) && (
+                          <span
+                            title={c.redact_reason || 'Redacted sensitive column'}
+                            className={`inline-flex items-center gap-0.5 rounded border px-1 py-0.5 text-[9px] font-semibold uppercase leading-none ${maskedBadgeClass}`}
+                          >
+                            <EyeOff className="h-2.5 w-2.5" /> {c.is_masked ? 'Masked' : 'Redacted'}
+                          </span>
+                        )}
+                      </div>
+                      {c.data_type && <div className="text-[10px] font-normal text-slate-400">{c.data_type}</div>}
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                {data.rows.length === 0 ? (
+                  <tr>
+                    <td colSpan={Math.max(1, data.columns.length + 1)} className="px-4 py-8 text-center text-slate-500">
+                      0 rows returned from preview query.
+                    </td>
+                  </tr>
+                ) : (
+                  data.rows.map((row, idx) => (
+                    <tr key={idx} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
+                      <td className="px-3 py-2 font-mono text-slate-400">{idx + 1}</td>
+                      {data.columns.map((c) => {
+                        const rawVal = row[c.name]
+                        const isRedacted = c.redacted || rawVal === '[REDACTED]'
+                        const display =
+                          rawVal === null || rawVal === undefined
+                            ? 'NULL'
+                            : typeof rawVal === 'object'
+                              ? JSON.stringify(rawVal)
+                              : String(rawVal)
+                        return (
+                          <td
+                            key={c.name}
+                            className={`max-w-[280px] truncate px-3 py-2 font-mono ${
+                              isRedacted
+                                ? 'text-amber-700 dark:text-amber-300'
+                                : rawVal === null || rawVal === undefined
+                                  ? 'italic text-slate-400'
+                                  : 'text-slate-700 dark:text-slate-300'
+                            }`}
+                            title={display}
+                          >
+                            {display}
+                          </td>
+                        )
+                      })}
+                    </tr>
+                  ))
+                )}
+              </tbody>
+            </table>
+          </div>
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+function SampleQueriesPanel({
+  assetId,
+  queries,
+  isLoading,
+  canWrite,
+  onCopy,
+  onChanged,
+}: {
+  assetId: string
+  queries: AssetSampleQuery[]
+  isLoading: boolean
+  canWrite: boolean
+  onCopy: (text: string) => void
+  onChanged: () => void
+}) {
+  const toast = useToast()
+  const [adding, setAdding] = useState(false)
+  const [editingId, setEditingId] = useState<string | null>(null)
+  const [title, setTitle] = useState('')
+  const [description, setDescription] = useState('')
+  const [sqlText, setSqlText] = useState('')
+  const [isPublic, setIsPublic] = useState(false)
+
+  const resetForm = () => {
+    setAdding(false)
+    setEditingId(null)
+    setTitle('')
+    setDescription('')
+    setSqlText('')
+    setIsPublic(false)
+  }
+
+  const createMut = useMutation({
+    mutationFn: () => api.createSampleQuery(assetId, { title: title.trim(), description: description.trim(), sql_text: sqlText.trim(), is_public: isPublic }),
+    onSuccess: () => {
+      toast.success('Sample query added')
+      resetForm()
+      onChanged()
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : String(err)),
+  })
+
+  const updateMut = useMutation({
+    mutationFn: (qid: string) =>
+      api.updateSampleQuery(assetId, qid, { title: title.trim(), description: description.trim(), sql_text: sqlText.trim(), is_public: isPublic }),
+    onSuccess: () => {
+      toast.success('Sample query updated')
+      resetForm()
+      onChanged()
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : String(err)),
+  })
+
+  const deleteMut = useMutation({
+    mutationFn: (qid: string) => api.deleteSampleQuery(assetId, qid),
+    onSuccess: () => {
+      toast.success('Sample query deleted')
+      onChanged()
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : String(err)),
+  })
+
+  const sourceBadge = (src: string) => {
+    if (src === 'manual') return { label: 'Curated', cls: 'border-emerald-200 bg-emerald-50 text-emerald-700 dark:border-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300' }
+    if (src === 'query_history') return { label: 'Popular', cls: 'border-sky-200 bg-sky-50 text-sky-700 dark:border-sky-800 dark:bg-sky-950/40 dark:text-sky-300' }
+    return { label: 'Starter', cls: 'border-slate-200 bg-slate-50 text-slate-600 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-300' }
+  }
+
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <p className="text-xs text-slate-500">
+          Curated, popular Snowflake SELECT queries, and starter templates for this asset.
+        </p>
+        {canWrite && !adding && !editingId && (
+          <Button size="sm" onClick={() => { resetForm(); setAdding(true) }}>
+            <Plus className="h-3.5 w-3.5" /> Add Query
+          </Button>
+        )}
+      </div>
+
+      {(adding || editingId) && (
+        <div className="space-y-3 rounded-lg border border-emerald-200 bg-emerald-50/30 p-4 dark:border-emerald-800 dark:bg-emerald-950/20">
+          <div className="text-xs font-semibold text-slate-700 dark:text-slate-200">
+            {editingId ? 'Edit Sample Query' : 'New Curated Sample Query'}
+          </div>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <Input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Query title" className="h-9 text-xs" />
+            <Input value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Optional description" className="h-9 text-xs" />
+          </div>
+          <textarea
+            value={sqlText}
+            onChange={(e) => setSqlText(e.target.value)}
+            rows={5}
+            placeholder="SELECT ... FROM ... LIMIT 100;"
+            className="w-full rounded-md border border-slate-200 bg-white p-2.5 font-mono text-xs focus:border-emerald-400 focus:outline-none dark:border-slate-700 dark:bg-slate-950"
+          />
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="inline-flex cursor-pointer items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+              <input type="checkbox" checked={isPublic} onChange={(e) => setIsPublic(e.target.checked)} />
+              Show in Marketplace (public)
+            </label>
+            <div className="flex gap-2">
+              <Button size="sm" variant="outline" onClick={resetForm}>Cancel</Button>
+              <Button
+                size="sm"
+                disabled={!title.trim() || !sqlText.trim() || createMut.isPending || updateMut.isPending}
+                onClick={() => (editingId ? updateMut.mutate(editingId) : createMut.mutate())}
+              >
+                {editingId ? 'Save Changes' : 'Create Query'}
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {isLoading ? (
+        <div className="py-6 text-center text-xs text-slate-500">Loading sample queries…</div>
+      ) : queries.length === 0 ? (
+        <div className="rounded-lg border border-dashed border-slate-300 p-8 text-center text-xs text-slate-500 dark:border-slate-700">
+          No sample queries recorded yet.
+        </div>
+      ) : (
+        <div className="space-y-3">
+          {queries.map((q) => {
+            const badge = sourceBadge(q.source)
+            return (
+              <div key={q.id} className="rounded-lg border border-slate-200 p-3.5 dark:border-slate-800">
+                <div className="flex flex-wrap items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-sm font-semibold text-slate-800 dark:text-slate-100">{q.title}</span>
+                      <Badge variant="palette" className={badge.cls}>{badge.label}</Badge>
+                      {q.is_public && (
+                        <Badge variant="palette" className="border-teal-200 bg-teal-50 text-teal-700 dark:border-teal-800 dark:bg-teal-950/40 dark:text-teal-300">
+                          Public
+                        </Badge>
+                      )}
+                    </div>
+                    {q.description && <p className="mt-0.5 text-xs text-slate-500">{q.description}</p>}
+                    <div className="mt-1 flex flex-wrap items-center gap-3 text-[11px] text-slate-400">
+                      {q.execution_count > 0 && <span>{q.execution_count.toLocaleString()} executions</span>}
+                      {q.avg_duration_ms != null && <span>avg {q.avg_duration_ms} ms</span>}
+                      {q.last_executed_at && <span>last run {relativeTime(q.last_executed_at)}</span>}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1">
+                    <Button size="sm" variant="outline" onClick={() => onCopy(q.sql_text)}>
+                      <Copy className="h-3 w-3" /> Copy
+                    </Button>
+                    {canWrite && (
+                      <>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label="Edit query"
+                          onClick={() => {
+                            setAdding(false)
+                            setEditingId(q.id)
+                            setTitle(q.title)
+                            setDescription(q.description)
+                            setSqlText(q.sql_text)
+                            setIsPublic(q.is_public)
+                          }}
+                        >
+                          <Pencil className="h-3.5 w-3.5" />
+                        </Button>
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          aria-label="Delete query"
+                          onClick={() => deleteMut.mutate(q.id)}
+                        >
+                          <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                        </Button>
+                      </>
+                    )}
+                  </div>
+                </div>
+                <pre className="mt-2.5 max-h-56 overflow-auto rounded-md border border-slate-200 bg-slate-50 p-3 font-mono text-xs leading-relaxed text-slate-700 dark:border-slate-800 dark:bg-slate-950 dark:text-slate-300">
+                  {q.sql_text}
+                </pre>
+              </div>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }

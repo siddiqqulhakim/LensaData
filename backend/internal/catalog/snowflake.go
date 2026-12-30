@@ -2,6 +2,8 @@ package catalog
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -79,12 +81,39 @@ type SnowflakeAsset struct {
 	SemanticView       *SnowflakeSemanticView `json:"semantic_view,omitempty"`
 	Policies           []SnowflakePolicyRef   `json:"policies"`
 	Grants             []SnowflakeGrant       `json:"grants"`
-	PoliciesIncluded   bool                   `json:"policies_included"`
-	GrantsIncluded     bool                   `json:"grants_included"`
-	SecurityOnly       bool                   `json:"security_only"`
-	ClusteringKey      string                 `json:"clustering_key"`
-	RetentionTime      *int64                 `json:"retention_time"`
-	Comment            string                 `json:"comment"`
+	PoliciesIncluded      bool                   `json:"policies_included"`
+	GrantsIncluded        bool                   `json:"grants_included"`
+	SecurityOnly          bool                   `json:"security_only"`
+	SampleData            *SnowflakeSampleData   `json:"sample_data,omitempty"`
+	SampleQueries         []SnowflakeSampleQuery `json:"sample_queries"`
+	SampleDataIncluded    bool                   `json:"sample_data_included"`
+	SampleQueriesIncluded bool                   `json:"sample_queries_included"`
+	ClusteringKey         string                 `json:"clustering_key"`
+	RetentionTime         *int64                 `json:"retention_time"`
+	Comment               string                 `json:"comment"`
+}
+
+// SnowflakeSampleData carries sampled preview rows and redaction metadata for one asset.
+type SnowflakeSampleData struct {
+	Columns         []map[string]any `json:"columns"`
+	Rows            []map[string]any `json:"rows"`
+	RowLimit        int              `json:"row_limit"`
+	RowCountSampled int              `json:"row_count_sampled"`
+	RedactedColumns []string         `json:"redacted_columns"`
+	Warnings        []string         `json:"warnings"`
+	SampledAt       string           `json:"sampled_at"`
+}
+
+// SnowflakeSampleQuery carries one auto-extracted or starter sample query for an asset.
+type SnowflakeSampleQuery struct {
+	Title          string `json:"title"`
+	Description    string `json:"description"`
+	SQLText        string `json:"sql_text"`
+	Language       string `json:"language"`
+	Source         string `json:"source"`
+	ExecutionCount int    `json:"execution_count"`
+	AvgDurationMs  *int   `json:"avg_duration_ms"`
+	LastExecutedAt string `json:"last_executed_at"`
 }
 
 // SnowflakeSemanticView holds structured metadata for Snowflake SEMANTIC VIEW objects.
@@ -156,16 +185,18 @@ type SnowflakeTagValue struct {
 
 // SnowflakeIngestResult counts what a Snowflake batch changed and reports stale marks.
 type SnowflakeIngestResult struct {
-	AssetsUpserted      int
-	AssetsEnriched      int
-	AssetsStale         int
-	ColumnsUpserted     int
-	TagsUpserted        int
-	PoliciesUpserted    int
-	GrantsUpserted      int
-	EdgesUpserted       int
-	ColumnEdgesUpserted int
-	Warnings            []string
+	AssetsUpserted        int
+	AssetsEnriched        int
+	AssetsStale           int
+	ColumnsUpserted       int
+	TagsUpserted          int
+	PoliciesUpserted      int
+	GrantsUpserted        int
+	SampledAssets         int
+	SampleQueriesUpserted int
+	EdgesUpserted         int
+	ColumnEdgesUpserted   int
+	Warnings              []string
 }
 
 const (
@@ -229,7 +260,7 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 
 	// --- assets ---
 	for _, a := range facet.Assets {
-		upserted, enriched, colCount, tagCount, polCount, grantCount, aerr := upsertSnowflakeAsset(ctx, q, serviceID, serviceName, defaultDomainID, runID, a)
+		upserted, enriched, colCount, tagCount, polCount, grantCount, sampled, sqCount, aerr := upsertSnowflakeAsset(ctx, q, serviceID, serviceName, defaultDomainID, runID, a)
 		if aerr != nil {
 			return SnowflakeIngestResult{}, fmt.Errorf("upsert snowflake asset %q: %w", a.AssetKey, aerr)
 		}
@@ -239,6 +270,8 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 		res.TagsUpserted += tagCount
 		res.PoliciesUpserted += polCount
 		res.GrantsUpserted += grantCount
+		res.SampledAssets += sampled
+		res.SampleQueriesUpserted += sqCount
 	}
 	res.Warnings = append(res.Warnings, facet.Warnings...)
 	_ = prevWarnings
@@ -335,9 +368,11 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 			"assets_stale":          res.AssetsStale,
 			"columns":               res.ColumnsUpserted,
 			"object_tags":           res.TagsUpserted,
-			"policies_upserted":     res.PoliciesUpserted,
-			"grants_upserted":       res.GrantsUpserted,
-			"edges_upserted":        res.EdgesUpserted,
+			"policies_upserted":       res.PoliciesUpserted,
+			"grants_upserted":         res.GrantsUpserted,
+			"sampled_assets":          res.SampledAssets,
+			"sample_queries_upserted": res.SampleQueriesUpserted,
+			"edges_upserted":          res.EdgesUpserted,
 			"column_edges_upserted": res.ColumnEdgesUpserted,
 		},
 		"warnings": res.Warnings,
@@ -544,7 +579,7 @@ func resolveSnowflakeService(ctx context.Context, q *sqlcdb.Queries, serviceID, 
 	return svc.ID, strings.ToLower(svc.Name), true, nil
 }
 
-func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgtype.UUID, serviceName string, defaultDomainID pgtype.UUID, runID string, a SnowflakeAsset) (assets, enriched, columns, tags, policies, grants int, err error) {
+func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgtype.UUID, serviceName string, defaultDomainID pgtype.UUID, runID string, a SnowflakeAsset) (assets, enriched, columns, tags, policies, grants, sampled, sampleQueries int, err error) {
 	name := strings.ToLower(strings.TrimSpace(a.Name))
 	database := strings.ToLower(strings.TrimSpace(a.Database))
 	schemaName := strings.ToLower(strings.TrimSpace(a.Schema))
@@ -625,7 +660,7 @@ func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgty
 		SecurityOnly:       a.SecurityOnly,
 	})
 	if rerr != nil {
-		return 0, 0, 0, 0, 0, 0, rerr
+		return 0, 0, 0, 0, 0, 0, 0, 0, rerr
 	}
 	if !a.SecurityOnly {
 		assets = 1
@@ -828,7 +863,7 @@ func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgty
 			Source:            snowflakePlatform,
 			LastSeenRunID:     pgtype.Text{String: runID, Valid: true},
 		}); perr != nil {
-			return assets, enriched, columns, tags, policies, grants, fmt.Errorf("upsert policy %q: %w", pFQN, perr)
+			return assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, fmt.Errorf("upsert policy %q: %w", pFQN, perr)
 		}
 		policies++
 	}
@@ -837,7 +872,7 @@ func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgty
 			AssetID: upserted.ID,
 			RunID:   runID,
 		}); derr != nil {
-			return assets, enriched, columns, tags, policies, grants, fmt.Errorf("delete stale policies: %w", derr)
+			return assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, fmt.Errorf("delete stale policies: %w", derr)
 		}
 		_, _ = q.ResetColumnMaskedFlagsForAsset(ctx, upserted.ID)
 		_, _ = q.MarkMaskedColumnsForAsset(ctx, upserted.ID)
@@ -862,7 +897,7 @@ func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgty
 			GrantedBy:     strings.TrimSpace(g.GrantedBy),
 			LastSeenRunID: pgtype.Text{String: runID, Valid: true},
 		}); gerr != nil {
-			return assets, enriched, columns, tags, policies, grants, fmt.Errorf("upsert grant %q/%q: %w", grantee, priv, gerr)
+			return assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, fmt.Errorf("upsert grant %q/%q: %w", grantee, priv, gerr)
 		}
 		grants++
 	}
@@ -871,11 +906,111 @@ func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgty
 			AssetID: upserted.ID,
 			RunID:   runID,
 		}); derr != nil {
-			return assets, enriched, columns, tags, policies, grants, fmt.Errorf("delete stale grants: %w", derr)
+			return assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, fmt.Errorf("delete stale grants: %w", derr)
 		}
 	}
 
-	return assets, enriched, columns, tags, policies, grants, nil
+	// --- Sample Data (Milestone 1) ---
+	if a.SampleDataIncluded && a.SampleData != nil {
+		sd := a.SampleData
+		colsVal := sd.Columns
+		if colsVal == nil {
+			colsVal = []map[string]any{}
+		}
+		rowsVal := sd.Rows
+		if rowsVal == nil {
+			rowsVal = []map[string]any{}
+		}
+		rowLim := sd.RowLimit
+		if rowLim < 1 {
+			rowLim = 10
+		}
+		if rowLim > 50 {
+			rowLim = 50
+		}
+		redacted := lowerStrings(sd.RedactedColumns)
+		if redacted == nil {
+			redacted = []string{}
+		}
+		warns := sd.Warnings
+		if warns == nil {
+			warns = []string{}
+		}
+		var sampledAt pgtype.Timestamptz
+		if t, perr := time.Parse(time.RFC3339Nano, strings.TrimSpace(sd.SampledAt)); perr == nil {
+			sampledAt = pgtype.Timestamptz{Time: t.UTC(), Valid: true}
+		} else {
+			sampledAt = pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true}
+		}
+		if _, serr := q.UpsertAssetSampleData(ctx, sqlcdb.UpsertAssetSampleDataParams{
+			AssetID:         upserted.ID,
+			Columns:         mustJSON(colsVal),
+			Rows:            mustJSON(rowsVal),
+			RowLimit:        int32(rowLim),
+			RowCountSampled: int32(sd.RowCountSampled),
+			RedactedColumns: redacted,
+			Warnings:        warns,
+			RunID:           runID,
+			SampledAt:       sampledAt,
+		}); serr != nil {
+			return assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, fmt.Errorf("upsert sample data: %w", serr)
+		}
+		sampled = 1
+	}
+
+	// --- Sample Queries (Milestone 1; never touches source='manual') ---
+	if a.SampleQueriesIncluded {
+		for _, sq := range a.SampleQueries {
+			title := strings.TrimSpace(sq.Title)
+			sqlText := strings.TrimSpace(sq.SQLText)
+			src := strings.ToLower(strings.TrimSpace(sq.Source))
+			if title == "" || sqlText == "" {
+				continue
+			}
+			if src != "query_history" && src != "auto_template" {
+				src = "query_history"
+			}
+			var avgMs pgtype.Int4
+			if sq.AvgDurationMs != nil {
+				avgMs = pgtype.Int4{Int32: int32(*sq.AvgDurationMs), Valid: true}
+			}
+			var lastExec pgtype.Timestamptz
+			if t, perr := time.Parse(time.RFC3339Nano, strings.TrimSpace(sq.LastExecutedAt)); perr == nil {
+				lastExec = pgtype.Timestamptz{Time: t.UTC(), Valid: true}
+			}
+			if _, qerr := q.UpsertAutoSampleQuery(ctx, sqlcdb.UpsertAutoSampleQueryParams{
+				AssetID:        upserted.ID,
+				Title:          title,
+				Description:    strings.TrimSpace(sq.Description),
+				SqlText:        sqlText,
+				Language:       strings.TrimSpace(sq.Language),
+				Source:         src,
+				ExecutionCount: int32(sq.ExecutionCount),
+				AvgDurationMs:  avgMs,
+				LastExecutedAt: lastExec,
+				SqlHash:        NormalizeSQLHash(sqlText),
+				LastSeenRunID:  pgtype.Text{String: runID, Valid: true},
+			}); qerr != nil {
+				return assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, fmt.Errorf("upsert sample query: %w", qerr)
+			}
+			sampleQueries++
+		}
+		if _, derr := q.DeleteStaleAutoSampleQueries(ctx, sqlcdb.DeleteStaleAutoSampleQueriesParams{
+			AssetID: upserted.ID,
+			RunID:   runID,
+		}); derr != nil {
+			return assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, fmt.Errorf("delete stale sample queries: %w", derr)
+		}
+	}
+
+	return assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, nil
+}
+
+// NormalizeSQLHash computes a stable sha256 hex digest of whitespace-normalized lowercase SQL.
+func NormalizeSQLHash(sqlText string) string {
+	norm := strings.ToLower(strings.Join(strings.Fields(strings.TrimSpace(sqlText)), " "))
+	sum := sha256.Sum256([]byte(norm))
+	return hex.EncodeToString(sum[:])
 }
 
 func normalizePolicyKind(kind string) string {

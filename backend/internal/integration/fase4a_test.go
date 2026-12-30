@@ -17,8 +17,8 @@ func cleanupFase4A(t *testing.T, env *testEnv) {
 	_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE asset_key LIKE 'testf4a%'`)
 	_, _ = env.pool.Exec(ctx, `DELETE FROM ingestion_runs WHERE run_id LIKE 'sf-test-%' OR run_id LIKE 'dbt-test-f4a-%'`)
 	_, _ = env.pool.Exec(ctx, `DELETE FROM tags WHERE fqn LIKE 'snowflake.test_tag%'`)
-	_, _ = env.pool.Exec(ctx, `DELETE FROM services WHERE target_service_id IN (SELECT id FROM services WHERE name LIKE 'testf4a-%')`)
-	_, _ = env.pool.Exec(ctx, `DELETE FROM services WHERE name LIKE 'testf4a-%'`)
+	_, _ = env.pool.Exec(ctx, `DELETE FROM services WHERE target_service_id IN (SELECT id FROM services WHERE name LIKE 'testf4a-%' OR name LIKE 'testf4f-%')`)
+	_, _ = env.pool.Exec(ctx, `DELETE FROM services WHERE name LIKE 'testf4a-%' OR name LIKE 'testf4f-%'`)
 }
 
 func sfBasePayload(runID string) map[string]any {
