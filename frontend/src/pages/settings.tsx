@@ -6,6 +6,7 @@ import { api, ApiError } from '@/api/client'
 import { useAuth, usePermission } from '@/hooks/auth'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import Modal from '@/components/modal'
+import { RolesPermissionsTab } from '@/components/settings/roles-permissions-tab'
 import { domainBadgeClass, statusBadgeClass } from '@/lib/badges'
 import { formatDateTime } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
@@ -185,41 +186,11 @@ export default function SettingsPage() {
       )}
 
       {tab === 'rbac' && (
-        <div className="grid gap-4 lg:grid-cols-2">
-          <Card>
-            <CardHeader><CardTitle className="text-base">Roles → permissions</CardTitle></CardHeader>
-            <CardContent className="p-0">
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {(roles.data?.roles ?? []).map((r) => (
-                  <div key={r.id} className="px-6 py-3">
-                    <div className="flex items-center gap-2">
-                      <Badge variant="palette" className={statusBadgeClass('approved')}>{r.name}</Badge>
-                      <span className="text-xs text-slate-500">{r.description}</span>
-                    </div>
-                    <div className="mt-1.5 flex flex-wrap gap-1">
-                      {r.permissions.map((p) => (
-                        <code key={p} className="rounded bg-slate-100 px-1.5 py-0.5 text-[10px] dark:bg-slate-800">{p}</code>
-                      ))}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-          <Card>
-            <CardHeader><CardTitle className="text-base">Permissions</CardTitle></CardHeader>
-            <CardContent className="p-0">
-              <div className="divide-y divide-slate-100 dark:divide-slate-800">
-                {(perms.data?.permissions ?? []).map((p) => (
-                  <div key={p.id} className="flex items-center justify-between px-6 py-2.5 text-sm">
-                    <code className="font-mono">{p.code}</code>
-                    <span className="text-xs text-slate-500">{p.description}</span>
-                  </div>
-                ))}
-              </div>
-            </CardContent>
-          </Card>
-        </div>
+        <RolesPermissionsTab
+          roles={roles.data?.roles ?? []}
+          permissions={perms.data?.permissions ?? []}
+          isLoading={roles.isLoading || perms.isLoading}
+        />
       )}
 
       {tab === 'audit' && (

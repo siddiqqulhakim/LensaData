@@ -324,28 +324,6 @@ type adminUserDTO struct {
 	Bindings    []roleBindingDTO `json:"bindings"`
 }
 
-func (s *Server) handleAdminRoles(w http.ResponseWriter, r *http.Request) {
-	rows, err := s.pool.Queries.ListRolesWithPermissions(r.Context())
-	if err != nil {
-		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to list roles")
-		return
-	}
-	out := make([]map[string]any, 0, len(rows))
-	for _, row := range rows {
-		perms := row.Permissions
-		if perms == nil {
-			perms = []string{}
-		}
-		out = append(out, map[string]any{
-			"id":          uuid.UUID(row.ID.Bytes).String(),
-			"name":        row.Name,
-			"description": row.Description,
-			"permissions": perms,
-		})
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{"roles": out})
-}
-
 func (s *Server) handleAdminPermissions(w http.ResponseWriter, r *http.Request) {
 	rows, err := s.pool.Queries.ListPermissions(r.Context())
 	if err != nil {

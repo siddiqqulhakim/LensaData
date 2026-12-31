@@ -180,7 +180,7 @@ type marketplaceScope struct {
 }
 
 func (s *Server) marketplaceScopeFor(user *auth.DBUser) marketplaceScope {
-	scope, allowed := s.catalogScopeFor(user)
+	scope, allowed := s.scopeForPerms(user, "marketplace:restricted:read", "catalog:read", "metadata:read")
 	if !allowed {
 		return marketplaceScope{hasCatalogRead: false, allowAll: false, domainIDs: []pgtype.UUID{}}
 	}

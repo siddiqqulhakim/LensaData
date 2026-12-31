@@ -287,8 +287,8 @@ func TestMe_RoleBindingsAndDomainPermissions(t *testing.T) {
 	for _, dp := range me.DomainPermissions {
 		bySlug[dp.DomainSlug] = dp.Permissions
 	}
-	if len(bySlug["mining"]) != 9 {
-		t.Errorf("steward mining domain permissions = %v, want 9", bySlug["mining"])
+	if len(bySlug["mining"]) != 34 {
+		t.Errorf("steward mining domain permissions = %d (%v), want 34", len(bySlug["mining"]), bySlug["mining"])
 	}
 	if len(bySlug["processing"]) != 0 {
 		t.Errorf("steward processing domain permissions = %v, want empty", bySlug["processing"])
@@ -304,8 +304,8 @@ func TestMe_RoleBindingsAndDomainPermissions(t *testing.T) {
 		t.Fatalf("decode admin me: %v", err)
 	}
 	for _, dp := range me.DomainPermissions {
-		if len(dp.Permissions) != 11 {
-			t.Errorf("admin domain %s permissions = %v, want 11", dp.DomainSlug, dp.Permissions)
+		if len(dp.Permissions) != 50 {
+			t.Errorf("admin domain %s permissions = %d (%v), want 50", dp.DomainSlug, len(dp.Permissions), dp.Permissions)
 		}
 	}
 }

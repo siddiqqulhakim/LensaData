@@ -55,7 +55,7 @@ func validateJSONObject(name string, data []byte, requireNodes bool) error {
 // handleDbtUpload accepts multipart dbt artifacts, stores them under
 // /data/uploads/<run_id>/ and enqueues a dbt_upload_ingest River job.
 func (s *Server) handleDbtUpload(w http.ResponseWriter, r *http.Request) {
-	user, ok := s.requireIngestionRun(w, r)
+	user, ok := s.requireAnyGlobal(w, r, "ingestion:dbt:upload", "ingestion:run", "admin:manage")
 	if !ok {
 		return
 	}
@@ -243,7 +243,7 @@ func (s *Server) handleDbtUpload(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleIngestionRuns(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireIngestionRun(w, r); !ok {
+	if _, ok := s.requireAnyGlobal(w, r, "ingestion:read", "ingestion:run", "admin:manage"); !ok {
 		return
 	}
 	q := r.URL.Query()

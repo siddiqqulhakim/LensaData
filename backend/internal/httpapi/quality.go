@@ -176,7 +176,7 @@ func qualityAssertionDTO(row sqlcdb.ListQualityAssertionsRow) map[string]any {
 }
 
 func (s *Server) handleQualityAssertions(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "quality:read", "metadata:read")
 	if !ok {
 		return
 	}
@@ -263,7 +263,7 @@ func (s *Server) qualitySummaryResponse(r *http.Request, w http.ResponseWriter, 
 }
 
 func (s *Server) handleQualitySummary(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "quality:read", "metadata:read")
 	if !ok {
 		return
 	}
@@ -285,7 +285,7 @@ func (s *Server) handleQualitySummary(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleQualitySummaryForAsset(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "quality:read", "metadata:read")
 	if !ok {
 		return
 	}
@@ -377,8 +377,13 @@ func (s *Server) handleQualityAssertionCreate(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, http.StatusNotFound, "not_found", "Asset not found")
 		return
 	}
-	if !asset.DomainID.Valid || !s.canInDomain(user, "metadata:write", uuid.UUID(asset.DomainID.Bytes)) {
-		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing metadata:write in asset domain")
+	if !asset.DomainID.Valid {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing quality:write in asset domain")
+		return
+	}
+	domID := uuid.UUID(asset.DomainID.Bytes)
+	if !authzCanAny(user, &domID, "quality:write", "metadata:write") {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing quality:write in asset domain")
 		return
 	}
 	col := strings.TrimSpace(req.ColumnName)

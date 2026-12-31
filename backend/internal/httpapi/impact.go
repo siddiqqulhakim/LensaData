@@ -30,7 +30,7 @@ type impactAssetDTO struct {
 }
 
 func (s *Server) handleAssetImpact(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "catalog:lineage:read", "metadata:read")
 	if !ok {
 		return
 	}

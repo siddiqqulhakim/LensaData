@@ -414,7 +414,7 @@ func buildPolicySummary(rows []sqlcdb.AssetPolicy, grantCount int) ([]assetPolic
 
 // handleCatalogAssetSecurity returns full policies applied and grants/privileges for an asset.
 func (s *Server) handleCatalogAssetSecurity(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "catalog:security:read", "metadata:read")
 	if !ok {
 		return
 	}

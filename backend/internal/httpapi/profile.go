@@ -14,7 +14,7 @@ import (
 // handleAssetProfile returns the asset_profiles row plus catalog.json stats /
 // per-column metadata for the Profile tab.
 func (s *Server) handleAssetProfile(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "catalog:profile:read", "metadata:read")
 	if !ok {
 		return
 	}

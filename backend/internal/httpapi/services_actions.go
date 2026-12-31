@@ -73,7 +73,7 @@ func (s *Server) callWorker(ctx context.Context, path string, payload any, timeo
 }
 
 func (s *Server) handleTestService(w http.ResponseWriter, r *http.Request) {
-	user, ok := s.requireIngestionRun(w, r)
+	user, ok := s.requireAnyGlobal(w, r, "services:test", "services:manage", "ingestion:run", "admin:manage")
 	if !ok {
 		return
 	}
@@ -124,7 +124,7 @@ func (s *Server) handleTestService(w http.ResponseWriter, r *http.Request) {
 // handleTestServiceConfig tests a connection using the submitted config without
 // persisting anything (no service create/update, no last_test_* update, no audit).
 func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireIngestionRun(w, r); !ok {
+	if _, ok := s.requireAnyGlobal(w, r, "services:test", "services:manage", "ingestion:run", "admin:manage"); !ok {
 		return
 	}
 	var req serviceTestConfigReq

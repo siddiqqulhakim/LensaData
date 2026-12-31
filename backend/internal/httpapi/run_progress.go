@@ -111,7 +111,7 @@ func (s *Server) handlePostRunProgress(w http.ResponseWriter, r *http.Request) {
 // handleGetRunProgress returns the stored progress for one ingestion run.
 // Session auth, same permissions as the run list/logs.
 func (s *Server) handleGetRunProgress(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireIngestionRun(w, r); !ok {
+	if _, ok := s.requireAnyGlobal(w, r, "ingestion:read", "ingestion:run", "admin:manage"); !ok {
 		return
 	}
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))

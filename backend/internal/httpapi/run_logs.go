@@ -93,7 +93,7 @@ func (s *Server) handlePostRunLogs(w http.ResponseWriter, r *http.Request) {
 
 // handleListRunLogs returns stored debug logs for a run (session auth).
 func (s *Server) handleListRunLogs(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireIngestionRun(w, r); !ok {
+	if _, ok := s.requireAnyGlobal(w, r, "ingestion:logs:read", "ingestion:read", "ingestion:run", "admin:manage"); !ok {
 		return
 	}
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))

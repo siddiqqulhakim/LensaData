@@ -85,7 +85,7 @@ func createApprovalWithSteps(ctx context.Context, q *sqlcdb.Queries, in createAp
 var errConflict = errors.New("conflict")
 
 func (s *Server) handleApprovalsList(w http.ResponseWriter, r *http.Request) {
-	user, scope, ok := s.requireCatalogAccess(w, r)
+	user, scope, ok := s.requireDomainScope(w, r, "approvals:read", "metadata:read")
 	if !ok {
 		return
 	}
@@ -182,7 +182,7 @@ func approvalListItem(
 }
 
 func (s *Server) handleApprovalDetail(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "approvals:read", "metadata:read")
 	if !ok {
 		return
 	}

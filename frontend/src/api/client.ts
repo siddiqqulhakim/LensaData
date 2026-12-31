@@ -221,6 +221,11 @@ export const api = {
     request<AdminUser>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   adminUserDelete: (id: string) => request<void>(`/admin/users/${id}`, { method: 'DELETE' }),
   adminRoles: () => request<{ roles: AdminRole[] }>('/admin/roles'),
+  adminRoleCreate: (body: { name: string; description?: string; permissions: string[] }) =>
+    request<AdminRole>('/admin/roles', { method: 'POST', body: JSON.stringify(body) }),
+  adminRolePatch: (id: string, body: { name?: string; description?: string; permissions?: string[] }) =>
+    request<AdminRole>(`/admin/roles/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  adminRoleDelete: (id: string) => request<void>(`/admin/roles/${id}`, { method: 'DELETE' }),
   adminPermissions: () => request<{ permissions: AdminPermission[] }>('/admin/permissions'),
   ping: () => request<PingJobResponse>('/jobs/ping', { method: 'POST' }),
   catalogAssets: (params: CatalogListParams = {}) =>

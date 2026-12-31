@@ -32,30 +32,93 @@ func verifyServiceToken(r *http.Request, expected string) bool {
 	return subtle.ConstantTimeCompare([]byte(provided), []byte(expected)) == 1
 }
 
-func (s *Server) requireIngestionRun(w http.ResponseWriter, r *http.Request) (*auth.DBUser, bool) {
+func authzCanAny(user *auth.DBUser, domainID *uuid.UUID, perms ...string) bool {
+	for _, p := range perms {
+		if authz.Can(user.Subject, p, domainID) {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) requireAnyPermission(next http.HandlerFunc, perms ...string) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		user, ok := auth.UserFromContext(r.Context())
+		if !ok {
+			WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
+			return
+		}
+		if !authzCanAny(user, nil, perms...) {
+			WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: "+perms[0])
+			return
+		}
+		next(w, r)
+	}
+}
+
+func (s *Server) requireAnyGlobal(w http.ResponseWriter, r *http.Request, perms ...string) (*auth.DBUser, bool) {
 	user, ok := auth.UserFromContext(r.Context())
 	if !ok {
 		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
 		return nil, false
 	}
-	if !authz.Can(user.Subject, "ingestion:run", nil) && !authz.Can(user.Subject, "admin:manage", nil) {
-		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: ingestion:run")
+	if !authzCanAny(user, nil, perms...) {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: "+perms[0])
 		return nil, false
 	}
 	return user, true
 }
 
-func (s *Server) requireMetadataRead(w http.ResponseWriter, r *http.Request) (*auth.DBUser, bool) {
+func (s *Server) scopeForPerms(user *auth.DBUser, perms ...string) (catalogScope, bool) {
+	if authzCanAny(user, nil, perms...) {
+		return catalogScope{includeAll: true}, true
+	}
+	permSet := make(map[string]struct{}, len(perms))
+	for _, p := range perms {
+		permSet[p] = struct{}{}
+	}
+	scope := catalogScope{domainSet: map[uuid.UUID]struct{}{}}
+	for _, b := range user.Subject.Bindings {
+		if b.DomainID == nil {
+			continue
+		}
+		for _, p := range user.Subject.RolePermissions[b.Role] {
+			if _, ok := permSet[p]; ok {
+				did := *b.DomainID
+				if _, seen := scope.domainSet[did]; !seen {
+					scope.domainSet[did] = struct{}{}
+					scope.domainIDs = append(scope.domainIDs, pgUUID(did))
+				}
+				break
+			}
+		}
+	}
+	if len(scope.domainIDs) == 0 {
+		return catalogScope{}, false
+	}
+	return scope, true
+}
+
+func (s *Server) requireDomainScope(w http.ResponseWriter, r *http.Request, perms ...string) (*auth.DBUser, catalogScope, bool) {
 	user, ok := auth.UserFromContext(r.Context())
 	if !ok {
 		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
-		return nil, false
+		return nil, catalogScope{}, false
 	}
-	if !authz.Can(user.Subject, "metadata:read", nil) && !authz.Can(user.Subject, "ingestion:run", nil) && !authz.Can(user.Subject, "admin:manage", nil) {
-		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: metadata:read")
-		return nil, false
+	scope, allowed := s.scopeForPerms(user, perms...)
+	if !allowed {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: "+perms[0])
+		return nil, catalogScope{}, false
 	}
-	return user, true
+	return user, scope, true
+}
+
+func (s *Server) requireIngestionRun(w http.ResponseWriter, r *http.Request) (*auth.DBUser, bool) {
+	return s.requireAnyGlobal(w, r, "ingestion:run", "admin:manage")
+}
+
+func (s *Server) requireMetadataRead(w http.ResponseWriter, r *http.Request) (*auth.DBUser, bool) {
+	return s.requireAnyGlobal(w, r, "catalog:read", "metadata:read", "ingestion:run", "admin:manage")
 }
 
 // hasRoleInDomain reports whether user has a binding for roleName that applies

@@ -322,7 +322,7 @@ func (s *Server) loadSecrets(ctx context.Context, id pgtype.UUID) []byte {
 }
 
 func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
-	user, ok := s.requireIngestionRun(w, r)
+	user, ok := s.requireAnyGlobal(w, r, "services:manage", "ingestion:run", "admin:manage")
 	if !ok {
 		return
 	}
@@ -435,7 +435,7 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handlePatchService(w http.ResponseWriter, r *http.Request) {
-	user, ok := s.requireIngestionRun(w, r)
+	user, ok := s.requireAnyGlobal(w, r, "services:manage", "ingestion:run", "admin:manage")
 	if !ok {
 		return
 	}
@@ -585,7 +585,7 @@ func (s *Server) handlePatchService(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
-	user, ok := s.requireIngestionRun(w, r)
+	user, ok := s.requireAnyGlobal(w, r, "services:manage", "ingestion:run", "admin:manage")
 	if !ok {
 		return
 	}

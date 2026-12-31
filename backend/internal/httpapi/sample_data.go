@@ -14,7 +14,6 @@ import (
 	"github.com/jackc/pgx/v5"
 
 	"lensadata/backend/internal/auth"
-	"lensadata/backend/internal/authz"
 	"lensadata/backend/internal/catalog"
 	sqlcdb "lensadata/backend/internal/db"
 )
@@ -159,7 +158,7 @@ func (s *Server) loadRedactedSampleData(ctx context.Context, assetID uuid.UUID) 
 }
 
 func (s *Server) handleGetAssetSampleData(w http.ResponseWriter, r *http.Request) {
-	user, scope, ok := s.requireCatalogAccess(w, r)
+	user, scope, ok := s.requireDomainScope(w, r, "catalog:sample_data:read", "metadata:read")
 	if !ok {
 		return
 	}
@@ -201,7 +200,7 @@ func (s *Server) handleGetAssetSampleData(w http.ResponseWriter, r *http.Request
 }
 
 func (s *Server) handleListAssetSampleQueries(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "catalog:sample_queries:read", "metadata:read")
 	if !ok {
 		return
 	}
@@ -282,8 +281,8 @@ func (s *Server) requireAssetWrite(w http.ResponseWriter, r *http.Request) (*aut
 		d := uuid.UUID(asset.DomainID.Bytes)
 		domainPtr = &d
 	}
-	if !authz.Can(user.Subject, "metadata:write", domainPtr) {
-		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: metadata:write")
+	if !authzCanAny(user, domainPtr, "catalog:sample_queries:write", "catalog:write", "metadata:write") {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: catalog:sample_queries:write")
 		return nil, sqlcdb.GetCatalogAssetRow{}, false
 	}
 	return user, asset, true

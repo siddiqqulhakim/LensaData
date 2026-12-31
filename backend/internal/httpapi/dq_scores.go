@@ -41,7 +41,7 @@ type dqCurrentScoreDTO struct {
 }
 
 func (s *Server) handleListDqScores(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "quality:read", "metadata:read")
 	if !ok {
 		return
 	}
@@ -160,7 +160,7 @@ func (s *Server) handleListDqScores(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetAssetDqScore(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "quality:read", "metadata:read")
 	if !ok {
 		return
 	}

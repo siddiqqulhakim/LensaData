@@ -78,7 +78,7 @@ func slugify(name string) string {
 }
 
 func (s *Server) handleGlossaryList(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "glossary:read", "metadata:read")
 	if !ok {
 		return
 	}
@@ -169,7 +169,7 @@ func (s *Server) glossaTermsList(ctx context.Context, p sqlcdb.ListGlossaryTerms
 }
 
 func (s *Server) handleGlossaryGet(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "glossary:read", "metadata:read")
 	if !ok {
 		return
 	}

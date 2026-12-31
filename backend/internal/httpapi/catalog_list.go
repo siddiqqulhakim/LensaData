@@ -12,7 +12,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"lensadata/backend/internal/auth"
-	"lensadata/backend/internal/authz"
 	sqlcdb "lensadata/backend/internal/db"
 )
 
@@ -33,29 +32,7 @@ type catalogScope struct {
 }
 
 func (s *Server) catalogScopeFor(user *auth.DBUser) (catalogScope, bool) {
-	if authz.Can(user.Subject, "metadata:read", nil) {
-		return catalogScope{includeAll: true}, true
-	}
-	scope := catalogScope{domainSet: map[uuid.UUID]struct{}{}}
-	for _, b := range user.Subject.Bindings {
-		if b.DomainID == nil {
-			continue
-		}
-		for _, p := range user.Subject.RolePermissions[b.Role] {
-			if p == "metadata:read" {
-				did := *b.DomainID
-				if _, ok := scope.domainSet[did]; !ok {
-					scope.domainSet[did] = struct{}{}
-					scope.domainIDs = append(scope.domainIDs, pgUUID(did))
-				}
-				break
-			}
-		}
-	}
-	if len(scope.domainIDs) == 0 {
-		return catalogScope{}, false
-	}
-	return scope, true
+	return s.scopeForPerms(user, "catalog:read", "metadata:read")
 }
 
 func (s *catalogScope) allows(domainID pgtype.UUID) bool {

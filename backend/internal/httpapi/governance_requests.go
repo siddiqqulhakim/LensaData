@@ -186,7 +186,7 @@ func (s *Server) handleAssetGovernanceRequest(w http.ResponseWriter, r *http.Req
 }
 
 func (s *Server) handleGovernanceScorecard(w http.ResponseWriter, r *http.Request) {
-	_, scope, ok := s.requireCatalogAccess(w, r)
+	_, scope, ok := s.requireDomainScope(w, r, "scorecard:read", "metadata:read")
 	if !ok {
 		return
 	}

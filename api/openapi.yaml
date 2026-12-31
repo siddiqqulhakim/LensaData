@@ -380,8 +380,8 @@ paths:
   /admin/roles:
     get:
       tags: [Admin]
-      summary: List roles with their permissions
-      description: Requires permission `admin:manage`.
+      summary: List roles with their permissions and user binding counts
+      description: Requires permission `roles:read`, `roles:manage`, or `admin:manage`.
       responses:
         '200':
           description: Roles
@@ -393,6 +393,77 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Admin]
+      summary: Create a custom role with granular permissions
+      description: Requires permission `roles:manage` or `admin:manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, permissions]
+              properties:
+                name: { type: string }
+                description: { type: string }
+                permissions:
+                  type: array
+                  items: { type: string }
+      responses:
+        '201':
+          description: Created role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminRole'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Duplicate role name, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/roles/{id}:
+    patch:
+      tags: [Admin]
+      summary: Update a role's name, description, or granular permission set
+      description: Requires permission `roles:manage` or `admin:manage`. Anti-lockout protects built-in admin role.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                permissions:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: Updated role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminRole'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Role not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: Conflict or anti-lockout violation, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Admin]
+      summary: Delete a custom role (blocked if built-in or still assigned to users)
+      description: Requires permission `roles:manage` or `admin:manage`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Role not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: Built-in role or active bindings exist, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
   /admin/permissions:
     get:
       tags: [Admin]
@@ -2386,7 +2457,7 @@ components:
             $ref: '#/components/schemas/AdminUser'
     AdminRole:
       type: object
-      required: [id, name, description, permissions]
+      required: [id, name, description, is_system, binding_count, permissions]
       properties:
         id:
           type: string
@@ -2395,6 +2466,10 @@ components:
           type: string
         description:
           type: string
+        is_system:
+          type: boolean
+        binding_count:
+          type: integer
         permissions:
           type: array
           items:

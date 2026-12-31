@@ -13,7 +13,6 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"lensadata/backend/internal/auth"
-	"lensadata/backend/internal/authz"
 	"lensadata/backend/internal/catalog"
 	sqlcdb "lensadata/backend/internal/db"
 )
@@ -110,8 +109,8 @@ func (s *Server) requireTagWrite(w http.ResponseWriter, r *http.Request) (*auth.
 		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
 		return nil, false
 	}
-	if !authz.Can(user.Subject, "metadata:write", nil) && !authz.Can(user.Subject, "admin:manage", nil) && !isGlobalAdmin(user) {
-		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: metadata:write")
+	if !authzCanAny(user, nil, "tags:manage", "metadata:write", "admin:manage") && !isGlobalAdmin(user) {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: tags:manage")
 		return nil, false
 	}
 	return user, true
@@ -125,7 +124,7 @@ var allowedTagColors = map[string]bool{
 // ---------- Tag Groups ----------
 
 func (s *Server) handleListTagGroups(w http.ResponseWriter, r *http.Request) {
-	_, _, ok := s.requireCatalogAccess(w, r)
+	_, _, ok := s.requireDomainScope(w, r, "tags:read", "metadata:read")
 	if !ok {
 		return
 	}
@@ -339,7 +338,7 @@ func (s *Server) handleDeleteTagGroup(w http.ResponseWriter, r *http.Request) {
 // ---------- Tags ----------
 
 func (s *Server) handleListTags(w http.ResponseWriter, r *http.Request) {
-	_, _, ok := s.requireCatalogAccess(w, r)
+	_, _, ok := s.requireDomainScope(w, r, "tags:read", "metadata:read")
 	if !ok {
 		return
 	}
