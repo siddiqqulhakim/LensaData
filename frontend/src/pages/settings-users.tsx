@@ -3,14 +3,14 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Pencil, Plus, Search, Trash2, UserX, X } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import type { AdminUser, UserBindingInput } from '@/api/client'
-import { useAuth } from '@/hooks/auth'
+import { useAuth, useHasAnyPermission } from '@/hooks/auth'
 import { Badge, Button, Card, CardContent, Input } from '@/components/ui'
 import { SelectMenu } from '@/components/ui/pickers'
 import { domainBadgeClass, statusBadgeClass } from '@/lib/badges'
 import { useToast } from '@/hooks/use-toast'
 import Modal from '@/components/modal'
 
-const ROLES = ['viewer', 'custodian', 'data_engineer', 'data_steward', 'data_owner', 'admin']
+const FALLBACK_ROLES = ['viewer', 'custodian', 'data_engineer', 'data_steward', 'data_owner', 'admin']
 const PAGE_SIZE = 10
 
 type BindingRow = { role_name: string; domain_id: string }
@@ -25,8 +25,10 @@ function rowsToBindings(rows: BindingRow[]): UserBindingInput[] {
     .map((r) => ({ role_name: r.role_name, domain_id: r.domain_id || null }))
 }
 
-export default function SettingsUsersPage() {
+export default function SettingsUsersPage({ embedded = false }: { embedded?: boolean }) {
   const { me } = useAuth()
+  const canManageUsers = useHasAnyPermission(['users:manage', 'admin:manage'])
+  const canManageDomains = useHasAnyPermission(['domains:manage', 'admin:manage'])
   const toast = useToast()
   const qc = useQueryClient()
 
@@ -50,10 +52,22 @@ export default function SettingsUsersPage() {
     queryKey: ['admin-users-page', q, roleFilter, statusFilter, offset],
     queryFn: () => api.adminUsers({ q: q || undefined, role: roleFilter || undefined, status: statusFilter || undefined, limit: PAGE_SIZE, offset }),
   })
-  const domains = useQuery({ queryKey: ['admin-domains-lookup'], queryFn: api.adminDomains })
+  const rolesQuery = useQuery({ queryKey: ['admin-roles'], queryFn: api.adminRoles })
+  const domains = useQuery({
+    queryKey: ['admin-domains-lookup'],
+    queryFn: api.adminDomains,
+    enabled: canManageDomains,
+  })
+
+  const liveRoles = rolesQuery.data?.roles ?? []
+  const roleOptions = liveRoles.length > 0
+    ? liveRoles.map((r) => ({ value: r.name, label: r.is_default ? `${r.name} (default)` : r.name }))
+    : FALLBACK_ROLES.map((r) => ({ value: r, label: r }))
+  const defaultNewBindingRole = liveRoles.find((r) => r.is_default)?.name ?? liveRoles[0]?.name ?? 'viewer'
 
   const refresh = async () => {
     await qc.invalidateQueries({ queryKey: ['admin-users-page'] })
+    await qc.invalidateQueries({ queryKey: ['admin-roles'] })
     await qc.invalidateQueries({ queryKey: ['admin-overview'] })
   }
 
@@ -110,7 +124,7 @@ export default function SettingsUsersPage() {
 
   const openCreate = () => {
     setEditUser(null)
-    setForm({ email: '', display_name: '', is_active: true, bindings: [{ role_name: 'viewer', domain_id: '' }] })
+    setForm({ email: '', display_name: '', is_active: true, bindings: [{ role_name: defaultNewBindingRole, domain_id: '' }] })
     setFormError(null)
     setModalOpen('create')
   }
@@ -146,12 +160,22 @@ export default function SettingsUsersPage() {
 
   return (
     <div className="space-y-4">
-      <div className="flex flex-wrap items-start justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-bold tracking-tight">Users</h1>
-          <p className="text-sm text-slate-500">Create, edit, and deactivate users with role bindings (requires admin:manage).</p>
-        </div>
-        <Button onClick={openCreate}><Plus className="h-4 w-4" /> New User</Button>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        {embedded ? (
+          <p className="text-xs text-slate-500">
+            Create, edit, and deactivate users and assign global or domain-scoped role bindings.
+          </p>
+        ) : (
+          <div>
+            <h1 className="text-2xl font-bold tracking-tight">Users</h1>
+            <p className="text-sm text-slate-500">Create, edit, and deactivate users with role bindings.</p>
+          </div>
+        )}
+        {canManageUsers && (
+          <Button size={embedded ? 'sm' : 'default'} onClick={openCreate}>
+            <Plus className="h-4 w-4" /> New User
+          </Button>
+        )}
       </div>
 
       <Card>
@@ -167,14 +191,14 @@ export default function SettingsUsersPage() {
                 className="h-10 w-full pl-9 text-sm"
               />
             </div>
-            <div className="min-w-[140px] flex-[1_1_160px] sm:max-w-[190px]">
+            <div className="min-w-[140px] flex-[1_1_160px] sm:max-w-[200px]">
               <SelectMenu
                 value={roleFilter}
                 onValueChange={(v) => applyFilter(setRoleFilter, v)}
                 ariaLabel="Filter role"
                 size="md"
                 className="w-full min-w-0"
-                options={[{ value: '', label: 'All roles' }, ...ROLES.map((r) => ({ value: r, label: r }))]}
+                options={[{ value: '', label: 'All roles' }, ...roleOptions]}
               />
             </div>
             <div className="min-w-[130px] flex-[1_1_150px] sm:max-w-[180px]">
@@ -203,17 +227,17 @@ export default function SettingsUsersPage() {
                   <th className="px-4 py-2.5 font-medium">Email</th>
                   <th className="px-4 py-2.5 font-medium">Role bindings</th>
                   <th className="px-4 py-2.5 font-medium">Status</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Actions</th>
+                  {canManageUsers && <th className="px-4 py-2.5 text-right font-medium">Actions</th>}
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {users.isLoading && [0, 1, 2].map((i) => (
                   <tr key={i} className="animate-pulse">
-                    <td colSpan={5} className="px-4 py-3"><div className="h-4 w-full rounded bg-slate-100 dark:bg-slate-800" /></td>
+                    <td colSpan={canManageUsers ? 5 : 4} className="px-4 py-3"><div className="h-4 w-full rounded bg-slate-100 dark:bg-slate-800" /></td>
                   </tr>
                 ))}
                 {!users.isLoading && rowsUsers.length === 0 && (
-                  <tr><td colSpan={5} className="px-4 py-12 text-center text-slate-500">No users match the current filters.</td></tr>
+                  <tr><td colSpan={canManageUsers ? 5 : 4} className="px-4 py-12 text-center text-slate-500">No users match the current filters.</td></tr>
                 )}
                 {rowsUsers.map((u) => (
                   <tr key={u.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
@@ -235,16 +259,18 @@ export default function SettingsUsersPage() {
                     <td className="px-4 py-2.5">
                       <Badge variant="palette" className={statusBadgeClass(u.is_active ? 'active' : 'inactive')}>{u.is_active ? 'active' : 'inactive'}</Badge>
                     </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex justify-end gap-1">
-                        <Button size="icon" variant="ghost" title="Edit user" onClick={() => openEdit(u)}>
-                          <Pencil className="h-3.5 w-3.5" />
-                        </Button>
-                        <Button size="icon" variant="ghost" title="Delete user" onClick={() => openDelete(u)}>
-                          <Trash2 className="h-3.5 w-3.5 text-rose-500" />
-                        </Button>
-                      </div>
-                    </td>
+                    {canManageUsers && (
+                      <td className="px-4 py-2.5">
+                        <div className="flex justify-end gap-1">
+                          <Button size="icon" variant="ghost" title="Edit user" onClick={() => openEdit(u)}>
+                            <Pencil className="h-3.5 w-3.5" />
+                          </Button>
+                          <Button size="icon" variant="ghost" title="Delete user" onClick={() => openDelete(u)}>
+                            <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                          </Button>
+                        </div>
+                      </td>
+                    )}
                   </tr>
                 ))}
               </tbody>
@@ -280,7 +306,7 @@ export default function SettingsUsersPage() {
           <div>
             <div className="mb-1 flex items-center justify-between">
               <span className="text-xs font-medium text-slate-500">Role bindings</span>
-              <Button size="sm" variant="outline" type="button" onClick={() => setForm((f) => ({ ...f, bindings: [...f.bindings, { role_name: 'viewer', domain_id: '' }] }))}>
+              <Button size="sm" variant="outline" type="button" onClick={() => setForm((f) => ({ ...f, bindings: [...f.bindings, { role_name: defaultNewBindingRole, domain_id: '' }] }))}>
                 <Plus className="h-3 w-3" /> Add binding
               </Button>
             </div>
@@ -292,7 +318,7 @@ export default function SettingsUsersPage() {
                     value={b.role_name}
                     onValueChange={(v) => setBinding(idx, { role_name: v })}
                     ariaLabel="Role"
-                    options={ROLES.map((r) => ({ value: r, label: r }))}
+                    options={roleOptions}
                   />
                   <SelectMenu
                     value={b.domain_id}
@@ -306,7 +332,7 @@ export default function SettingsUsersPage() {
                 </div>
               ))}
             </div>
-            <p className="mt-1 text-[11px] text-slate-400">Saving replaces the user's existing bindings with this list.</p>
+            <p className="mt-1 text-[11px] text-slate-400">Saving replaces the user&apos;s existing bindings with this list.</p>
           </div>
           {formError && <p className="text-sm text-rose-600">{formError}</p>}
           <div className="flex justify-end gap-2">

@@ -194,12 +194,27 @@ func (s *Server) resolveDocTargetPermission(ctx context.Context, user *auth.DBUs
 			dptr = &d
 		}
 		if action == "read" {
-			// Public published Marketplace products remain readable by any authenticated user
-			// (aligned with M3 consumer access); restricted/unpublished products require scope or permission.
-			if state == "PUBLISHED" && !deletedAt.Valid && (visibility == "public" || visibility == "internal") {
-				return true, 0, ""
+			ms := s.marketplaceScopeFor(user)
+			canSeeProduct := ms.canRead
+			if canSeeProduct {
+				isPublished := strings.EqualFold(state, "PUBLISHED")
+				isStale := deletedAt.Valid
+				hasDomain := false
+				if domID.Valid {
+					for _, id := range ms.domainIDs {
+						if id.Bytes == domID.Bytes {
+							hasDomain = true
+							break
+						}
+					}
+				}
+				if isStale || !isPublished {
+					canSeeProduct = ms.hasCatalogRead && (ms.allowAll || hasDomain)
+				} else if visibility == "restricted" {
+					canSeeProduct = ms.allowAll || hasDomain
+				}
 			}
-			if !hasDocPermission(user, "data_product", "read", dptr) {
+			if !canSeeProduct || !hasDocPermission(user, "data_product", "read", dptr) {
 				return false, http.StatusForbidden, "Missing required permission: marketplace_docs:read"
 			}
 			return true, 0, ""

@@ -27,6 +27,10 @@ func (s *Server) handleListMarketplaceProducts(w http.ResponseWriter, r *http.Re
 	}
 	ctx := r.Context()
 	ms := s.marketplaceScopeFor(user)
+	if !ms.canRead {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: marketplace:read")
+		return
+	}
 
 	q := r.URL.Query()
 	pageSize := 24
@@ -164,6 +168,10 @@ func (s *Server) resolveAccessibleProduct(w http.ResponseWriter, r *http.Request
 	}
 	ctx := r.Context()
 	ms := s.marketplaceScopeFor(user)
+	if !ms.canRead {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: marketplace:read")
+		return sqlcdb.GetMarketplaceProductBySlugRow{}, false
+	}
 	slug := strings.TrimSpace(chi.URLParam(r, "slug"))
 	if slug == "" {
 		WriteError(w, r, http.StatusNotFound, "not_found", "Data product not found")
@@ -493,6 +501,15 @@ func (s *Server) handleGetMarketplaceProduct(w http.ResponseWriter, r *http.Requ
 }
 
 func (s *Server) handleGetMarketplaceProductLineage(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
+		return
+	}
+	if _, allowed := s.scopeForPerms(user, "marketplace:lineage:read", "admin:manage"); !allowed {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: marketplace:lineage:read")
+		return
+	}
 	prod, ok := s.resolveAccessibleProduct(w, r)
 	if !ok {
 		return
@@ -520,6 +537,15 @@ func (s *Server) handleGetMarketplaceProductLineage(w http.ResponseWriter, r *ht
 }
 
 func (s *Server) handleGetMarketplaceProductSampleData(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
+		return
+	}
+	if _, allowed := s.scopeForPerms(user, "marketplace:sample_data:read", "admin:manage"); !allowed {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: marketplace:sample_data:read")
+		return
+	}
 	prod, ok := s.resolveAccessibleProduct(w, r)
 	if !ok {
 		return

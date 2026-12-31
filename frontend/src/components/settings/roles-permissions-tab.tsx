@@ -10,6 +10,7 @@ import {
   Search,
   Shield,
   Square,
+  Star,
   Trash2,
 } from 'lucide-react'
 import { api, ApiError, type AdminPermission, type AdminRole } from '@/api/client'
@@ -26,9 +27,10 @@ interface RolesPermissionsTabProps {
   roles: AdminRole[]
   permissions: AdminPermission[]
   isLoading: boolean
+  canManage?: boolean
 }
 
-export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPermissionsTabProps) {
+export function RolesPermissionsTab({ roles, permissions, isLoading, canManage = true }: RolesPermissionsTabProps) {
   const queryClient = useQueryClient()
   const toast = useToast()
 
@@ -36,11 +38,14 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
   const [creating, setCreating] = useState(false)
   const [draftName, setDraftName] = useState('')
   const [draftDesc, setDraftDesc] = useState('')
+  const [draftIsDefault, setDraftIsDefault] = useState(false)
   const [draftPerms, setDraftPerms] = useState<Set<string>>(() => new Set())
   const [dirty, setDirty] = useState(false)
   const [permSearch, setPermSearch] = useState('')
   const [onlySelected, setOnlySelected] = useState(false)
   const [deleteTarget, setDeleteTarget] = useState<AdminRole | null>(null)
+
+  const defaultRole = useMemo(() => roles.find((r) => r.is_default) ?? null, [roles])
 
   const selectedRole = useMemo(() => {
     if (creating) return null
@@ -53,6 +58,7 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
     setSelectedRoleId(role.id)
     setDraftName(role.name)
     setDraftDesc(role.description)
+    setDraftIsDefault(role.is_default)
     setDraftPerms(new Set(role.permissions))
     setDirty(false)
   }
@@ -69,10 +75,12 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
   const isEditingSystem = !creating && Boolean(selectedRole?.is_system)
 
   const startCreate = (cloneFrom?: AdminRole) => {
+    if (!canManage) return
     setCreating(true)
     setSelectedRoleId(null)
     setDraftName(cloneFrom ? `${cloneFrom.name}_custom` : '')
     setDraftDesc(cloneFrom ? `Cloned from ${cloneFrom.name}` : '')
+    setDraftIsDefault(false)
     setDraftPerms(new Set(cloneFrom ? cloneFrom.permissions.filter((p) => !p.startsWith('metadata:')) : []))
     setDirty(true)
     setOnlySelected(false)
@@ -83,6 +91,7 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
       setSelectedRoleId(selectedRole.id)
       setDraftName(selectedRole.name)
       setDraftDesc(selectedRole.description)
+      setDraftIsDefault(selectedRole.is_default)
       const next = new Set(selectedRole.permissions)
       setDraftPerms(next)
       return next
@@ -91,6 +100,7 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
   }
 
   const togglePerm = (code: string) => {
+    if (!canManage) return
     if (isEditingBuiltInAdmin && LOCKED_ADMIN_PERMS.has(code)) return
     const next = ensureDraftSeeded()
     if (next.has(code)) next.delete(code)
@@ -100,6 +110,7 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
   }
 
   const toggleGroup = (codes: string[], select: boolean) => {
+    if (!canManage) return
     const next = ensureDraftSeeded()
     for (const c of codes) {
       if (isEditingBuiltInAdmin && LOCKED_ADMIN_PERMS.has(c)) {
@@ -135,6 +146,7 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
         name: activeName.trim().toLowerCase(),
         description: activeDesc.trim(),
         permissions: Array.from(activePerms).sort(),
+        is_default: draftIsDefault,
       }),
     onSuccess: (created) => {
       toast.success(`Role “${created.name}” created (${created.permissions.length} permissions)`)
@@ -161,6 +173,22 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
     onError: (err) => toast.error(err instanceof ApiError ? err.message : String(err)),
   })
 
+  const toggleDefaultMut = useMutation({
+    mutationFn: (role: AdminRole) => api.adminRolePatch(role.id, { is_default: !role.is_default }),
+    onSuccess: (updated) => {
+      if (updated.is_default) {
+        toast.success(`“${updated.name}” is now the default role for newly logged-in users.`)
+      } else {
+        toast.success(`“${updated.name}” is no longer the default role (new users will start with 0 permissions).`)
+      }
+      invalidateAll()
+      if (selectedRole?.id === updated.id) {
+        setDraftIsDefault(updated.is_default)
+      }
+    },
+    onError: (err) => toast.error(err instanceof ApiError ? err.message : String(err)),
+  })
+
   const deleteMut = useMutation({
     mutationFn: (id: string) => api.adminRoleDelete(id),
     onSuccess: () => {
@@ -180,12 +208,27 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <p className="text-xs text-slate-500">
-          Granular <code className="font-mono">resource:action</code> permissions ({permissions.length} total across 7 modules). Create custom roles or tailor permissions per role; bind roles to users globally or per domain under <strong>Manage Users</strong>.
-        </p>
-        <Button size="sm" onClick={() => startCreate()}>
-          <Plus className="h-3.5 w-3.5" /> Create Role
-        </Button>
+        <div className="space-y-1">
+          <p className="text-xs text-slate-500">
+            Granular <code className="font-mono">resource:action</code> permissions ({permissions.length} total across 7 modules). Bind roles to users globally or per domain in the <strong>Users</strong> tab.
+          </p>
+          <p className="flex flex-wrap items-center gap-1.5 text-xs text-slate-600 dark:text-slate-300">
+            <Star className="h-3.5 w-3.5 text-amber-500" />
+            <span>Default role for new SSO users:</span>
+            {defaultRole ? (
+              <Badge variant="palette" className="border-amber-200 bg-amber-50 text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                {defaultRole.name}
+              </Badge>
+            ) : (
+              <span className="italic text-slate-500">None (strict default-deny — 0 permissions on first login)</span>
+            )}
+          </p>
+        </div>
+        {canManage && (
+          <Button size="sm" onClick={() => startCreate()}>
+            <Plus className="h-3.5 w-3.5" /> Create Role
+          </Button>
+        )}
       </div>
 
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-12">
@@ -213,30 +256,38 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
                     {r.is_system && (
                       <Badge variant="outline" className="!px-1.5 !py-0 !text-[9px]">system</Badge>
                     )}
-                  </div>
-                  <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
-                    <button
-                      type="button"
-                      title={`Clone ${r.name}`}
-                      aria-label={`Clone ${r.name}`}
-                      onClick={() => startCreate(r)}
-                      className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
-                    >
-                      <Copy className="h-3.5 w-3.5" />
-                    </button>
-                    {!r.is_system && (
-                      <button
-                        type="button"
-                        title={r.binding_count > 0 ? 'Remove user bindings before deleting' : `Delete ${r.name}`}
-                        aria-label={`Delete ${r.name}`}
-                        disabled={r.binding_count > 0}
-                        onClick={() => setDeleteTarget(r)}
-                        className="rounded p-1 text-rose-500 hover:bg-rose-50 disabled:opacity-35 dark:hover:bg-rose-950/40"
-                      >
-                        <Trash2 className="h-3.5 w-3.5" />
-                      </button>
+                    {r.is_default && (
+                      <Badge variant="palette" className="border-amber-200 bg-amber-50 !px-1.5 !py-0 !text-[9px] text-amber-800 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-300">
+                        <Star className="mr-0.5 inline h-2.5 w-2.5 fill-amber-500 text-amber-500" />
+                        default
+                      </Badge>
                     )}
                   </div>
+                  {canManage && (
+                    <div className="flex items-center gap-0.5" onClick={(e) => e.stopPropagation()}>
+                      <button
+                        type="button"
+                        title={`Clone ${r.name}`}
+                        aria-label={`Clone ${r.name}`}
+                        onClick={() => startCreate(r)}
+                        className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700 dark:hover:bg-slate-800 dark:hover:text-slate-200"
+                      >
+                        <Copy className="h-3.5 w-3.5" />
+                      </button>
+                      {!r.is_system && (
+                        <button
+                          type="button"
+                          title={r.binding_count > 0 ? 'Remove user bindings before deleting' : `Delete ${r.name}`}
+                          aria-label={`Delete ${r.name}`}
+                          disabled={r.binding_count > 0}
+                          onClick={() => setDeleteTarget(r)}
+                          className="rounded p-1 text-rose-500 hover:bg-rose-50 disabled:opacity-35 dark:hover:bg-rose-950/40"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
                 {r.description && (
                   <p className="mt-1 line-clamp-2 text-xs text-slate-500 dark:text-slate-400">{r.description}</p>
@@ -264,34 +315,57 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
                     <Shield className="h-4 w-4 text-emerald-600" />
                     {creating ? 'New Custom Role' : `Edit Role: ${selectedRole?.name}`}
                   </CardTitle>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
                     <Badge variant="secondary" className="tabular-nums">
                       {activePerms.size} / {permissions.length} selected
                     </Badge>
-                    {dirty && !creating && selectedRole && (
+                    {canManage && !creating && selectedRole && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={isEditingBuiltInAdmin || toggleDefaultMut.isPending}
+                        title={
+                          isEditingBuiltInAdmin
+                            ? 'Built-in admin role cannot be set as the default role for new users'
+                            : selectedRole.is_default
+                              ? 'Unset as default role for new users'
+                              : 'Automatically assign this role to newly provisioned SSO users (replaces any current default)'
+                        }
+                        onClick={() => toggleDefaultMut.mutate(selectedRole)}
+                        className={cn(
+                          selectedRole.is_default && 'border-amber-300 bg-amber-50 text-amber-800 hover:bg-amber-100 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-300',
+                        )}
+                      >
+                        <Star className={cn('h-3.5 w-3.5', selectedRole.is_default && 'fill-amber-500 text-amber-500')} />
+                        {selectedRole.is_default ? 'Default Role (Unset)' : 'Set as Default Role'}
+                      </Button>
+                    )}
+                    {canManage && dirty && !creating && selectedRole && (
                       <Button size="sm" variant="ghost" onClick={() => loadRoleIntoDraft(selectedRole)}>
                         <RotateCcw className="h-3.5 w-3.5" /> Reset
                       </Button>
                     )}
-                    {creating && (
+                    {canManage && creating && (
                       <Button size="sm" variant="ghost" onClick={() => { setCreating(false); setDirty(false) }}>
                         Cancel
                       </Button>
                     )}
-                    <Button
-                      size="sm"
-                      disabled={
-                        (creating ? createMut.isPending : updateMut.isPending) ||
-                        !activeName.trim() ||
-                        (!creating && !dirty)
-                      }
-                      onClick={() => (creating ? createMut.mutate() : updateMut.mutate())}
-                    >
-                      <Save className="h-3.5 w-3.5" />
-                      {creating
-                        ? (createMut.isPending ? 'Creating…' : 'Create Role')
-                        : (updateMut.isPending ? 'Saving…' : 'Save Role')}
-                    </Button>
+                    {canManage && (
+                      <Button
+                        size="sm"
+                        disabled={
+                          (creating ? createMut.isPending : updateMut.isPending) ||
+                          !activeName.trim() ||
+                          (!creating && !dirty)
+                        }
+                        onClick={() => (creating ? createMut.mutate() : updateMut.mutate())}
+                      >
+                        <Save className="h-3.5 w-3.5" />
+                        {creating
+                          ? (createMut.isPending ? 'Creating…' : 'Create Role')
+                          : (updateMut.isPending ? 'Saving…' : 'Save Role')}
+                      </Button>
+                    )}
                   </div>
                 </div>
 
@@ -302,13 +376,13 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
                     </span>
                     <Input
                       value={activeName}
-                      disabled={isEditingSystem}
+                      disabled={!canManage || isEditingSystem}
                       onChange={(e) => {
                         ensureDraftSeeded()
                         setDraftName(e.target.value)
                         setDirty(true)
                       }}
-                      placeholder="e.g. business_analyst, dq_auditor"
+                      placeholder="e.g. new_user, business_analyst, dq_auditor"
                       className="h-8 font-mono text-xs"
                     />
                   </label>
@@ -316,6 +390,7 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
                     <span className="font-medium text-slate-600 dark:text-slate-300">Description</span>
                     <Input
                       value={activeDesc}
+                      disabled={!canManage}
                       onChange={(e) => {
                         ensureDraftSeeded()
                         setDraftDesc(e.target.value)
@@ -326,6 +401,20 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
                     />
                   </label>
                 </div>
+
+                {creating && canManage && (
+                  <label className="flex cursor-pointer items-center gap-2 rounded-md border border-amber-200/80 bg-amber-50/50 px-3 py-2 text-xs text-amber-900 dark:border-amber-900/60 dark:bg-amber-950/20 dark:text-amber-200">
+                    <input
+                      type="checkbox"
+                      checked={draftIsDefault}
+                      onChange={(e) => setDraftIsDefault(e.target.checked)}
+                    />
+                    <Star className="h-3.5 w-3.5 shrink-0 text-amber-500" />
+                    <span>
+                      Set as default role for newly logged-in SSO users (only 1 default role is allowed; replaces any existing default)
+                    </span>
+                  </label>
+                )}
 
                 {/* Permission filter bar */}
                 <div className="flex flex-wrap items-center gap-2 pt-1">
@@ -352,22 +441,26 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
                   >
                     Selected Only
                   </button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-8 text-xs"
-                    onClick={() => toggleGroup(permissions.filter((p) => !p.code.startsWith('metadata:')).map((p) => p.code), true)}
-                  >
-                    Select All Granular
-                  </Button>
-                  <Button
-                    size="sm"
-                    variant="outline"
-                    className="h-8 text-xs"
-                    onClick={() => toggleGroup(permissions.map((p) => p.code), false)}
-                  >
-                    Clear All
-                  </Button>
+                  {canManage && (
+                    <>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={() => toggleGroup(permissions.filter((p) => !p.code.startsWith('metadata:')).map((p) => p.code), true)}
+                      >
+                        Select All Granular
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        className="h-8 text-xs"
+                        onClick={() => toggleGroup(permissions.map((p) => p.code), false)}
+                      >
+                        Clear All
+                      </Button>
+                    </>
+                  )}
                 </div>
               </CardHeader>
 
@@ -398,28 +491,30 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
                             </div>
                             <p className="text-[11px] text-slate-500">{grp.description}</p>
                           </div>
-                          <div className="flex items-center gap-1.5 text-[11px]">
-                            <button
-                              type="button"
-                              onClick={() => toggleGroup(grpCodes, true)}
-                              className="rounded px-2 py-0.5 font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
-                            >
-                              Select all
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => toggleGroup(grpCodes, false)}
-                              className="rounded px-2 py-0.5 font-medium text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
-                            >
-                              Clear
-                            </button>
-                          </div>
+                          {canManage && (
+                            <div className="flex items-center gap-1.5 text-[11px]">
+                              <button
+                                type="button"
+                                onClick={() => toggleGroup(grpCodes, true)}
+                                className="rounded px-2 py-0.5 font-medium text-emerald-700 hover:bg-emerald-50 dark:text-emerald-400 dark:hover:bg-emerald-950/40"
+                              >
+                                Select all
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => toggleGroup(grpCodes, false)}
+                                className="rounded px-2 py-0.5 font-medium text-slate-500 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"
+                              >
+                                Clear
+                              </button>
+                            </div>
+                          )}
                         </div>
 
                         <div className="grid grid-cols-1 divide-y divide-slate-100 md:grid-cols-2 md:divide-y-0 dark:divide-slate-800/60">
                           {grp.permissions.map((p) => {
                             const checked = activePerms.has(p.code)
-                            const locked = isEditingBuiltInAdmin && LOCKED_ADMIN_PERMS.has(p.code)
+                            const locked = !canManage || (isEditingBuiltInAdmin && LOCKED_ADMIN_PERMS.has(p.code))
                             return (
                               <button
                                 key={p.id}
@@ -431,7 +526,7 @@ export function RolesPermissionsTab({ roles, permissions, isLoading }: RolesPerm
                                   checked && 'bg-emerald-50/25 dark:bg-emerald-950/15',
                                 )}
                               >
-                                {locked ? (
+                                {isEditingBuiltInAdmin && LOCKED_ADMIN_PERMS.has(p.code) ? (
                                   <Lock className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                                 ) : checked ? (
                                   <CheckSquare className="mt-0.5 h-4 w-4 shrink-0 text-emerald-600" />

@@ -221,9 +221,9 @@ export const api = {
     request<AdminUser>(`/admin/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   adminUserDelete: (id: string) => request<void>(`/admin/users/${id}`, { method: 'DELETE' }),
   adminRoles: () => request<{ roles: AdminRole[] }>('/admin/roles'),
-  adminRoleCreate: (body: { name: string; description?: string; permissions: string[] }) =>
+  adminRoleCreate: (body: { name: string; description?: string; permissions: string[]; is_default?: boolean }) =>
     request<AdminRole>('/admin/roles', { method: 'POST', body: JSON.stringify(body) }),
-  adminRolePatch: (id: string, body: { name?: string; description?: string; permissions?: string[] }) =>
+  adminRolePatch: (id: string, body: { name?: string; description?: string; permissions?: string[]; is_default?: boolean }) =>
     request<AdminRole>(`/admin/roles/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   adminRoleDelete: (id: string) => request<void>(`/admin/roles/${id}`, { method: 'DELETE' }),
   adminPermissions: () => request<{ permissions: AdminPermission[] }>('/admin/permissions'),

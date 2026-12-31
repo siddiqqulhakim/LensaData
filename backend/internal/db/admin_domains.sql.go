@@ -488,12 +488,18 @@ const getRoleByName = `-- name: GetRoleByName :one
 SELECT id, name, description FROM roles WHERE name = $1
 `
 
+type GetRoleByNameRow struct {
+	ID          pgtype.UUID `json:"id"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+}
+
 // ============================================================
 // Role bindings (admin)
 // ============================================================
-func (q *Queries) GetRoleByName(ctx context.Context, name string) (Role, error) {
+func (q *Queries) GetRoleByName(ctx context.Context, name string) (GetRoleByNameRow, error) {
 	row := q.db.QueryRow(ctx, getRoleByName, name)
-	var i Role
+	var i GetRoleByNameRow
 	err := row.Scan(&i.ID, &i.Name, &i.Description)
 	return i, err
 }

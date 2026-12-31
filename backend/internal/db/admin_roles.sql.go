@@ -11,6 +11,31 @@ import (
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
+const assignGlobalUserRoleBinding = `-- name: AssignGlobalUserRoleBinding :exec
+INSERT INTO user_role_bindings (user_id, role_id, domain_id)
+VALUES ($1, $2, NULL)
+ON CONFLICT DO NOTHING
+`
+
+type AssignGlobalUserRoleBindingParams struct {
+	UserID pgtype.UUID `json:"user_id"`
+	RoleID pgtype.UUID `json:"role_id"`
+}
+
+func (q *Queries) AssignGlobalUserRoleBinding(ctx context.Context, arg AssignGlobalUserRoleBindingParams) error {
+	_, err := q.db.Exec(ctx, assignGlobalUserRoleBinding, arg.UserID, arg.RoleID)
+	return err
+}
+
+const clearDefaultRoles = `-- name: ClearDefaultRoles :exec
+UPDATE roles SET is_default = FALSE WHERE is_default = TRUE
+`
+
+func (q *Queries) ClearDefaultRoles(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, clearDefaultRoles)
+	return err
+}
+
 const clearRolePermissions = `-- name: ClearRolePermissions :exec
 DELETE FROM role_permissions WHERE role_id = $1
 `
@@ -34,7 +59,7 @@ func (q *Queries) CountBindingsForRole(ctx context.Context, roleID pgtype.UUID) 
 const createRole = `-- name: CreateRole :one
 INSERT INTO roles (name, description)
 VALUES ($1, $2)
-RETURNING id, name, description
+RETURNING id, name, description, is_default
 `
 
 type CreateRoleParams struct {
@@ -45,7 +70,12 @@ type CreateRoleParams struct {
 func (q *Queries) CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error) {
 	row := q.db.QueryRow(ctx, createRole, arg.Name, arg.Description)
 	var i Role
-	err := row.Scan(&i.ID, &i.Name, &i.Description)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.IsDefault,
+	)
 	return i, err
 }
 
@@ -58,14 +88,35 @@ func (q *Queries) DeleteRole(ctx context.Context, id pgtype.UUID) error {
 	return err
 }
 
+const getDefaultRole = `-- name: GetDefaultRole :one
+SELECT id, name, description, is_default FROM roles WHERE is_default = TRUE LIMIT 1
+`
+
+func (q *Queries) GetDefaultRole(ctx context.Context) (Role, error) {
+	row := q.db.QueryRow(ctx, getDefaultRole)
+	var i Role
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.IsDefault,
+	)
+	return i, err
+}
+
 const getRoleByID = `-- name: GetRoleByID :one
-SELECT id, name, description FROM roles WHERE id = $1
+SELECT id, name, description, is_default FROM roles WHERE id = $1
 `
 
 func (q *Queries) GetRoleByID(ctx context.Context, id pgtype.UUID) (Role, error) {
 	row := q.db.QueryRow(ctx, getRoleByID, id)
 	var i Role
-	err := row.Scan(&i.ID, &i.Name, &i.Description)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.IsDefault,
+	)
 	return i, err
 }
 
@@ -115,7 +166,7 @@ func (q *Queries) ListPermissionCodesByList(ctx context.Context, codes []string)
 }
 
 const listRolesWithPermissionsAndCounts = `-- name: ListRolesWithPermissionsAndCounts :many
-SELECT r.id, r.name, r.description,
+SELECT r.id, r.name, r.description, r.is_default,
        COALESCE(array_agg(DISTINCT p.code) FILTER (WHERE p.code IS NOT NULL), '{}')::text[] AS permissions,
        (SELECT count(*) FROM user_role_bindings b WHERE b.role_id = r.id)::bigint AS binding_count
 FROM roles r
@@ -129,6 +180,7 @@ type ListRolesWithPermissionsAndCountsRow struct {
 	ID           pgtype.UUID `json:"id"`
 	Name         string      `json:"name"`
 	Description  string      `json:"description"`
+	IsDefault    bool        `json:"is_default"`
 	Permissions  []string    `json:"permissions"`
 	BindingCount int64       `json:"binding_count"`
 }
@@ -146,6 +198,7 @@ func (q *Queries) ListRolesWithPermissionsAndCounts(ctx context.Context) ([]List
 			&i.ID,
 			&i.Name,
 			&i.Description,
+			&i.IsDefault,
 			&i.Permissions,
 			&i.BindingCount,
 		); err != nil {
@@ -159,12 +212,36 @@ func (q *Queries) ListRolesWithPermissionsAndCounts(ctx context.Context) ([]List
 	return items, nil
 }
 
+const setRoleDefault = `-- name: SetRoleDefault :one
+UPDATE roles
+SET is_default = $1
+WHERE id = $2
+RETURNING id, name, description, is_default
+`
+
+type SetRoleDefaultParams struct {
+	IsDefault bool        `json:"is_default"`
+	ID        pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) SetRoleDefault(ctx context.Context, arg SetRoleDefaultParams) (Role, error) {
+	row := q.db.QueryRow(ctx, setRoleDefault, arg.IsDefault, arg.ID)
+	var i Role
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.IsDefault,
+	)
+	return i, err
+}
+
 const updateRole = `-- name: UpdateRole :one
 UPDATE roles
 SET name = $1,
     description = $2
 WHERE id = $3
-RETURNING id, name, description
+RETURNING id, name, description, is_default
 `
 
 type UpdateRoleParams struct {
@@ -176,6 +253,11 @@ type UpdateRoleParams struct {
 func (q *Queries) UpdateRole(ctx context.Context, arg UpdateRoleParams) (Role, error) {
 	row := q.db.QueryRow(ctx, updateRole, arg.Name, arg.Description, arg.ID)
 	var i Role
-	err := row.Scan(&i.ID, &i.Name, &i.Description)
+	err := row.Scan(
+		&i.ID,
+		&i.Name,
+		&i.Description,
+		&i.IsDefault,
+	)
 	return i, err
 }

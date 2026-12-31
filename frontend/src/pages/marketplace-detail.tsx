@@ -3,7 +3,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { ArrowLeft, ExternalLink, GitBranch, Store, TriangleAlert } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
-import { useHasPermissionAnywhere } from '@/hooks/auth'
+import { NAV_PERMS, useHasAnyPermission } from '@/hooks/auth'
 import { useCopy } from '@/hooks/use-copy'
 import { Badge, Button, Card, CardContent } from '@/components/ui'
 import { MarketplaceAssetsTab } from '@/components/marketplace/assets-tab'
@@ -36,31 +36,44 @@ export default function MarketplaceDetailPage() {
   const { slug = '', tab: rawTab } = useParams<{ slug: string; tab?: string }>()
   const navigate = useNavigate()
   const copy = useCopy()
-  const canAccessCatalog = useHasPermissionAnywhere('metadata:read')
+  const canMarketplace = useHasAnyPermission(NAV_PERMS.marketplace)
+  const canAccessCatalog = useHasAnyPermission(NAV_PERMS.explore)
+  const canSampleData = useHasAnyPermission(['marketplace:sample_data:read', 'admin:manage'])
+  const canLineage = useHasAnyPermission(['marketplace:lineage:read', 'admin:manage'])
+  const canDocs = useHasAnyPermission(['marketplace_docs:read', 'admin:manage'])
 
-  const tab: MpTab = TABS.some((t) => t.key === rawTab) ? (rawTab as MpTab) : 'overview'
+  const visibleTabs = TABS.filter((t) => {
+    if (t.key === 'sample-data') return canSampleData
+    if (t.key === 'lineage') return canLineage
+    if (t.key === 'documentation') return canDocs
+    return true
+  })
+
+  const tab: MpTab = visibleTabs.some((t) => t.key === rawTab) ? (rawTab as MpTab) : 'overview'
   const setTab = (next: MpTab) => navigate(`/marketplace/${encodeURIComponent(slug)}/${next}`, { replace: true })
 
   const detail = useQuery({
     queryKey: ['marketplace-product-detail', slug],
     queryFn: () => api.marketplaceProductDetail(slug),
-    enabled: Boolean(slug),
+    enabled: Boolean(slug) && canMarketplace,
     retry: false,
   })
 
   const lineageQuery = useQuery({
     queryKey: ['marketplace-product-lineage', slug],
     queryFn: () => api.marketplaceProductLineage(slug),
-    enabled: Boolean(slug) && tab === 'lineage',
+    enabled: Boolean(slug) && canMarketplace && canLineage && tab === 'lineage',
     retry: false,
   })
 
   const sampleDataQuery = useQuery({
     queryKey: ['marketplace-product-sample-data', slug],
     queryFn: () => api.marketplaceProductSampleData(slug),
-    enabled: Boolean(slug) && tab === 'sample-data',
+    enabled: Boolean(slug) && canMarketplace && canSampleData && tab === 'sample-data',
     retry: false,
   })
+
+  if (!canMarketplace) return <ForbiddenPage />
 
   if (detail.isError) {
     if (detail.error instanceof ApiError && detail.error.status === 403) return <ForbiddenPage />
@@ -147,7 +160,7 @@ export default function MarketplaceDetailPage() {
 
       {/* Tabs */}
       <div className="flex flex-wrap gap-1 border-b border-slate-200 dark:border-slate-800" role="tablist">
-        {TABS.map((t) => (
+        {visibleTabs.map((t) => (
           <button
             key={t.key}
             type="button"

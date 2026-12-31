@@ -5,6 +5,7 @@ import { BookOpen, CornerDownLeft, Search, Store, X } from 'lucide-react'
 import { api } from '@/api/client'
 import type { CatalogAssetListItem, GlossaryTerm, MarketplaceProductCard } from '@/api/client'
 import { Badge } from '@/components/ui'
+import { NAV_PERMS, useHasAnyPermission } from '@/hooks/auth'
 import { useDebouncedValue } from '@/hooks/use-debounced-value'
 import { certificationBadgeClass, domainBadgeClass, glossaryStatusBadgeClass, piiBadgeClass, qualityStatusBadgeClass, typeBadgeClass } from '@/lib/badges'
 
@@ -24,23 +25,26 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const inputRef = useRef<HTMLInputElement | null>(null)
   const debounced = useDebouncedValue(query.trim(), 250)
   const enabled = open && debounced.length > 0
+  const canMarketplace = useHasAnyPermission(NAV_PERMS.marketplace)
+  const canExplore = useHasAnyPermission(NAV_PERMS.explore)
+  const canGlossary = useHasAnyPermission(NAV_PERMS.glossary)
 
   const products = useQuery({
     queryKey: ['palette-products', debounced],
     queryFn: () => api.marketplaceProducts({ q: debounced, page_size: 5 }),
-    enabled,
+    enabled: enabled && canMarketplace,
     retry: false,
   })
   const assets = useQuery({
     queryKey: ['palette-assets', debounced],
     queryFn: () => api.catalogAssets({ q: debounced, limit: 6 }),
-    enabled,
+    enabled: enabled && canExplore,
     retry: false,
   })
   const terms = useQuery({
     queryKey: ['palette-terms', debounced],
     queryFn: () => api.glossaryTerms({ q: debounced, limit: 5 }),
-    enabled,
+    enabled: enabled && canGlossary,
     retry: false,
   })
 
@@ -138,7 +142,10 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
   const submitQuery = () => {
     if (!query.trim()) return
     onClose()
-    navigate(`/explore?q=${encodeURIComponent(query.trim())}`)
+    const encoded = encodeURIComponent(query.trim())
+    if (canExplore) navigate(`/explore?q=${encoded}`)
+    else if (canMarketplace) navigate(`/marketplace?q=${encoded}`)
+    else if (canGlossary) navigate(`/glossary?q=${encoded}`)
   }
   const onKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === 'ArrowDown') {

@@ -174,21 +174,24 @@ type MarketplaceProductDetail struct {
 }
 
 type marketplaceScope struct {
+	canRead        bool
 	hasCatalogRead bool
 	allowAll       bool
 	domainIDs      []pgtype.UUID
 }
 
 func (s *Server) marketplaceScopeFor(user *auth.DBUser) marketplaceScope {
-	scope, allowed := s.scopeForPerms(user, "marketplace:restricted:read", "catalog:read", "metadata:read")
-	if !allowed {
-		return marketplaceScope{hasCatalogRead: false, allowAll: false, domainIDs: []pgtype.UUID{}}
+	_, canRead := s.scopeForPerms(user, "marketplace:read", "marketplace:restricted:read", "admin:manage")
+	scope, hasCatalogRead := s.scopeForPerms(user, "marketplace:restricted:read", "catalog:read", "metadata:read")
+	if !hasCatalogRead {
+		return marketplaceScope{canRead: canRead, hasCatalogRead: false, allowAll: false, domainIDs: []pgtype.UUID{}}
 	}
 	ids := scope.domainIDs
 	if ids == nil {
 		ids = []pgtype.UUID{}
 	}
 	return marketplaceScope{
+		canRead:        canRead,
 		hasCatalogRead: true,
 		allowAll:       scope.includeAll,
 		domainIDs:      ids,
@@ -196,6 +199,9 @@ func (s *Server) marketplaceScopeFor(user *auth.DBUser) marketplaceScope {
 }
 
 func (ms marketplaceScope) canAccessProduct(p sqlcdb.GetMarketplaceProductBySlugRow) bool {
+	if !ms.canRead {
+		return false
+	}
 	isPublished := strings.EqualFold(p.State, "PUBLISHED")
 	isStale := p.DeletedInSourceAt.Valid
 	if isStale || !isPublished {

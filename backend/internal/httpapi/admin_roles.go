@@ -32,6 +32,7 @@ type adminRoleDTO struct {
 	Name         string   `json:"name"`
 	Description  string   `json:"description"`
 	IsSystem     bool     `json:"is_system"`
+	IsDefault    bool     `json:"is_default"`
 	BindingCount int64    `json:"binding_count"`
 	Permissions  []string `json:"permissions"`
 }
@@ -54,6 +55,7 @@ func (s *Server) handleAdminRoles(w http.ResponseWriter, r *http.Request) {
 			Name:         row.Name,
 			Description:  row.Description,
 			IsSystem:     builtInRoles[row.Name],
+			IsDefault:    row.IsDefault,
 			BindingCount: row.BindingCount,
 			Permissions:  perms,
 		})
@@ -65,6 +67,7 @@ type adminRoleCreateReq struct {
 	Name        string   `json:"name"`
 	Description string   `json:"description"`
 	Permissions []string `json:"permissions"`
+	IsDefault   *bool    `json:"is_default"`
 }
 
 func normalizePermCodes(in []string) []string {
@@ -96,6 +99,11 @@ func (s *Server) handleAdminRoleCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error",
 			"Role name must be 2-63 lowercase letters, digits, underscores, or hyphens",
 			ErrorDetail{Path: "/name", Message: "invalid role slug"})
+		return
+	}
+	wantDefault := req.IsDefault != nil && *req.IsDefault
+	if wantDefault && name == "admin" {
+		WriteError(w, r, http.StatusConflict, "conflict", "The admin role cannot be set as the default role for new users")
 		return
 	}
 	perms := normalizePermCodes(req.Permissions)
@@ -144,6 +152,19 @@ func (s *Server) handleAdminRoleCreate(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if wantDefault {
+		if err := qtx.ClearDefaultRoles(ctx); err != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to clear existing default role")
+			return
+		}
+		if _, err := qtx.SetRoleDefault(ctx, sqlcdb.SetRoleDefaultParams{
+			ID:        created.ID,
+			IsDefault: true,
+		}); err != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to set default role")
+			return
+		}
+	}
 	roleID := uuid.UUID(created.ID.Bytes).String()
 	var actorID *uuid.UUID
 	if actor != nil {
@@ -152,6 +173,7 @@ func (s *Server) handleAdminRoleCreate(w http.ResponseWriter, r *http.Request) {
 	_, _ = qtx.InsertAuditLog(ctx, insertAuditParams(actorID, "role.created", "role", roleID, map[string]any{
 		"name":              name,
 		"permissions_count": len(perms),
+		"is_default":        wantDefault,
 	}))
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit role")
@@ -163,6 +185,7 @@ func (s *Server) handleAdminRoleCreate(w http.ResponseWriter, r *http.Request) {
 		Name:         created.Name,
 		Description:  created.Description,
 		IsSystem:     builtInRoles[created.Name],
+		IsDefault:    wantDefault,
 		BindingCount: 0,
 		Permissions:  perms,
 	})
@@ -172,6 +195,7 @@ type adminRolePatchReq struct {
 	Name        *string   `json:"name"`
 	Description *string   `json:"description"`
 	Permissions *[]string `json:"permissions"`
+	IsDefault   *bool     `json:"is_default"`
 }
 
 func (s *Server) handleAdminRolePatch(w http.ResponseWriter, r *http.Request) {
@@ -218,6 +242,10 @@ func (s *Server) handleAdminRolePatch(w http.ResponseWriter, r *http.Request) {
 	nextDesc := existing.Description
 	if req.Description != nil {
 		nextDesc = strings.TrimSpace(*req.Description)
+	}
+	if req.IsDefault != nil && *req.IsDefault && existing.Name == "admin" {
+		WriteError(w, r, http.StatusConflict, "conflict", "The admin role cannot be set as the default role for new users")
+		return
 	}
 
 	var nextPerms []string
@@ -283,15 +311,44 @@ func (s *Server) handleAdminRolePatch(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	nextDefault := existing.IsDefault
+	if req.IsDefault != nil {
+		if *req.IsDefault {
+			if err := qtx.ClearDefaultRoles(ctx); err != nil {
+				WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to clear existing default role")
+				return
+			}
+			if _, err := qtx.SetRoleDefault(ctx, sqlcdb.SetRoleDefaultParams{
+				ID:        existing.ID,
+				IsDefault: true,
+			}); err != nil {
+				WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to set default role")
+				return
+			}
+			nextDefault = true
+		} else {
+			if _, err := qtx.SetRoleDefault(ctx, sqlcdb.SetRoleDefaultParams{
+				ID:        existing.ID,
+				IsDefault: false,
+			}); err != nil {
+				WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to unset default role")
+				return
+			}
+			nextDefault = false
+		}
+	}
+
 	var actorID *uuid.UUID
 	if actor != nil {
 		actorID = &actor.ID
 	}
-	_, _ = qtx.InsertAuditLog(ctx, insertAuditParams(actorID, "role.updated", "role", roleID.String(), map[string]any{
+	auditMeta := map[string]any{
 		"name":                updated.Name,
 		"permissions_updated": req.Permissions != nil,
 		"permissions_count":   len(nextPerms),
-	}))
+		"is_default":          nextDefault,
+	}
+	_, _ = qtx.InsertAuditLog(ctx, insertAuditParams(actorID, "role.updated", "role", roleID.String(), auditMeta))
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit role update")
 		return
@@ -311,6 +368,7 @@ func (s *Server) handleAdminRolePatch(w http.ResponseWriter, r *http.Request) {
 				Name:         row.Name,
 				Description:  row.Description,
 				IsSystem:     builtInRoles[row.Name],
+				IsDefault:    row.IsDefault,
 				BindingCount: row.BindingCount,
 				Permissions:  perms,
 			})
@@ -322,6 +380,7 @@ func (s *Server) handleAdminRolePatch(w http.ResponseWriter, r *http.Request) {
 		Name:        updated.Name,
 		Description: updated.Description,
 		IsSystem:    builtInRoles[updated.Name],
+		IsDefault:   nextDefault,
 		Permissions: nextPerms,
 	})
 }

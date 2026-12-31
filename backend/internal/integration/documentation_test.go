@@ -204,14 +204,16 @@ func TestDocumentation_Markdown_PDF_Hackolade_And_GranularPermissions(t *testing
 		t.Fatalf("unexpected parsed hackolade model: %+v", hckDoc.ContentJSON)
 	}
 
-	// Norole user can read public Marketplace product documentation.
-	mpList := env.do(http.MethodGet, "/api/v1/marketplace/products/"+prodSlug+"/documentation", nil, norole, nil)
-	if mpList.Code != http.StatusOK {
-		t.Fatalf("norole list marketplace docs = %d %s", mpList.Code, mpList.Body.String())
+	// Strict default-deny: norole user (0 perms) cannot read Marketplace OR Asset documentation.
+	if mpList := env.do(http.MethodGet, "/api/v1/marketplace/products/"+prodSlug+"/documentation", nil, norole, nil); mpList.Code != http.StatusForbidden {
+		t.Fatalf("norole list marketplace docs = %d, want 403", mpList.Code)
 	}
-	// Norole user cannot read Asset documentation (no asset_docs:read).
 	if assetList := env.do(http.MethodGet, "/api/v1/catalog/assets/"+assetID+"/documentation", nil, norole, nil); assetList.Code != http.StatusForbidden {
 		t.Fatalf("norole list asset docs = %d, want 403", assetList.Code)
+	}
+	// Viewer (holds marketplace:read + marketplace_docs:read) can read public Marketplace product documentation.
+	if mpViewer := env.do(http.MethodGet, "/api/v1/marketplace/products/"+prodSlug+"/documentation", nil, viewer, nil); mpViewer.Code != http.StatusOK {
+		t.Fatalf("viewer list marketplace docs = %d %s", mpViewer.Code, mpViewer.Body.String())
 	}
 
 	// 6. Admin deletes PDF doc -> 204 & file removed.

@@ -1,7 +1,7 @@
 # MEMORY.md — LensaData Technical Handoff for AI Agents
 
 > **Purpose:** Durable, current-state technical reference for the LensaData repository. Read before modifying code.
-> **Current State (2026-12-31):** Fase 0–4F + Milestones M0–M4 + Documentation Tab (`00026`) + Granular RBAC & Role Editor (`00027`) complete across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00027`).
+> **Current State (2026-12-31):** Fase 0–4F + Milestones M0–M4 + Documentation Tab (`00026`) + Granular RBAC & Role Editor (`00027`) + Default Role, Strict Marketplace Guard & Dynamic Nav (`00028`) complete across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00028`).
 
 ---
 
@@ -109,7 +109,7 @@ deploy/docker-compose.yaml                  # canonical compose (always pass --e
 | `00008`–`00011` | Dynamic `domains` defaults/active, upload runs, 4-segment FQN `service_name` + enriched `quality_assertions`, `domain_source` + placeholder owners, column case dedupe |
 | `00012` | Unified tags (`tag_groups`, `tags`, `tag_assignments`) with system groups (`sensitivity`, `pii`, `dbt`, `general`) |
 | `00013`–`00020` | `services` registry, lowercase FQN, `manual_overrides`, `merge_asset_meta()`, `snowflake` tag group, `ingestion_run_logs`, `services.secrets_enc` (AES-256-GCM), stateful `progress`/`checkpoint_path`, tmp cleanup, `query_history_watermark`/`access_history_watermark` |
-| `00021`–`00027` | M0 (`asset_policies`, `asset_grants`, `is_secure`, `snowflake_owner_role`, `is_masked`), M1 (`asset_sample_data`, `asset_sample_queries`), M2 (`dq_current_score`), M3 (`data_products`, `data_product_assets`, `data_product_queries`), M4 (`auth_oauth_states`, `users.auth_provider`/`last_login_at`/`idp_groups`), Documentation (`documentation_items` + `asset_docs:*`/`marketplace_docs:*`), Granular RBAC (50 Airflow/Superset-style permissions + Roles CRUD API/UI) |
+| `00021`–`00028` | M0 (`asset_policies`, `asset_grants`, `is_secure`, `snowflake_owner_role`, `is_masked`), M1 (`asset_sample_data`, `asset_sample_queries`), M2 (`dq_current_score`), M3 (`data_products`, `data_product_assets`, `data_product_queries`), M4 (`auth_oauth_states`, `users.auth_provider`/`last_login_at`/`idp_groups`), Documentation (`documentation_items` + `asset_docs:*`/`marketplace_docs:*`), Granular RBAC (50 Airflow/Superset-style permissions + Roles CRUD API/UI), Default Role (`roles.is_default` + partial unique index `uq_roles_single_default`) |
 
 River queue tables (`river_job`, etc.) are migrated automatically by `rivermigrate` inside `cmd/migrate`.
 
@@ -120,7 +120,7 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 ### Auth & RBAC
 - **Fail-closed auth & OIDC SSO (M4)**: `config.IsDev()` is true ONLY for exact `APP_ENV == "development"`. `AUTH_MODE` (`dev | oidc | both`) defaults to `dev` in development and `oidc` outside development; `ValidateAuth()` rejects `dev`/`both` outside development and fails fast if OIDC vars are missing. `GET /api/v1/auth/providers` drives `/login`; `GET /api/v1/auth/dev-users` & `POST /api/v1/auth/dev-login` return `404` when dev auth is disabled. `GET /api/v1/auth/login` starts PKCE S256 OIDC redirect when OIDC is enabled (or preserves legacy dev-users JSON in `AUTH_MODE=dev`); `GET /api/v1/auth/callback` consumes single-use `auth_oauth_states`, exchanges code (`client_secret_post` + PKCE), validates RS*/ES* ID Token via cached JWKS (compatible with Keycloak, Entra ID, Google), guards against `@placeholder.local` auto-merge, provisions new OIDC users with zero bindings, and sets session cookie; `POST /api/v1/auth/logout` returns `200 {ok, logout_url?}`. See in-app Docs (`/docs/sso-oidc-setup`).
 - **Session cookie**: `lensadata_session` (`HttpOnly`, `SameSite=Lax`, HMAC-SHA256 signed with `SESSION_SECRET`, `Secure` when `COOKIE_SECURE=true`).
-- **Default-deny, zero hardcoded admin bypass**: user with no `user_role_bindings` gets `permissions: []` (`norole@lensadata.local`); admin access comes strictly from a binding to a role containing `admin:manage`.
+- **Default-deny, zero hardcoded admin bypass & default role (`00028`)**: user with no `user_role_bindings` gets `permissions: []` (`norole@lensadata.local`) and is denied (`403`) across ALL modules including Marketplace (only `/me`, `/logout`, and in-app `/docs` remain accessible); sidebar menus hide dynamically based on effective permissions and `/` redirects to the user's first accessible page. Admins can mark at most **1 non-admin role** as `is_default` under **Settings → Roles & Permissions** (DB-enforced via `uq_roles_single_default`); brand-new SSO/OIDC users automatically receive a global binding to that role on first sign-in (or 0 bindings if none is set). User management lives in **Settings → Users** (next to Overview; `/settings/users` redirects to `/settings?tab=users`).
 - **`authz.Can(user, perm, domainID)`**: `nil` = global bindings only; non-`nil` = union of global + domain bindings.
 - **Seed RBAC (`00003_seed_rbac.sql`, idempotent)**:
   - Domains: `mining`, `processing`, `ops`, `default`.
@@ -148,7 +148,7 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 - **Lineage edge priority**: `dbt (5) > snowflake_ddl / snowflake_semantic_view (4) > snowflake_dependency (3) > query_history / snowflake_access_history (2) > snowflake_get_lineage (1)`. Graph response returns sorted `edge_sources[]` and `lineage_meta`.
 - **`DQ_CURRENT_SCORE`**: recomputed automatically on every `IngestDbtBatch` and manual assertion create; external `snowflake_dq_table` rows never overwrite `source_system='dbt'`.
 - **Sample Data redaction**: defense-in-depth — worker skips/sanitizes sensitive columns, backend redacts any column marked `is_masked` or tagged `pii.sensitive` / `sensitivity.restricted` (manual or propagated) on every read, and records audit `asset.sample_data_viewed`.
-- **Marketplace (read-only)**: strictly sourced from Snowflake Internal Marketplace / Organizational Listings ingestion (no manual CRUD API, no auto-product from dbt `meta.data_product`). Authenticated users (including `norole@`/`viewer@`) can read `PUBLISHED` + `public`/`internal` products via separate consumer DTOs (`ddl`/`raw_code`/`compiled_code`/`grants` excluded).
+- **Marketplace (read-only)**: strictly sourced from Snowflake Internal Marketplace / Organizational Listings ingestion (no manual CRUD API, no auto-product from dbt `meta.data_product`). Strictly guarded by granular permissions (`marketplace:read`, `marketplace:restricted:read`, `marketplace:lineage:read`, `marketplace:sample_data:read`, `marketplace_docs:read`) via separate consumer DTOs (`ddl`/`raw_code`/`compiled_code`/`grants` excluded).
 
 ### Snowflake Ingestion & Worker Architecture
 - **Encrypted credentials**: typed/uploaded in UI (`credentials` object), stored AES-256-GCM in `services.secrets_enc` (key derived from `SESSION_SECRET` — shared by `api` and `job-worker`). Legacy `*_env` refs are stripped/ignored.

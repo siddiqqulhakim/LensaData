@@ -767,6 +767,7 @@ export interface paths {
                     "application/json": {
                         name: string;
                         description?: string;
+                        is_default?: boolean;
                         permissions: string[];
                     };
                 };
@@ -875,6 +876,7 @@ export interface paths {
                     "application/json": {
                         name?: string;
                         description?: string;
+                        is_default?: boolean;
                         permissions?: string[];
                     };
                 };
@@ -4650,6 +4652,7 @@ export interface components {
             name: string;
             description: string;
             is_system: boolean;
+            is_default: boolean;
             binding_count: number;
             permissions: string[];
         };

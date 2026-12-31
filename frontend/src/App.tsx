@@ -2,14 +2,13 @@ import { lazy, type ReactNode } from 'react'
 import { BrowserRouter, Navigate, Route, Routes, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import { AppShell } from '@/components/layout'
-import { useAuth, usePermission } from '@/hooks/auth'
+import { hasAnyPermission, NAV_PERMS, useAuth } from '@/hooks/auth'
 import { api } from '@/api/client'
 import LoginPage from '@/pages/login'
-import { ForbiddenPage, NotFoundPage } from '@/pages/errors'
+import { NotFoundPage } from '@/pages/errors'
 
 const HomePage = lazy(() => import('@/pages/home'))
 const SettingsPage = lazy(() => import('@/pages/settings'))
-const SettingsUsersPage = lazy(() => import('@/pages/settings-users'))
 const DomainsPage = lazy(() => import('@/pages/domains'))
 const DiscoverPage = lazy(() => import('@/pages/discover'))
 const AssetDetailPage = lazy(() => import('@/pages/asset-detail'))
@@ -37,10 +36,20 @@ function RequireAuth({ children }: { children: ReactNode }) {
   return <>{children}</>
 }
 
-function RequirePermission({ permission, children }: { permission: string; children: ReactNode }) {
-  const allowed = usePermission(permission)
-  if (!allowed) return <ForbiddenPage />
-  return <>{children}</>
+/** Smart landing route on "/": sends the user to their first accessible module. */
+function LandingRedirect() {
+  const { me } = useAuth()
+  if (hasAnyPermission(me, NAV_PERMS.dashboard)) return <HomePage />
+  if (hasAnyPermission(me, NAV_PERMS.marketplace)) return <Navigate to="/marketplace" replace />
+  if (hasAnyPermission(me, NAV_PERMS.explore)) return <Navigate to="/explore" replace />
+  if (hasAnyPermission(me, NAV_PERMS.quality)) return <Navigate to="/quality" replace />
+  if (hasAnyPermission(me, NAV_PERMS.domains)) return <Navigate to="/domains" replace />
+  if (hasAnyPermission(me, NAV_PERMS.glossary)) return <Navigate to="/glossary" replace />
+  if (hasAnyPermission(me, NAV_PERMS.tags)) return <Navigate to="/tags" replace />
+  if (hasAnyPermission(me, NAV_PERMS.approvals)) return <Navigate to="/approvals" replace />
+  if (hasAnyPermission(me, NAV_PERMS.ingestion)) return <Navigate to="/settings/ingestion" replace />
+  if (hasAnyPermission(me, NAV_PERMS.settings)) return <Navigate to="/settings" replace />
+  return <Navigate to="/docs" replace />
 }
 
 /** Legacy /discover/assets/:id (UUID) → resolve FQN → /table/:fqn/schema. */
@@ -70,7 +79,7 @@ export function App() {
             </RequireAuth>
           }
         >
-          <Route path="/" element={<HomePage />} />
+          <Route path="/" element={<LandingRedirect />} />
           <Route path="/dashboard" element={<HomePage />} />
           <Route path="/explore" element={<DiscoverPage />} />
           <Route path="/discover" element={<Navigate to="/explore" replace />} />
@@ -93,14 +102,7 @@ export function App() {
           <Route path="/approvals/:id" element={<ApprovalDetailPage />} />
 
           <Route path="/settings" element={<SettingsPage />} />
-          <Route
-            path="/settings/users"
-            element={
-              <RequirePermission permission="admin:manage">
-                <SettingsUsersPage />
-              </RequirePermission>
-            }
-          />
+          <Route path="/settings/users" element={<Navigate to="/settings?tab=users" replace />} />
           <Route path="/settings/ingestion" element={<IngestionPage />} />
           <Route path="/ingestion" element={<Navigate to="/settings/ingestion" replace />} />
           <Route path="/docs" element={<DocsPage />} />

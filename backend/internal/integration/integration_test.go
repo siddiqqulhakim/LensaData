@@ -24,6 +24,64 @@ import (
 
 const testServiceToken = "test-ingestion-service-token"
 
+var seededViewerPerms = []string{
+	"metadata:read",
+	"catalog:read", "catalog:lineage:read", "catalog:security:read", "catalog:profile:read",
+	"catalog:sample_data:read", "catalog:sample_queries:read", "asset_docs:read",
+	"marketplace:read", "marketplace:sample_data:read", "marketplace:lineage:read", "marketplace_docs:read",
+	"quality:read",
+	"domains:read", "glossary:read", "tags:read", "approvals:read", "scorecard:read",
+}
+
+// TestMain snapshots the built-in viewer role's permissions before running integration tests
+// and restores them afterward, so manual role customization in a developer's local database
+// neither breaks integration tests nor gets overwritten by running tests.
+func TestMain(m *testing.M) {
+	dbURL := os.Getenv("TEST_DATABASE_URL")
+	if dbURL == "" {
+		dbURL = os.Getenv("DATABASE_URL")
+	}
+	var restore func()
+	if dbURL != "" {
+		ctx := context.Background()
+		if pool, err := database.Connect(ctx, dbURL); err == nil {
+			var viewerID string
+			var prevPerms []string
+			if err := pool.QueryRow(ctx, `
+				SELECT r.id::text,
+				       COALESCE(array_agg(p.code) FILTER (WHERE p.code IS NOT NULL), '{}')::text[]
+				FROM roles r
+				LEFT JOIN role_permissions rp ON rp.role_id = r.id
+				LEFT JOIN permissions p ON p.id = rp.permission_id
+				WHERE r.name = 'viewer'
+				GROUP BY r.id`).Scan(&viewerID, &prevPerms); err == nil && viewerID != "" {
+				_, _ = pool.Exec(ctx, `
+					INSERT INTO role_permissions (role_id, permission_id)
+					SELECT $1::uuid, p.id FROM permissions p WHERE p.code = ANY($2::text[])
+					ON CONFLICT DO NOTHING`, viewerID, seededViewerPerms)
+				restore = func() {
+					rctx := context.Background()
+					_, _ = pool.Exec(rctx, `DELETE FROM role_permissions WHERE role_id = $1::uuid`, viewerID)
+					if len(prevPerms) > 0 {
+						_, _ = pool.Exec(rctx, `
+							INSERT INTO role_permissions (role_id, permission_id)
+							SELECT $1::uuid, p.id FROM permissions p WHERE p.code = ANY($2::text[])
+							ON CONFLICT DO NOTHING`, viewerID, prevPerms)
+					}
+					pool.Close()
+				}
+			} else {
+				pool.Close()
+			}
+		}
+	}
+	code := m.Run()
+	if restore != nil {
+		restore()
+	}
+	os.Exit(code)
+}
+
 type testEnv struct {
 	t      *testing.T
 	router chi.Router

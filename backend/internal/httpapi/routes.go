@@ -40,7 +40,7 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 			r.Post("/admin/users", s.requireAnyPermission(s.handleAdminUserCreate, "users:manage", "admin:manage"))
 			r.Patch("/admin/users/{id}", s.requireAnyPermission(s.handleAdminUserPatch, "users:manage", "admin:manage"))
 			r.Delete("/admin/users/{id}", s.requireAnyPermission(s.handleAdminUserDelete, "users:manage", "admin:manage"))
-			r.Get("/admin/roles", s.requireAnyPermission(s.handleAdminRoles, "roles:read", "roles:manage", "admin:manage"))
+			r.Get("/admin/roles", s.requireAnyPermission(s.handleAdminRoles, "roles:read", "roles:manage", "users:read", "users:manage", "admin:manage"))
 			r.Post("/admin/roles", s.requireAnyPermission(s.handleAdminRoleCreate, "roles:manage", "admin:manage"))
 			r.Patch("/admin/roles/{id}", s.requireAnyPermission(s.handleAdminRolePatch, "roles:manage", "admin:manage"))
 			r.Delete("/admin/roles/{id}", s.requireAnyPermission(s.handleAdminRoleDelete, "roles:manage", "admin:manage"))

@@ -20,9 +20,8 @@ import {
   GitPullRequest,
   Tags,
   UploadCloud,
-  Users,
 } from 'lucide-react'
-import { useAuth, usePermission, useHasPermissionAnywhere } from '@/hooks/auth'
+import { hasAnyPermission, NAV_PERMS, useAuth } from '@/hooks/auth'
 import { useQuery } from '@tanstack/react-query'
 import { CommandPalette } from '@/components/command-palette'
 import { api } from '@/api/client'
@@ -30,17 +29,17 @@ import { Button, Badge } from '@/components/ui'
 import { cn } from '@/lib/utils'
 
 const navItems = [
-  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { to: '/explore', label: 'Explore', icon: Compass },
-  { to: '/marketplace', label: 'Marketplace', icon: Store },
-  { to: '/quality', label: 'Data Quality', icon: BarChart3 },
+  { to: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, perms: NAV_PERMS.dashboard },
+  { to: '/explore', label: 'Explore', icon: Compass, perms: NAV_PERMS.explore },
+  { to: '/marketplace', label: 'Marketplace', icon: Store, perms: NAV_PERMS.marketplace },
+  { to: '/quality', label: 'Data Quality', icon: BarChart3, perms: NAV_PERMS.quality },
 ]
 
 const governItems = [
-  { to: '/domains', label: 'Domains', icon: Database },
-  { to: '/glossary', label: 'Glossary', icon: BookOpen },
-  { to: '/tags', label: 'Tags', icon: Tags },
-  { to: '/approvals', label: 'Approvals', icon: GitPullRequest },
+  { to: '/domains', label: 'Domains', icon: Database, perms: NAV_PERMS.domains },
+  { to: '/glossary', label: 'Glossary', icon: BookOpen, perms: NAV_PERMS.glossary },
+  { to: '/tags', label: 'Tags', icon: Tags, perms: NAV_PERMS.tags },
+  { to: '/approvals', label: 'Approvals', icon: GitPullRequest, perms: NAV_PERMS.approvals },
 ]
 
 function navLinkClass(isActive: boolean): string {
@@ -68,13 +67,24 @@ function useTheme() {
 
 export function AppShell() {
   const { me, logout } = useAuth()
-  const canAdmin = usePermission('admin:manage')
   const { dark, toggle } = useTheme()
   const [collapsed, setCollapsed] = useState(false)
   const [mobileOpen, setMobileOpen] = useState(false)
   const [paletteOpen, setPaletteOpen] = useState(false)
 
+  const visibleNavItems = navItems.filter((item) => hasAnyPermission(me, item.perms))
+  const visibleGovernItems = governItems.filter((item) => hasAnyPermission(me, item.perms))
+  const canIngest = hasAnyPermission(me, NAV_PERMS.ingestion)
+  const canSettings = hasAnyPermission(me, NAV_PERMS.settings)
+  const showSettingsSection = canIngest || canSettings
+  const canApprovals = hasAnyPermission(me, NAV_PERMS.approvals)
+  const canSearch =
+    hasAnyPermission(me, NAV_PERMS.marketplace) ||
+    hasAnyPermission(me, NAV_PERMS.explore) ||
+    hasAnyPermission(me, NAV_PERMS.glossary)
+
   useEffect(() => {
+    if (!canSearch) return
     const onKey = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
         e.preventDefault()
@@ -83,17 +93,13 @@ export function AppShell() {
     }
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
-  }, [])
+  }, [canSearch])
 
   const roles = me?.roles ?? []
-  const canRead = useHasPermissionAnywhere('metadata:read')
-  const canIngestRun = useHasPermissionAnywhere('ingestion:run')
-  const canIngestAdmin = usePermission('admin:manage')
-  const canIngest = canIngestRun || canIngestAdmin
   const approvalsCount = useQuery({
     queryKey: ['approvals-actionable-count'],
     queryFn: () => api.approvals({ actionable_only: true, limit: 1 }),
-    enabled: canRead,
+    enabled: canApprovals,
     staleTime: 0,
     refetchInterval: 30_000,
     retry: false,
@@ -139,7 +145,7 @@ export function AppShell() {
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto p-2">
-          {navItems.map((item) => (
+          {visibleNavItems.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -152,60 +158,56 @@ export function AppShell() {
             </NavLink>
           ))}
 
-          <div className="pt-3">
-            {!collapsed && (
-              <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">Govern</div>
-            )}
-            {governItems.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                onClick={() => setMobileOpen(false)}
-                className={({ isActive }) => navLinkClass(isActive)}
-              >
-                <item.icon className="h-4 w-4 shrink-0" />
-                {!collapsed && <span className="flex-1">{item.label}</span>}
-                {!collapsed && item.to === '/approvals' && actionableCount > 0 && (
-                  <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{actionableCount}</span>
-                )}
-              </NavLink>
-            ))}
-          </div>
+          {visibleGovernItems.length > 0 && (
+            <div className="pt-3">
+              {!collapsed && (
+                <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">Govern</div>
+              )}
+              {visibleGovernItems.map((item) => (
+                <NavLink
+                  key={item.to}
+                  to={item.to}
+                  onClick={() => setMobileOpen(false)}
+                  className={({ isActive }) => navLinkClass(isActive)}
+                >
+                  <item.icon className="h-4 w-4 shrink-0" />
+                  {!collapsed && <span className="flex-1">{item.label}</span>}
+                  {!collapsed && item.to === '/approvals' && actionableCount > 0 && (
+                    <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{actionableCount}</span>
+                  )}
+                </NavLink>
+              ))}
+            </div>
+          )}
 
-          <div className="pt-3">
-            {!collapsed && (
-              <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">Settings</div>
-            )}
-            {canIngest && (
-              <NavLink
-                to="/settings/ingestion"
-                onClick={() => setMobileOpen(false)}
-                className={({ isActive }) => navLinkClass(isActive)}
-              >
-                <UploadCloud className="h-4 w-4 shrink-0" />
-                {!collapsed && <span>Ingestion</span>}
-              </NavLink>
-            )}
-            {canAdmin && (
-              <NavLink
-                to="/settings/users"
-                onClick={() => setMobileOpen(false)}
-                className={({ isActive }) => navLinkClass(isActive)}
-              >
-                <Users className="h-4 w-4 shrink-0" />
-                {!collapsed && <span>Users</span>}
-              </NavLink>
-            )}
-            <NavLink
-              to="/settings"
-              end
-              onClick={() => setMobileOpen(false)}
-              className={({ isActive }) => navLinkClass(isActive)}
-            >
-              <Settings className="h-4 w-4 shrink-0" />
-              {!collapsed && <span>Settings</span>}
-            </NavLink>
-          </div>
+          {showSettingsSection && (
+            <div className="pt-3">
+              {!collapsed && (
+                <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">Settings</div>
+              )}
+              {canIngest && (
+                <NavLink
+                  to="/settings/ingestion"
+                  onClick={() => setMobileOpen(false)}
+                  className={({ isActive }) => navLinkClass(isActive)}
+                >
+                  <UploadCloud className="h-4 w-4 shrink-0" />
+                  {!collapsed && <span>Ingestion</span>}
+                </NavLink>
+              )}
+              {canSettings && (
+                <NavLink
+                  to="/settings"
+                  end
+                  onClick={() => setMobileOpen(false)}
+                  className={({ isActive }) => navLinkClass(isActive)}
+                >
+                  <Settings className="h-4 w-4 shrink-0" />
+                  {!collapsed && <span>Settings</span>}
+                </NavLink>
+              )}
+            </div>
+          )}
 
           <div className="pt-3">
             {!collapsed && (
@@ -246,16 +248,18 @@ export function AppShell() {
             <Menu className="h-4 w-4" />
           </Button>
 
-          <button
-            type="button"
-            onClick={() => setPaletteOpen(true)}
-            className="relative hidden h-9 max-w-md flex-1 items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 text-left text-sm text-slate-500 hover:bg-slate-100 md:flex dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
-            aria-label="Open search"
-          >
-            <Search className="h-4 w-4 shrink-0 text-slate-400" />
-            <span className="flex-1 truncate">Search assets, glossary…</span>
-            <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-sans text-[10px] text-slate-500 dark:border-slate-600 dark:bg-slate-900">⌘K</kbd>
-          </button>
+          {canSearch && (
+            <button
+              type="button"
+              onClick={() => setPaletteOpen(true)}
+              className="relative hidden h-9 max-w-md flex-1 items-center gap-2 rounded-md border border-slate-200 bg-slate-50 px-3 text-left text-sm text-slate-500 hover:bg-slate-100 md:flex dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+              aria-label="Open search"
+            >
+              <Search className="h-4 w-4 shrink-0 text-slate-400" />
+              <span className="flex-1 truncate">Search data products, assets, glossary…</span>
+              <kbd className="rounded border border-slate-200 bg-white px-1.5 py-0.5 font-sans text-[10px] text-slate-500 dark:border-slate-600 dark:bg-slate-900">⌘K</kbd>
+            </button>
+          )}
 
           <div className="ml-auto flex items-center gap-2">
             <Button variant="ghost" size="icon" onClick={toggle} aria-label="Toggle theme">
@@ -295,7 +299,7 @@ export function AppShell() {
           </Suspense>
         </main>
       </div>
-      <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />
+      {canSearch && <CommandPalette open={paletteOpen} onClose={() => setPaletteOpen(false)} />}
     </div>
   )
 }

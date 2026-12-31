@@ -228,10 +228,19 @@ func TestM4_OIDC_FullFlow_Replay_Domain_Inactive_Placeholder_ProdFailClosed(t *t
 	env := setupOIDCEnv(t, "production", "oidc", mock, []string{"amman.co.id"})
 	ctx := context.Background()
 
+	// Ensure no stale default role interferes with the zero-binding provisioning check,
+	// and restore/cleanup after the test.
+	var prevDefaultID *string
+	_ = env.pool.QueryRow(ctx, `SELECT id::text FROM roles WHERE is_default = TRUE LIMIT 1`).Scan(&prevDefaultID)
+	_, _ = env.pool.Exec(ctx, `UPDATE roles SET is_default = FALSE WHERE is_default = TRUE`)
+
 	// Cleanup any synthetic test users & oauth states created by this test.
 	t.Cleanup(func() {
 		_, _ = env.pool.Exec(context.Background(), `DELETE FROM users WHERE email LIKE 'm4test-%@amman.co.id' OR email = 'm4test-ph@placeholder.local'`)
 		_, _ = env.pool.Exec(context.Background(), `DELETE FROM auth_oauth_states`)
+		if prevDefaultID != nil && *prevDefaultID != "" {
+			_, _ = env.pool.Exec(context.Background(), `UPDATE roles SET is_default = TRUE WHERE id = $1::uuid`, *prevDefaultID)
+		}
 	})
 
 	// 1. /auth/providers reflects production OIDC mode.
@@ -401,5 +410,145 @@ func TestM4_OIDC_FullFlow_Replay_Domain_Inactive_Placeholder_ProdFailClosed(t *t
 	}
 	if !logoutResp.OK || logoutResp.LogoutURL != mock.server.URL+"/logout" {
 		t.Fatalf("unexpected logout response: %+v", logoutResp)
+	}
+}
+
+func TestDefaultRole_SingleDefaultEnforced_And_OIDCAutoAssign(t *testing.T) {
+	mock := newMockOIDCServer(t)
+	env := setupOIDCEnv(t, "development", "both", mock, []string{"amman.co.id"})
+	ctx := context.Background()
+
+	// Preserve any pre-existing default role in dev DB and clean up all test records afterwards.
+	var prevDefaultID *string
+	_ = env.pool.QueryRow(ctx, `SELECT id::text FROM roles WHERE is_default = TRUE LIMIT 1`).Scan(&prevDefaultID)
+	t.Cleanup(func() {
+		_, _ = env.pool.Exec(context.Background(), `DELETE FROM users WHERE email LIKE 'defrole-%@amman.co.id'`)
+		_, _ = env.pool.Exec(context.Background(), `DELETE FROM roles WHERE name IN ('new_user_def_test', 'new_user_alt_test')`)
+		_, _ = env.pool.Exec(context.Background(), `UPDATE roles SET is_default = FALSE WHERE is_default = TRUE`)
+		if prevDefaultID != nil && *prevDefaultID != "" {
+			_, _ = env.pool.Exec(context.Background(), `UPDATE roles SET is_default = TRUE WHERE id = $1::uuid`, *prevDefaultID)
+		}
+		_, _ = env.pool.Exec(context.Background(), `DELETE FROM auth_oauth_states`)
+	})
+
+	admin := env.login("admin@lensadata.local")
+
+	// 1. Admin creates a custom role "new_user_def_test" with ONLY marketplace:read and is_default=true.
+	c1 := env.do(http.MethodPost, "/api/v1/admin/roles", map[string]any{
+		"name":        "new_user_def_test",
+		"description": "Default role for newly logged-in SSO users",
+		"permissions": []string{"marketplace:read"},
+		"is_default":  true,
+	}, admin, nil)
+	if c1.Code != http.StatusCreated {
+		t.Fatalf("create default role = %d %s", c1.Code, c1.Body.String())
+	}
+	var role1 struct {
+		ID        string `json:"id"`
+		Name      string `json:"name"`
+		IsDefault bool   `json:"is_default"`
+	}
+	_ = json.Unmarshal(c1.Body.Bytes(), &role1)
+	if !role1.IsDefault {
+		t.Fatalf("expected role1.is_default=true, got false")
+	}
+
+	// 2. Built-in admin role CANNOT be set as default (409 Conflict).
+	var adminRoleID string
+	if err := env.pool.QueryRow(ctx, `SELECT id::text FROM roles WHERE name = 'admin'`).Scan(&adminRoleID); err != nil {
+		t.Fatalf("lookup admin role: %v", err)
+	}
+	if rec := env.do(http.MethodPatch, "/api/v1/admin/roles/"+adminRoleID, map[string]any{"is_default": true}, admin, nil); rec.Code != http.StatusConflict {
+		t.Fatalf("set admin as default = %d, want 409", rec.Code)
+	}
+
+	// 3. Setting another role as default automatically clears the previous default (max 1 default enforced).
+	c2 := env.do(http.MethodPost, "/api/v1/admin/roles", map[string]any{
+		"name":        "new_user_alt_test",
+		"description": "Alternate default",
+		"permissions": []string{"catalog:read"},
+		"is_default":  true,
+	}, admin, nil)
+	if c2.Code != http.StatusCreated {
+		t.Fatalf("create alt default role = %d %s", c2.Code, c2.Body.String())
+	}
+	var defCnt int
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM roles WHERE is_default = TRUE`).Scan(&defCnt); err != nil || defCnt != 1 {
+		t.Fatalf("expected exactly 1 default role, got %d (err=%v)", defCnt, err)
+	}
+
+	// Switch default back to role1 (marketplace:read only).
+	if rec := env.do(http.MethodPatch, "/api/v1/admin/roles/"+role1.ID, map[string]any{"is_default": true}, admin, nil); rec.Code != http.StatusOK {
+		t.Fatalf("switch default back to role1 = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// 4. Brand-new OIDC user logs in -> automatically receives new_user_def_test!
+	state, nonce, challenge := startMockOIDCLogin(t, env, "/marketplace")
+	mock.issueCode("code-def-1", challenge, map[string]any{
+		"iss":            mock.server.URL,
+		"sub":            "sub-def-user-1",
+		"aud":            "lensadata-test-client",
+		"nonce":          nonce,
+		"exp":            time.Now().UTC().Add(10 * time.Minute).Unix(),
+		"email":          "defrole-user1@amman.co.id",
+		"email_verified": true,
+		"name":           "Default Role User",
+	})
+	cb1 := env.do(http.MethodGet, "/api/v1/auth/callback?code=code-def-1&state="+url.QueryEscape(state), nil, nil, nil)
+	if cb1.Code != http.StatusFound {
+		t.Fatalf("oidc callback with default role = %d %s", cb1.Code, cb1.Body.String())
+	}
+	userCookies := cb1.Result().Cookies()
+
+	meRec := env.do(http.MethodGet, "/api/v1/me", nil, userCookies, nil)
+	if meRec.Code != http.StatusOK {
+		t.Fatalf("GET /me = %d", meRec.Code)
+	}
+	var me struct {
+		Roles       []string `json:"roles"`
+		Permissions []string `json:"permissions"`
+	}
+	_ = json.Unmarshal(meRec.Body.Bytes(), &me)
+	if len(me.Roles) != 1 || me.Roles[0] != "new_user_def_test" || len(me.Permissions) != 1 || me.Permissions[0] != "marketplace:read" {
+		t.Fatalf("expected auto-assigned new_user_def_test (marketplace:read), got roles=%v perms=%v", me.Roles, me.Permissions)
+	}
+	// Allowed: Marketplace products list (200); Denied: Catalog assets (403) and Marketplace lineage (403).
+	if rec := env.do(http.MethodGet, "/api/v1/marketplace/products", nil, userCookies, nil); rec.Code != http.StatusOK {
+		t.Fatalf("new user GET /marketplace/products = %d, want 200", rec.Code)
+	}
+	if rec := env.do(http.MethodGet, "/api/v1/catalog/assets", nil, userCookies, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("new user GET /catalog/assets = %d, want 403", rec.Code)
+	}
+	if rec := env.do(http.MethodGet, "/api/v1/marketplace/products/any-slug/lineage", nil, userCookies, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("new user GET /marketplace/lineage without perm = %d, want 403", rec.Code)
+	}
+
+	// Verify audit log recorded default_role.
+	var provAuditCnt int
+	if err := env.pool.QueryRow(ctx, `SELECT count(*) FROM audit_logs WHERE action='auth.oidc_provisioned' AND metadata->>'default_role'='new_user_def_test'`).Scan(&provAuditCnt); err != nil || provAuditCnt == 0 {
+		t.Fatalf("expected auth.oidc_provisioned audit log with default_role, count=%d err=%v", provAuditCnt, err)
+	}
+
+	// 5. Unset default role -> subsequent brand-new OIDC user gets 0 permissions (403 on Marketplace too).
+	if rec := env.do(http.MethodPatch, "/api/v1/admin/roles/"+role1.ID, map[string]any{"is_default": false}, admin, nil); rec.Code != http.StatusOK {
+		t.Fatalf("unset default role = %d %s", rec.Code, rec.Body.String())
+	}
+	state2, nonce2, chall2 := startMockOIDCLogin(t, env, "/")
+	mock.issueCode("code-def-2", chall2, map[string]any{
+		"iss":            mock.server.URL,
+		"sub":            "sub-def-user-2",
+		"aud":            "lensadata-test-client",
+		"nonce":          nonce2,
+		"exp":            time.Now().UTC().Add(10 * time.Minute).Unix(),
+		"email":          "defrole-user2@amman.co.id",
+		"email_verified": true,
+		"name":           "No Default User",
+	})
+	cb2 := env.do(http.MethodGet, "/api/v1/auth/callback?code=code-def-2&state="+url.QueryEscape(state2), nil, nil, nil)
+	if cb2.Code != http.StatusFound {
+		t.Fatalf("oidc callback without default role = %d", cb2.Code)
+	}
+	if rec := env.do(http.MethodGet, "/api/v1/marketplace/products", nil, cb2.Result().Cookies(), nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("user with no default role GET /marketplace/products = %d, want 403", rec.Code)
 	}
 }

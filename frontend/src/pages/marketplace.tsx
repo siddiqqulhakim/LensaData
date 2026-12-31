@@ -12,13 +12,14 @@ import {
   Store,
   User,
 } from 'lucide-react'
-import { api } from '@/api/client'
+import { api, ApiError } from '@/api/client'
 import type { MarketplaceProductCard } from '@/api/client'
-import { useHasPermissionAnywhere } from '@/hooks/auth'
+import { NAV_PERMS, useHasAnyPermission } from '@/hooks/auth'
 import { Badge, Button, Card, CardContent, Input } from '@/components/ui'
 import { SelectMenu } from '@/components/ui/pickers'
 import { domainBadgeClass, qualityStatusBadgeClass } from '@/lib/badges'
 import { formatDateTime } from '@/lib/utils'
+import { ForbiddenPage } from '@/pages/errors'
 
 const DQ_STATUSES = ['', 'pass', 'warn', 'fail', 'error', 'not_run']
 const SOURCES = [
@@ -43,7 +44,8 @@ function sourceBadge(src: string) {
 }
 
 export default function MarketplacePage() {
-  const canReadCatalog = useHasPermissionAnywhere('metadata:read')
+  const canMarketplace = useHasAnyPermission(NAV_PERMS.marketplace)
+  const canIngest = useHasAnyPermission(NAV_PERMS.ingestion)
   const [q, setQ] = useState('')
   const [domain, setDomain] = useState('')
   const [category, setCategory] = useState('')
@@ -65,13 +67,15 @@ export default function MarketplacePage() {
         page,
         page_size: pageSize,
       }),
+    enabled: canMarketplace,
     retry: false,
   })
 
-  // Unfiltered facet sample for building domain/category options gracefully (works for norole@ too).
+  // Unfiltered facet sample for building domain/category options gracefully.
   const facetQuery = useQuery({
     queryKey: ['marketplace-products-facets'],
     queryFn: () => api.marketplaceProducts({ page: 1, page_size: 100 }),
+    enabled: canMarketplace,
     retry: false,
   })
 
@@ -103,6 +107,10 @@ export default function MarketplacePage() {
   const totalPages = Math.max(1, Math.ceil(total / pageSize))
   const lastSynced = listQuery.data?.last_synced_at
   const hasFilters = Boolean(q || domain || category || dqStatus || sourceSystem)
+
+  if (!canMarketplace || (listQuery.isError && listQuery.error instanceof ApiError && listQuery.error.status === 403)) {
+    return <ForbiddenPage />
+  }
 
   return (
     <div className="space-y-5">
@@ -209,7 +217,7 @@ export default function MarketplacePage() {
                 ? 'Try clearing or adjusting your search query and facet filters.'
                 : 'Data Products in LensaData are synced automatically from Snowflake Internal Marketplace / Organizational Listings (SHOW AVAILABLE LISTINGS IS_ORGANIZATION = TRUE / SHOW LISTINGS). Ensure your Snowflake service has Organizational Listings enabled and run ingestion from Settings → Ingestion.'}
             </p>
-            {canReadCatalog && !hasFilters && (
+            {canIngest && !hasFilters && (
               <Link to="/settings/ingestion" className="text-sm font-medium text-emerald-700 hover:underline dark:text-emerald-400">
                 Configure Snowflake Ingestion →
               </Link>

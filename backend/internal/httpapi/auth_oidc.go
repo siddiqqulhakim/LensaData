@@ -182,17 +182,17 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	userRow, provisioned, errCode, errStatus, errMsg := s.resolveOIDCUser(ctx, claims)
-	if errCode != "" {
+	res := s.resolveOIDCUser(ctx, claims)
+	if res.errCode != "" {
 		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
-			"reason": errCode,
+			"reason": res.errCode,
 			"email":  claims.Email,
 		}))
-		s.writeOIDCCallbackError(w, r, errCode, errStatus, errMsg)
+		s.writeOIDCCallbackError(w, r, res.errCode, res.errStatus, res.errMsg)
 		return
 	}
 
-	uid := uuid.UUID(userRow.ID.Bytes)
+	uid := uuid.UUID(res.user.ID.Bytes)
 	token, _, err := s.signer.Issue(uid)
 	if err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to issue session")
@@ -200,14 +200,18 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	auth.SetSessionCookie(w, token, s.cfg.SessionTTL, s.cfg.CookieSecure)
 
-	if provisioned {
-		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&uid, "auth.oidc_provisioned", "user", uid.String(), map[string]any{
-			"email":    userRow.Email,
+	if res.provisioned {
+		provMeta := map[string]any{
+			"email":    res.user.Email,
 			"provider": s.cfg.ProviderDisplayName(),
-		}))
+		}
+		if res.defaultRole != "" {
+			provMeta["default_role"] = res.defaultRole
+		}
+		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&uid, "auth.oidc_provisioned", "user", uid.String(), provMeta))
 	}
 	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&uid, "auth.oidc_login", "user", uid.String(), map[string]any{
-		"email":    userRow.Email,
+		"email":    res.user.Email,
 		"provider": s.cfg.ProviderDisplayName(),
 	}))
 
@@ -215,15 +219,24 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
-func (s *Server) resolveOIDCUser(ctx context.Context, claims *auth.IDTokenClaims) (sqlcdb.User, bool, string, int, string) {
+type oidcResolveResult struct {
+	user        sqlcdb.User
+	provisioned bool
+	defaultRole string
+	errCode     string
+	errStatus   int
+	errMsg      string
+}
+
+func (s *Server) resolveOIDCUser(ctx context.Context, claims *auth.IDTokenClaims) oidcResolveResult {
 	emailLower := strings.ToLower(strings.TrimSpace(claims.Email))
 	if strings.HasSuffix(emailLower, placeholderSuffix) {
-		return sqlcdb.User{}, false, "account_conflict", http.StatusConflict, "Placeholder accounts cannot sign in via SSO"
+		return oidcResolveResult{errCode: "account_conflict", errStatus: http.StatusConflict, errMsg: "Placeholder accounts cannot sign in via SSO"}
 	}
 
 	tx, err := s.pool.Begin(ctx)
 	if err != nil {
-		return sqlcdb.User{}, false, "internal_error", http.StatusInternalServerError, "Failed to start login transaction"
+		return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to start login transaction"}
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
@@ -237,7 +250,7 @@ func (s *Server) resolveOIDCUser(ctx context.Context, claims *auth.IDTokenClaims
 	existing, err := qtx.GetUserByOIDCSubject(ctx, pgtype.Text{String: claims.Subject, Valid: true})
 	if err == nil {
 		if !existing.IsActive {
-			return sqlcdb.User{}, false, "inactive_user", http.StatusForbidden, "User account is inactive"
+			return oidcResolveResult{errCode: "inactive_user", errStatus: http.StatusForbidden, errMsg: "User account is inactive"}
 		}
 		updated, uerr := qtx.UpdateUserLoginMeta(ctx, sqlcdb.UpdateUserLoginMetaParams{
 			ID:          existing.ID,
@@ -245,15 +258,15 @@ func (s *Server) resolveOIDCUser(ctx context.Context, claims *auth.IDTokenClaims
 			IdpGroups:   groups,
 		})
 		if uerr != nil {
-			return sqlcdb.User{}, false, "internal_error", http.StatusInternalServerError, "Failed to update user profile"
+			return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to update user profile"}
 		}
 		if cerr := tx.Commit(ctx); cerr != nil {
-			return sqlcdb.User{}, false, "internal_error", http.StatusInternalServerError, "Failed to commit login"
+			return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to commit login"}
 		}
-		return updated, false, "", 0, ""
+		return oidcResolveResult{user: updated}
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return sqlcdb.User{}, false, "internal_error", http.StatusInternalServerError, "Failed to look up user"
+		return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to look up user"}
 	}
 
 	// 2. Lookup by email (case-insensitive) to guard against placeholder auto-merge,
@@ -261,13 +274,13 @@ func (s *Server) resolveOIDCUser(ctx context.Context, claims *auth.IDTokenClaims
 	byEmail, err := qtx.GetAnyUserByEmailCI(ctx, emailLower)
 	if err == nil {
 		if strings.HasSuffix(strings.ToLower(byEmail.Email), placeholderSuffix) {
-			return sqlcdb.User{}, false, "account_conflict", http.StatusConflict, "Placeholder account conflict"
+			return oidcResolveResult{errCode: "account_conflict", errStatus: http.StatusConflict, errMsg: "Placeholder account conflict"}
 		}
 		if !byEmail.IsActive {
-			return sqlcdb.User{}, false, "inactive_user", http.StatusForbidden, "User account is inactive"
+			return oidcResolveResult{errCode: "inactive_user", errStatus: http.StatusForbidden, errMsg: "User account is inactive"}
 		}
 		if byEmail.OidcSubject.Valid && byEmail.OidcSubject.String != "" && byEmail.OidcSubject.String != claims.Subject {
-			return sqlcdb.User{}, false, "account_conflict", http.StatusConflict, "Email is already linked to a different SSO subject"
+			return oidcResolveResult{errCode: "account_conflict", errStatus: http.StatusConflict, errMsg: "Email is already linked to a different SSO subject"}
 		}
 		linked, lerr := qtx.LinkUserOIDCSubject(ctx, sqlcdb.LinkUserOIDCSubjectParams{
 			ID:          byEmail.ID,
@@ -276,19 +289,19 @@ func (s *Server) resolveOIDCUser(ctx context.Context, claims *auth.IDTokenClaims
 			IdpGroups:   groups,
 		})
 		if lerr != nil {
-			return sqlcdb.User{}, false, "internal_error", http.StatusInternalServerError, "Failed to link SSO subject"
+			return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to link SSO subject"}
 		}
 		if cerr := tx.Commit(ctx); cerr != nil {
-			return sqlcdb.User{}, false, "internal_error", http.StatusInternalServerError, "Failed to commit SSO link"
+			return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to commit SSO link"}
 		}
-		return linked, false, "", 0, ""
+		return oidcResolveResult{user: linked}
 	}
 	if !errors.Is(err, pgx.ErrNoRows) {
-		return sqlcdb.User{}, false, "internal_error", http.StatusInternalServerError, "Failed to look up user by email"
+		return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to look up user by email"}
 	}
 
-	// 3. Provision brand-new OIDC user with zero role bindings (default-deny for Catalog,
-	// public Marketplace still accessible per M3/M5 policy).
+	// 3. Provision brand-new OIDC user; attach the configured default role if one is set,
+	// otherwise default-deny with zero role bindings.
 	created, err := qtx.CreateOIDCUser(ctx, sqlcdb.CreateOIDCUserParams{
 		Email:       emailLower,
 		DisplayName: claims.Name,
@@ -296,12 +309,26 @@ func (s *Server) resolveOIDCUser(ctx context.Context, claims *auth.IDTokenClaims
 		IdpGroups:   groups,
 	})
 	if err != nil {
-		return sqlcdb.User{}, false, "account_conflict", http.StatusConflict, "Failed to provision user account"
+		return oidcResolveResult{errCode: "account_conflict", errStatus: http.StatusConflict, errMsg: "Failed to provision user account"}
 	}
+
+	var defaultRoleName string
+	if defRole, derr := qtx.GetDefaultRole(ctx); derr == nil {
+		if berr := qtx.AssignGlobalUserRoleBinding(ctx, sqlcdb.AssignGlobalUserRoleBindingParams{
+			UserID: created.ID,
+			RoleID: defRole.ID,
+		}); berr != nil {
+			return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to assign default role"}
+		}
+		defaultRoleName = defRole.Name
+	} else if !errors.Is(derr, pgx.ErrNoRows) {
+		return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to load default role"}
+	}
+
 	if cerr := tx.Commit(ctx); cerr != nil {
-		return sqlcdb.User{}, false, "internal_error", http.StatusInternalServerError, "Failed to commit user provisioning"
+		return oidcResolveResult{errCode: "internal_error", errStatus: http.StatusInternalServerError, errMsg: "Failed to commit user provisioning"}
 	}
-	return created, true, "", 0, ""
+	return oidcResolveResult{user: created, provisioned: true, defaultRole: defaultRoleName}
 }
 
 func (s *Server) writeOIDCCallbackError(w http.ResponseWriter, r *http.Request, code string, status int, msg string) {

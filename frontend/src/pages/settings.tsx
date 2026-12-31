@@ -1,18 +1,19 @@
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Activity, AlertTriangle, CheckCircle2, Play, Server, Trash2, UploadCloud, Users } from 'lucide-react'
+import { Activity, AlertTriangle, CheckCircle2, Play, Server, Trash2, UploadCloud } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
-import { useAuth, usePermission } from '@/hooks/auth'
+import { NAV_PERMS, useAuth, useHasAnyPermission } from '@/hooks/auth'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import Modal from '@/components/modal'
 import { RolesPermissionsTab } from '@/components/settings/roles-permissions-tab'
+import SettingsUsersPage from '@/pages/settings-users'
 import { domainBadgeClass, statusBadgeClass } from '@/lib/badges'
 import { formatDateTime } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
 import { ForbiddenPage } from '@/pages/errors'
 
-type SettingsTab = 'overview' | 'rbac' | 'audit' | 'diagnostics' | 'application'
+type SettingsTab = 'overview' | 'users' | 'rbac' | 'audit' | 'diagnostics' | 'application'
 
 const AUDIT_BADGE: Record<string, string> = {
   auth: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800',
@@ -37,26 +38,35 @@ function auditCategory(action: string): keyof typeof AUDIT_BADGE {
 }
 
 export default function SettingsPage() {
-  const canAdmin = usePermission('admin:manage')
-  const canIngest = usePermission('ingestion:run')
+  const canUsers = useHasAnyPermission(NAV_PERMS.settingsUsers)
+  const canRoles = useHasAnyPermission(NAV_PERMS.settingsRoles)
+  const canManageRoles = useHasAnyPermission(['roles:manage', 'admin:manage'])
+  const canAudit = useHasAnyPermission(NAV_PERMS.settingsAudit)
+  const canDiagnostics = useHasAnyPermission(NAV_PERMS.settingsDiagnostics)
+  const canApplication = useHasAnyPermission(NAV_PERMS.settingsApplication)
+  const canIngest = useHasAnyPermission(NAV_PERMS.ingestion)
+  const canDomains = useHasAnyPermission(NAV_PERMS.domains)
+  const canAnySettings = useHasAnyPermission(NAV_PERMS.settings)
+
   const { me } = useAuth()
   const toast = useToast()
   const queryClient = useQueryClient()
-  const [tab, setTab] = useState<SettingsTab>('overview')
+  const [searchParams, setSearchParams] = useSearchParams()
   const [nukeOpen, setNukeOpen] = useState(false)
   const [nukeConfirm, setNukeConfirm] = useState('')
   const [lastJobId, setLastJobId] = useState<number | null>(null)
   const [pingError, setPingError] = useState<string | null>(null)
 
-  const overview = useQuery({ queryKey: ['admin-overview'], queryFn: api.adminOverview, enabled: canAdmin })
-  const roles = useQuery({ queryKey: ['admin-roles'], queryFn: api.adminRoles, enabled: canAdmin })
-  const perms = useQuery({ queryKey: ['admin-permissions'], queryFn: api.adminPermissions, enabled: canAdmin })
+  const overview = useQuery({ queryKey: ['admin-overview'], queryFn: api.adminOverview, enabled: canAudit })
+  const roles = useQuery({ queryKey: ['admin-roles'], queryFn: api.adminRoles, enabled: canRoles })
+  const perms = useQuery({ queryKey: ['admin-permissions'], queryFn: api.adminPermissions, enabled: canRoles })
   const health = useQuery({
     queryKey: ['healthz'],
     queryFn: async () => {
       const res = await fetch('/healthz')
       return res.json() as Promise<{ status: string }>
     },
+    enabled: canAudit || canDiagnostics,
     refetchInterval: 15_000,
   })
   const ping = useMutation({
@@ -88,33 +98,45 @@ export default function SettingsPage() {
     },
   })
 
-  if (!canAdmin) return <ForbiddenPage />
+  if (!canAnySettings) return <ForbiddenPage />
 
-  const tabs: [SettingsTab, string][] = [
-    ['overview', 'Overview'],
-    ['rbac', 'Roles & Permissions'],
-    ['audit', 'Audit Logs'],
-    ['diagnostics', 'Diagnostics'],
-    ['application', 'Application'],
-  ]
+  const tabs: [SettingsTab, string][] = []
+  if (canAudit) tabs.push(['overview', 'Overview'])
+  if (canUsers) tabs.push(['users', 'Users'])
+  if (canRoles) tabs.push(['rbac', 'Roles & Permissions'])
+  if (canAudit) tabs.push(['audit', 'Audit Logs'])
+  if (canDiagnostics) tabs.push(['diagnostics', 'Diagnostics'])
+  if (canApplication) tabs.push(['application', 'Application'])
+
+  const requestedTab = searchParams.get('tab') as SettingsTab | null
+  const activeTab: SettingsTab =
+    requestedTab && tabs.some(([k]) => k === requestedTab)
+      ? requestedTab
+      : (tabs[0]?.[0] ?? 'overview')
+
+  const selectTab = (next: SettingsTab) => {
+    const nextParams = new URLSearchParams(searchParams)
+    if (next === tabs[0]?.[0]) nextParams.delete('tab')
+    else nextParams.set('tab', next)
+    setSearchParams(nextParams, { replace: true })
+  }
 
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Settings</h1>
-          <p className="text-sm text-slate-500">General settings, user management, roles, audit logs, and diagnostics (requires admin:manage).</p>
+          <p className="text-sm text-slate-500">General settings, user management, roles &amp; permissions, audit logs, and diagnostics.</p>
         </div>
         <div className="flex flex-wrap gap-2">
-          <Link to="/settings/users">
-            <Button variant="outline"><Users className="h-4 w-4" /> Manage Users</Button>
-          </Link>
-          <Link to="/domains">
-            <Button variant="outline">Manage Domains</Button>
-          </Link>
+          {canDomains && (
+            <Link to="/domains">
+              <Button variant="outline">Manage Domains</Button>
+            </Link>
+          )}
           {canIngest && (
             <Link to="/settings/ingestion">
-              <Button><UploadCloud className="h-4 w-4" /> dbt Ingestion</Button>
+              <Button><UploadCloud className="h-4 w-4" /> Ingestion</Button>
             </Link>
           )}
         </div>
@@ -125,9 +147,9 @@ export default function SettingsPage() {
           <button
             key={key}
             type="button"
-            onClick={() => setTab(key)}
+            onClick={() => selectTab(key)}
             className={`whitespace-nowrap border-b-2 px-3 py-2 text-sm font-medium transition-colors ${
-              tab === key ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400' : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
+              activeTab === key ? 'border-emerald-600 text-emerald-700 dark:text-emerald-400' : 'border-transparent text-slate-500 hover:text-slate-700 dark:hover:text-slate-300'
             }`}
           >
             {label}
@@ -135,7 +157,7 @@ export default function SettingsPage() {
         ))}
       </div>
 
-      {tab === 'overview' && (
+      {activeTab === 'overview' && (
         <div className="space-y-5">
           <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
             {[
@@ -185,15 +207,18 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {tab === 'rbac' && (
+      {activeTab === 'users' && <SettingsUsersPage embedded />}
+
+      {activeTab === 'rbac' && (
         <RolesPermissionsTab
           roles={roles.data?.roles ?? []}
           permissions={perms.data?.permissions ?? []}
           isLoading={roles.isLoading || perms.isLoading}
+          canManage={canManageRoles}
         />
       )}
 
-      {tab === 'audit' && (
+      {activeTab === 'audit' && (
         <Card>
           <CardHeader><CardTitle className="text-base">Recent audit logs</CardTitle></CardHeader>
           <CardContent className="p-0">
@@ -222,7 +247,7 @@ export default function SettingsPage() {
         </Card>
       )}
 
-      {tab === 'diagnostics' && (
+      {activeTab === 'diagnostics' && (
         <div className="space-y-5">
           <div className="grid gap-4 md:grid-cols-2">
             <Card>
@@ -258,11 +283,11 @@ export default function SettingsPage() {
                 (Browser → Nginx → Go API → River → Postgres → Go Job Worker).
               </p>
               <div className="flex flex-wrap items-center gap-3">
-                <Button disabled={!canIngest || ping.isPending} onClick={() => ping.mutate()}>
+                <Button disabled={!canDiagnostics || ping.isPending} onClick={() => ping.mutate()}>
                   <Play className="h-4 w-4" />
                   {ping.isPending ? 'Enqueuing…' : 'Test Ping Job'}
                 </Button>
-                {!canIngest && <span className="text-xs text-slate-500">Your role does not include <code>ingestion:run</code>.</span>}
+                {!canDiagnostics && <span className="text-xs text-slate-500">Your role does not include <code>diagnostics:run</code>.</span>}
                 {lastJobId !== null && <span className="text-xs text-emerald-700 dark:text-emerald-400">Last enqueued job_id: <code className="font-mono font-semibold">{lastJobId}</code></span>}
                 {pingError && <span className="text-xs text-rose-600">{pingError}</span>}
               </div>
@@ -271,7 +296,7 @@ export default function SettingsPage() {
         </div>
       )}
 
-      {tab === 'application' && (
+      {activeTab === 'application' && (
         <div className="space-y-5">
           <Card className="border-rose-200 dark:border-rose-900/70">
             <CardHeader>

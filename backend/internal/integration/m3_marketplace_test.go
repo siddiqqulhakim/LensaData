@@ -12,6 +12,8 @@ import (
 func cleanupM3(t *testing.T, env *testEnv) {
 	t.Helper()
 	ctx := context.Background()
+	_, _ = env.pool.Exec(ctx, `DELETE FROM users WHERE email = 'm3-consumer@lensadata.local'`)
+	_, _ = env.pool.Exec(ctx, `DELETE FROM roles WHERE name = 'm3_mp_consumer_test'`)
 	_, _ = env.pool.Exec(ctx, `DELETE FROM data_products WHERE global_name LIKE 'M3_%' OR global_name LIKE 'tag:m3%'`)
 	_, _ = env.pool.Exec(ctx, `DELETE FROM catalog_assets WHERE service_name = 'm3_sf_svc'`)
 	_, _ = env.pool.Exec(ctx, `DELETE FROM services WHERE name = 'm3_sf_svc'`)
@@ -270,12 +272,46 @@ func TestM3_SnowflakeMarketplaceDataProducts(t *testing.T) {
 		t.Fatalf("mark sample query public: %v", err)
 	}
 
-	// 4. Both norole@ and viewer@ can list PUBLISHED public products, and CANNOT see DRAFT or restricted products!
+	// 4a. Strict default-deny: norole@ (0 permissions) receives 403 on ALL Marketplace endpoints!
+	for _, path := range []string{
+		"/api/v1/marketplace/products?q=Product",
+		"/api/v1/marketplace/products/mining-production-product",
+		"/api/v1/marketplace/products/mining-production-product/lineage",
+		"/api/v1/marketplace/products/mining-production-product/sample-data",
+		"/api/v1/marketplace/products/draft-product",
+		"/api/v1/marketplace/products/restricted-finance-product",
+	} {
+		if rec := env.do(http.MethodGet, path, nil, norole, nil); rec.Code != http.StatusForbidden {
+			t.Fatalf("norole GET %s: got %d, want 403", path, rec.Code)
+		}
+	}
+
+	// Create a least-privilege Marketplace-only consumer role & user (no catalog:read / metadata:read).
+	roleRec := env.do(http.MethodPost, "/api/v1/admin/roles", map[string]any{
+		"name":        "m3_mp_consumer_test",
+		"description": "Marketplace consumer only",
+		"permissions": []string{"marketplace:read", "marketplace:lineage:read", "marketplace:sample_data:read", "marketplace_docs:read"},
+	}, admin, nil)
+	if roleRec.Code != http.StatusCreated {
+		t.Fatalf("create consumer role: %d %s", roleRec.Code, roleRec.Body.String())
+	}
+	userRec := env.do(http.MethodPost, "/api/v1/admin/users", map[string]any{
+		"email":        "m3-consumer@lensadata.local",
+		"display_name": "M3 Consumer",
+		"is_active":    true,
+		"bindings":     []map[string]any{{"role_name": "m3_mp_consumer_test", "domain_id": nil}},
+	}, admin, nil)
+	if userRec.Code != http.StatusCreated {
+		t.Fatalf("create consumer user: %d %s", userRec.Code, userRec.Body.String())
+	}
+	consumer := env.login("m3-consumer@lensadata.local")
+
+	// 4b. Both mp-consumer@ and viewer@ can list PUBLISHED public products, and CANNOT see DRAFT (or restricted for mp-consumer).
 	for _, tc := range []struct {
 		name   string
 		cookie []*http.Cookie
 	}{
-		{"norole", norole},
+		{"consumer", consumer},
 		{"viewer", viewer},
 	} {
 		listRec := env.do(http.MethodGet, "/api/v1/marketplace/products?q=Product", nil, tc.cookie, nil)
@@ -311,8 +347,8 @@ func TestM3_SnowflakeMarketplaceDataProducts(t *testing.T) {
 			if it.Slug == "draft-product" {
 				t.Fatalf("%s should NOT see DRAFT product in default list", tc.name)
 			}
-			if tc.name == "norole" && it.Slug == "restricted-finance-product" {
-				t.Fatalf("norole should NOT see restricted product in list")
+			if tc.name == "consumer" && it.Slug == "restricted-finance-product" {
+				t.Fatalf("consumer should NOT see restricted product in list")
 			}
 		}
 		if !foundPublic {
@@ -320,18 +356,18 @@ func TestM3_SnowflakeMarketplaceDataProducts(t *testing.T) {
 		}
 	}
 
-	// 5. norole@ gets 403 on DRAFT and restricted product details.
-	if rec := env.do(http.MethodGet, "/api/v1/marketplace/products/draft-product", nil, norole, nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("norole draft product detail: got %d, want 403", rec.Code)
+	// 5. consumer@ gets 403 on DRAFT and restricted product details.
+	if rec := env.do(http.MethodGet, "/api/v1/marketplace/products/draft-product", nil, consumer, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("consumer draft product detail: got %d, want 403", rec.Code)
 	}
-	if rec := env.do(http.MethodGet, "/api/v1/marketplace/products/restricted-finance-product", nil, norole, nil); rec.Code != http.StatusForbidden {
-		t.Fatalf("norole restricted product detail: got %d, want 403", rec.Code)
+	if rec := env.do(http.MethodGet, "/api/v1/marketplace/products/restricted-finance-product", nil, consumer, nil); rec.Code != http.StatusForbidden {
+		t.Fatalf("consumer restricted product detail: got %d, want 403", rec.Code)
 	}
 
-	// 6. norole@ opens public product detail: verify ALL 6 components AND ZERO sensitive/internal fields!
-	detRec := env.do(http.MethodGet, "/api/v1/marketplace/products/mining-production-product", nil, norole, nil)
+	// 6. consumer@ opens public product detail: verify ALL 6 components AND ZERO sensitive/internal fields!
+	detRec := env.do(http.MethodGet, "/api/v1/marketplace/products/mining-production-product", nil, consumer, nil)
 	if detRec.Code != http.StatusOK {
-		t.Fatalf("norole product detail: %d %s", detRec.Code, detRec.Body.String())
+		t.Fatalf("consumer product detail: %d %s", detRec.Code, detRec.Body.String())
 	}
 	rawJSON := detRec.Body.String()
 	for _, forbidden := range []string{`"ddl"`, `"raw_code"`, `"compiled_code"`, `"grants"`, "SECRET_DDL_NEVER_EXPOSE", "SECRET_RAW_CODE", "SECRET_COMPILED_CODE", "RL_SECRET_GRANT"} {
@@ -387,19 +423,19 @@ func TestM3_SnowflakeMarketplaceDataProducts(t *testing.T) {
 		t.Fatalf("expected 2 dictionary entries & 2 assets, got dict=%d assets=%d", len(det.Dictionary), len(det.Assets))
 	}
 
-	// 7. Lineage endpoint works for norole@ and has no DDL/code.
-	linRec := env.do(http.MethodGet, "/api/v1/marketplace/products/mining-production-product/lineage", nil, norole, nil)
+	// 7. Lineage endpoint works for consumer@ and has no DDL/code.
+	linRec := env.do(http.MethodGet, "/api/v1/marketplace/products/mining-production-product/lineage", nil, consumer, nil)
 	if linRec.Code != http.StatusOK {
-		t.Fatalf("norole marketplace lineage: %d %s", linRec.Code, linRec.Body.String())
+		t.Fatalf("consumer marketplace lineage: %d %s", linRec.Code, linRec.Body.String())
 	}
 	if strings.Contains(linRec.Body.String(), "SECRET_DDL_NEVER_EXPOSE") {
 		t.Fatalf("marketplace lineage leaked DDL")
 	}
 
-	// 8. Sample data endpoint works for norole@ AND enforces API-level PII/masked redaction!
-	sdRec := env.do(http.MethodGet, "/api/v1/marketplace/products/mining-production-product/sample-data", nil, norole, nil)
+	// 8. Sample data endpoint works for consumer@ AND enforces API-level PII/masked redaction!
+	sdRec := env.do(http.MethodGet, "/api/v1/marketplace/products/mining-production-product/sample-data", nil, consumer, nil)
 	if sdRec.Code != http.StatusOK {
-		t.Fatalf("norole marketplace sample-data: %d %s", sdRec.Code, sdRec.Body.String())
+		t.Fatalf("consumer marketplace sample-data: %d %s", sdRec.Code, sdRec.Body.String())
 	}
 	if strings.Contains(sdRec.Body.String(), "LEAKED_PII_NAME") {
 		t.Fatalf("marketplace sample-data leaked masked column value!")

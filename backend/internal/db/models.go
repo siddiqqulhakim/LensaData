@@ -441,6 +441,7 @@ type Role struct {
 	ID          pgtype.UUID `json:"id"`
 	Name        string      `json:"name"`
 	Description string      `json:"description"`
+	IsDefault   bool        `json:"is_default"`
 }
 
 type RolePermission struct {
