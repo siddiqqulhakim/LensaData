@@ -363,7 +363,7 @@ def test_test_connection_missing_credential_error():
 # Internal server endpoints
 # ---------------------------------------------------------------------------
 
-def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch):
+def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch, tmp_path):
     import threading
     import urllib.error
     import urllib.request
@@ -394,6 +394,7 @@ def test_internal_test_and_ingest_snowflake_endpoints(monkeypatch):
             self.wfile.write(b'{"accepted":true,"assets_upserted":3}')
 
     monkeypatch.setenv("INGESTION_SERVICE_TOKEN", "tok-sf")
+    monkeypatch.setenv("SNOWFLAKE_CHECKPOINT_DIR", str(tmp_path / "ckpts"))
     import os
     schema = os.environ.get("INGESTION_SCHEMA_PATH") or str(Path(__file__).resolve().parents[2] / "api" / "ingestion-schema.json")
     monkeypatch.setenv("INGESTION_SCHEMA_PATH", schema)
