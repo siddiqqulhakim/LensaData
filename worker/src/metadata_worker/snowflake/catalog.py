@@ -93,6 +93,9 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
                     "database": db.upper(),
                     "schema": schema.upper(),
                     "name": name.upper(),
+                    "raw_database": db,
+                    "raw_schema": schema,
+                    "raw_name": name,
                     "table_type": table_type,
                     "is_secure": is_secure,
                     "row_count": int(row_count) if isinstance(row_count, (int, float)) else None,
@@ -141,10 +144,12 @@ def _attach_columns(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], war
             obj = by_key.get((db, schema, table))
             if obj is None:
                 continue
-            cname = _norm(r.get("column_name")).upper()
+            raw_cname = str(r.get("column_name") or "")
+            cname = _norm(raw_cname).upper()
             is_nullable = _norm(r.get("is_nullable")).upper()
             obj["columns"][cname] = {
                 "name": cname,
+                "raw_name": raw_cname or cname,
                 "ordinal_position": int(r["ordinal_position"]) if isinstance(r.get("ordinal_position"), (int, float)) else None,
                 "data_type": _norm(r.get("data_type")),
                 "is_nullable": None if is_nullable == "" else is_nullable == "YES",

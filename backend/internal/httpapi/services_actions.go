@@ -181,7 +181,7 @@ func (s *Server) runWorkerTest(ctx context.Context, cfg map[string]any, name, se
 		"service_id":        serviceID,
 		"name":              name,
 		"connection_config": cfg,
-	}, 60*time.Second)
+	}, 150*time.Second)
 	res := serviceTestResponse{OK: false, Message: "", Capabilities: map[string]any{}}
 	if callErr != nil {
 		res.Message = "Worker unreachable: " + callErr.Error()

@@ -903,7 +903,12 @@ def _extract_marketplace_listings(
                     },
                 )
         except Exception as exc:  # noqa: BLE001
-            warnings.append(f"ORGANIZATION_USAGE.LISTINGS unavailable: {_sanitize_error(str(exc))}")
+            warnings.append(
+                "Optional enrichment ORGANIZATION_USAGE.LISTINGS skipped "
+                "(role lacks org-level privileges; listings still synced via SHOW AVAILABLE LISTINGS — "
+                "disable 'Enrich with ORGANIZATION_USAGE.LISTINGS' in service settings to silence): "
+                f"{_sanitize_error(str(exc))}"
+            )
 
     # 3a. SNOWFLAKE.ACCOUNT_USAGE.LISTINGS: publisher/administrator view.
     try:

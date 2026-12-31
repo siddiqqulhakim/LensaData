@@ -160,23 +160,28 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
                 result["message"] = f"Session probe failed: {_sanitize_error(str(exc))}"
                 return result
 
-            # databases probe
+            # databases probe (check each configured database independently so one failure does not block others)
             databases: list[str] = []
-            try:
-                cfg_dbs = cfg.get("databases_include") or []
-                if cfg_dbs:
-                    for db in cfg_dbs:
+            cfg_dbs = [str(d).strip() for d in (cfg.get("databases_include") or []) if str(d).strip()]
+            if cfg_dbs:
+                for db in cfg_dbs:
+                    try:
                         cur.execute(
                             "SELECT COUNT(*) FROM {db}.INFORMATION_SCHEMA.SCHEMATA".format(db=_quote_ident(db))
                         )
                         cur.fetchone()
-                        databases.append(str(db))
-                else:
+                        databases.append(db)
+                    except Exception as exc:  # noqa: BLE001
+                        caps.setdefault("warnings", []).append(
+                            f"database {db} probe failed: {_sanitize_error(str(exc))}"
+                        )
+            else:
+                try:
                     cur.execute("SHOW DATABASES")
                     names = [str(r[1]) for r in cur.fetchall() if len(r) > 1]
                     databases = [n for n in names if n.upper() not in SYSTEM_DATABASES]
-            except Exception as exc:  # noqa: BLE001
-                caps.setdefault("warnings", []).append(f"databases probe failed: {_sanitize_error(str(exc))}")
+                except Exception as exc:  # noqa: BLE001
+                    caps.setdefault("warnings", []).append(f"databases probe failed: {_sanitize_error(str(exc))}")
             caps["databases_found"] = databases
 
             # tag references probe
@@ -189,9 +194,9 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
                     f"ACCOUNT_USAGE.TAG_REFERENCES unavailable (IMPORTED PRIVILEGES on SNOWFLAKE database?): {_sanitize_error(str(exc))}"
                 )
 
-            # OBJECT_DEPENDENCIES probe (Snowsight-style lineage capability)
+            # OBJECT_DEPENDENCIES probe (WHERE 1=0 verifies view compilation & privileges without scanning rows)
             try:
-                cur.execute("SELECT 1 FROM SNOWFLAKE.ACCOUNT_USAGE.OBJECT_DEPENDENCIES LIMIT 1")
+                cur.execute("SELECT COUNT(*) FROM SNOWFLAKE.ACCOUNT_USAGE.OBJECT_DEPENDENCIES WHERE 1=0")
                 cur.fetchone()
                 caps["object_dependencies"] = True
             except Exception as exc:  # noqa: BLE001
@@ -200,8 +205,8 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
                 )
 
             # Fetch one sample table ONCE for both GET_LINEAGE and GET_DDL probes.
-            probe_db = (cfg.get("databases_include") or [None])[0]
-            target_db = (cfg.get("databases_include") or databases or [None])[0]
+            target_db = (databases or cfg_dbs or [None])[0]
+            probe_db = target_db if cfg_dbs else None
             sample_table_row: tuple[Any, ...] | None = None
             sample_table_err: Exception | None = None
             if target_db:

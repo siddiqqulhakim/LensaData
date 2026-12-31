@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -225,6 +226,8 @@ func UpsertSnowflakeMarketplaceListings(
 
 		// Resolve member_asset_keys -> catalog_assets.
 		seenAssets := map[string]struct{}{}
+		missingAssets := make([]string, 0)
+		missingDBSet := map[string]struct{}{}
 		for _, rawKey := range item.MemberAssetKeys {
 			key := strings.ToLower(strings.TrimSpace(rawKey))
 			if key == "" {
@@ -253,7 +256,16 @@ func UpsertSnowflakeMarketplaceListings(
 			}
 			if aerr != nil {
 				if errors.Is(aerr, pgx.ErrNoRows) {
-					warnings = append(warnings, fmt.Sprintf("marketplace listing %s: member asset %s not found in catalog yet", globalName, key))
+					parts := strings.Split(key, ".")
+					shortRef := key
+					if len(parts) >= 3 {
+						dbName := parts[len(parts)-3]
+						if dbName != "" {
+							missingDBSet[dbName] = struct{}{}
+						}
+						shortRef = strings.Join(parts[len(parts)-3:], ".")
+					}
+					missingAssets = append(missingAssets, shortRef)
 					continue
 				}
 				return upserted, warnings, fmt.Errorf("lookup member asset %q: %w", key, aerr)
@@ -267,6 +279,9 @@ func UpsertSnowflakeMarketplaceListings(
 			}); uerr != nil {
 				return upserted, warnings, fmt.Errorf("upsert data product asset %q: %w", key, uerr)
 			}
+		}
+		if len(missingAssets) > 0 {
+			warnings = append(warnings, formatMissingMarketplaceAssetsWarning(title, globalName, missingAssets, missingDBSet))
 		}
 		if _, derr := q.DeleteStaleDataProductAssets(ctx, sqlcdb.DeleteStaleDataProductAssetsParams{
 			ProductID: row.ID,
@@ -320,4 +335,35 @@ func UpsertSnowflakeMarketplaceListings(
 	}
 
 	return upserted, warnings, nil
+}
+
+func formatMissingMarketplaceAssetsWarning(title, globalName string, missingAssets []string, missingDBSet map[string]struct{}) string {
+	const maxSamples = 3
+	samples := missingAssets
+	extra := 0
+	if len(samples) > maxSamples {
+		extra = len(samples) - maxSamples
+		samples = samples[:maxSamples]
+	}
+	sampleStr := strings.Join(samples, ", ")
+	if extra > 0 {
+		sampleStr = fmt.Sprintf("%s (+%d more)", sampleStr, extra)
+	}
+	dbs := make([]string, 0, len(missingDBSet))
+	for db := range missingDBSet {
+		dbs = append(dbs, db)
+	}
+	sort.Strings(dbs)
+	dbHint := ""
+	if len(dbs) > 0 {
+		dbHint = fmt.Sprintf(" in database(s) [%s]", strings.Join(dbs, ", "))
+	}
+	label := globalName
+	if strings.TrimSpace(title) != "" && !strings.EqualFold(strings.TrimSpace(title), globalName) {
+		label = fmt.Sprintf("%q (%s)", strings.TrimSpace(title), globalName)
+	}
+	return fmt.Sprintf(
+		"Marketplace listing %s: %d member asset(s)%s not found in catalog yet (e.g. %s) — ensure these databases/objects are included in service scope and ingested.",
+		label, len(missingAssets), dbHint, sampleStr,
+	)
 }

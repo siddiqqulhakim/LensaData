@@ -348,6 +348,129 @@ def test_test_connection_dedupes_probes_and_closes_cursor(monkeypatch):
     assert closed == {"cursor": True, "conn": True}
     assert sum(1 for q in executed if "INFORMATION_SCHEMA.TABLES" in q.upper() and "LIMIT 1" in q.upper()) == 1
     assert sum(1 for q in executed if "ACCOUNT_USAGE.LISTINGS" in q.upper()) == 1
+    assert any("OBJECT_DEPENDENCIES WHERE 1=0" in q.upper() for q in executed)
+
+
+def test_test_connection_continues_across_databases_and_preserves_multiline_errors(monkeypatch):
+    from metadata_worker import runlog
+    from metadata_worker.snowflake.common import _sanitize_error
+
+    # _sanitize_error collapses multiline Snowflake errors without losing line 2.
+    msg = _sanitize_error(
+        "002003 (02000): SQL compilation error:\n"
+        "Database 'BAD_DB' does not exist or not authorized. (sfqid=abc-123)"
+    )
+    assert "002003 (02000): SQL compilation error:" in msg
+    assert "Database 'BAD_DB' does not exist or not authorized." in msg
+    assert "sfqid=" not in msg
+
+    class FakeCur:
+        description = None
+        _rows: list[tuple[Any, ...]] = []
+
+        def execute(self, sql, params=None):
+            up = sql.upper()
+            if "BAD_DB.INFORMATION_SCHEMA.SCHEMATA" in up:
+                raise RuntimeError(
+                    "002003 (02000): SQL compilation error:\n"
+                    "Database 'BAD_DB' does not exist or not authorized."
+                )
+            if up.startswith("SELECT CURRENT_USER"):
+                self._rows = [("U", "R", "W", "9.0")]
+            elif "INFORMATION_SCHEMA.TABLES" in up and "LIMIT 1" in up:
+                self._rows = [("SCH", "TBL")]
+            else:
+                self._rows = [(1,)]
+
+        def fetchone(self):
+            return self._rows[0] if self._rows else None
+
+        def fetchall(self):
+            return list(self._rows)
+
+        def close(self):
+            pass
+
+    class FakeConn:
+        def cursor(self):
+            return FakeCur()
+
+        def close(self):
+            pass
+
+    monkeypatch.setattr(sx, "build_connection", lambda cfg: FakeConn())
+    with runlog.session("test-conn-multiline") as rid:
+        res = sx.test_connection({
+            "account": "a", "username": "u", "auth_type": "password", "password": "pw",
+            "databases_include": ["DB_ONE", "BAD_DB", "DB_THREE"],
+        })
+        captured = runlog.peek(rid)
+
+    assert res["ok"] is True
+    assert res["capabilities"]["databases_found"] == ["DB_ONE", "DB_THREE"]
+    warnings = res["capabilities"].get("warnings") or []
+    assert any("BAD_DB" in w and "does not exist or not authorized" in w for w in warnings)
+    sql_err_logs = [e for e in captured if e.get("message") == "sql_error"]
+    assert len(sql_err_logs) == 1
+    assert "BAD_DB" in sql_err_logs[0]["extra"]["error"]
+    assert "BAD_DB.INFORMATION_SCHEMA.SCHEMATA" in sql_err_logs[0]["extra"]["sql_head"]
+
+
+def test_sample_data_preserves_mixed_case_and_sap_special_char_columns():
+    from metadata_worker.snowflake.sampling import _extract_sample_data
+
+    executed: list[str] = []
+
+    class FakeCur:
+        def execute(self, sql, params=None):
+            executed.append(sql)
+
+        def fetchall(self):
+            return [("2026-01-01", "MAT-001", "OK")]
+
+    objects = [
+        {
+            "database": "DEV_DB",
+            "schema": "SCH_BRONZE",
+            "name": "TBL_SAP_EKPO",
+            "raw_database": "DEV_DB",
+            "raw_schema": "SCH_BRONZE",
+            "raw_name": "TBL_SAP_EKPO",
+            "table_type": "BASE TABLE",
+            "row_count": 10,
+            "columns": {
+                "DATE TIME": {"name": "DATE TIME", "raw_name": "Date Time", "ordinal_position": 1, "data_type": "TEXT"},
+                "/BIC/MATNR": {"name": "/BIC/MATNR", "raw_name": "/BIC/MATNR", "ordinal_position": 2, "data_type": "TEXT"},
+                "ORDER-NO": {"name": "ORDER-NO", "raw_name": "ORDER-NO", "ordinal_position": 3, "data_type": "TEXT"},
+            },
+            "policies": [],
+            "tags": [],
+        },
+        {
+            "database": "DEV_DB",
+            "schema": "SCH_BRONZE",
+            "name": "TBL_SECOND",
+            "table_type": "BASE TABLE",
+            "row_count": 5,
+            "columns": {"ID": {"name": "ID", "raw_name": "ID", "ordinal_position": 1, "data_type": "NUMBER"}},
+            "policies": [],
+            "tags": [],
+        },
+    ]
+    warnings: list[str] = []
+    sampled, skipped = _extract_sample_data(
+        FakeCur(),
+        {"include_sample_data": True, "sample_rows": 5, "sample_max_assets": 1},
+        objects,
+        warnings,
+    )
+    assert sampled == 1
+    assert skipped == 1
+    select_sql = next(q for q in executed if q.startswith("SELECT "))
+    assert '"Date Time"' in select_sql
+    assert '"/BIC/MATNR"' in select_sql
+    assert '"ORDER-NO"' in select_sql
+    assert any("1 remaining eligible asset(s) skipped" in w for w in warnings)
 
 
 def test_stateful_resume_runs_dq_scores_and_marketplace_listings(tmp_path: Path, monkeypatch):

@@ -67,6 +67,7 @@ class _LoggingCursor:
                 "warning",
                 error=_sanitize_error(str(exc)),
                 duration_ms=round((time.monotonic() - t0) * 1000, 1),
+                sql_head=" ".join(str(sql or "").split())[:120],
             )
             raise
         log_event(
@@ -161,11 +162,12 @@ def _parse_int(value: Any, default: int, lo: int, hi: int) -> int:
 
 
 def _sanitize_error(message: str) -> str:
-    """Keep the first line, strip request ids/newlines, never echo passwords."""
-    line = (message or "").strip().splitlines()[0] if message else ""
-    line = _REQ_ID_RE.sub("", line)
-    line = _SFQID_RE.sub("", line)
-    return line.strip()[:400]
+    """Collapse multiline Snowflake errors onto one line, strip request ids, never echo passwords."""
+    lines = [ln.strip() for ln in (message or "").splitlines() if ln.strip()]
+    joined = " ".join(lines[:3])
+    joined = _REQ_ID_RE.sub("", joined)
+    joined = _SFQID_RE.sub("", joined)
+    return " ".join(joined.split())[:400]
 
 
 def _quote_ident(name: str) -> str:
@@ -173,6 +175,18 @@ def _quote_ident(name: str) -> str:
     if not safe:
         raise SnowflakeConfigError("Invalid Snowflake identifier")
     return safe
+
+
+def _quote_sql_ident(name: str) -> str:
+    """Double-quote a Snowflake identifier without stripping valid special characters.
+
+    Preserves exact case, spaces, slashes (e.g. SAP /BIC/ columns), hyphens, etc.,
+    escaping embedded double quotes per SQL standard (""). Rejects control chars.
+    """
+    raw = str(name or "")
+    if not raw or any(ord(ch) < 32 for ch in raw):
+        raise SnowflakeConfigError("Invalid Snowflake identifier")
+    return '"' + raw.replace('"', '""') + '"'
 
 
 def _unquote_fqn_parts(raw: str) -> list[str]:

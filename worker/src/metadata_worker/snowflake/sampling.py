@@ -19,6 +19,7 @@ from .common import (
     _now_iso,
     _parse_int,
     _quote_ident,
+    _quote_sql_ident,
     _rows_as_dicts,
     _sanitize_error,
     _unquote_fqn_parts,
@@ -114,7 +115,7 @@ def _extract_sample_data(
 
     sampled = 0
     skipped = 0
-    truncated_cap = False
+    capped_remaining = 0
     for obj in objects:
         tt = _norm(obj.get("table_type")).upper()
         if tt not in allowed_types or _is_tmp_name(_norm(obj.get("name"))):
@@ -124,7 +125,7 @@ def _extract_sample_data(
             skipped += 1
             continue
         if sampled >= max_assets:
-            truncated_cap = True
+            capped_remaining += 1
             skipped += 1
             continue
         cols_dict = obj.get("columns") or {}
@@ -160,8 +161,14 @@ def _extract_sample_data(
         obj_warnings: list[str] = []
         rows_out: list[dict[str, Any]] = []
         if select_cols:
-            col_expr = ", ".join(f'"{_quote_ident(c)}"' for c in select_cols)
-            fqn_sql = f'"{_quote_ident(obj["database"])}"."{_quote_ident(obj["schema"])}"."{_quote_ident(obj["name"])}"'
+            col_expr = ", ".join(
+                _quote_sql_ident(str(cols_dict[c].get("raw_name") or c)) for c in select_cols
+            )
+            fqn_sql = (
+                f"{_quote_sql_ident(str(obj.get('raw_database') or obj['database']))}."
+                f"{_quote_sql_ident(str(obj.get('raw_schema') or obj['schema']))}."
+                f"{_quote_sql_ident(str(obj.get('raw_name') or obj['name']))}"
+            )
             sql = f"SELECT {col_expr} FROM {fqn_sql} LIMIT {sample_rows}"
             try:
                 cur.execute(sql)
@@ -204,8 +211,12 @@ def _extract_sample_data(
         }
         sampled += 1
 
-    if truncated_cap:
-        warnings.append(f"Sample data capped at {max_assets} assets (sample_max_assets); remaining objects skipped.")
+    if capped_remaining > 0:
+        warnings.append(
+            f"Sample data capped at {max_assets} assets (sample_max_assets); "
+            f"{capped_remaining} remaining eligible asset(s) skipped. "
+            f"Increase 'Max Assets' in service settings if you want to sample more."
+        )
     return sampled, skipped
 
 
