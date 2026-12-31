@@ -287,6 +287,26 @@ type DataProductQuery struct {
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 }
 
+type DocumentationItem struct {
+	ID            pgtype.UUID        `json:"id"`
+	TargetType    string             `json:"target_type"`
+	TargetID      pgtype.UUID        `json:"target_id"`
+	DocType       string             `json:"doc_type"`
+	Title         string             `json:"title"`
+	Description   string             `json:"description"`
+	ContentText   pgtype.Text        `json:"content_text"`
+	ContentJson   []byte             `json:"content_json"`
+	FilePath      pgtype.Text        `json:"file_path"`
+	FileName      pgtype.Text        `json:"file_name"`
+	FileSizeBytes pgtype.Int8        `json:"file_size_bytes"`
+	MimeType      pgtype.Text        `json:"mime_type"`
+	SortOrder     int32              `json:"sort_order"`
+	CreatedBy     pgtype.UUID        `json:"created_by"`
+	UpdatedBy     pgtype.UUID        `json:"updated_by"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Domain struct {
 	ID                   pgtype.UUID        `json:"id"`
 	Slug                 string             `json:"slug"`

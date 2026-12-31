@@ -12,13 +12,14 @@ import { MarketplaceDqMetricsTab } from '@/components/marketplace/dq-metrics-tab
 import { MarketplaceOverviewTab } from '@/components/marketplace/overview-tab'
 import { MarketplaceSampleDataTab } from '@/components/marketplace/sample-data-tab'
 import { MarketplaceSampleQueriesTab } from '@/components/marketplace/sample-queries-tab'
+import { DocumentationTab } from '@/components/documentation/documentation-tab'
 import { domainBadgeClass, qualityStatusBadgeClass } from '@/lib/badges'
 import { formatDateTime } from '@/lib/utils'
 import { ForbiddenPage } from '@/pages/errors'
 
 const LineageFlowExplorer = lazy(() => import('@/components/lineage-flow'))
 
-type MpTab = 'overview' | 'assets' | 'dictionary' | 'sample-queries' | 'sample-data' | 'dq-metrics' | 'lineage'
+type MpTab = 'overview' | 'assets' | 'dictionary' | 'sample-queries' | 'sample-data' | 'dq-metrics' | 'lineage' | 'documentation'
 
 const TABS: { key: MpTab; label: string }[] = [
   { key: 'overview', label: 'Overview' },
@@ -28,6 +29,7 @@ const TABS: { key: MpTab; label: string }[] = [
   { key: 'sample-data', label: 'Sample Data' },
   { key: 'dq-metrics', label: 'DQ Metrics' },
   { key: 'lineage', label: 'Lineage' },
+  { key: 'documentation', label: 'Documentation' },
 ]
 
 export default function MarketplaceDetailPage() {
@@ -169,6 +171,15 @@ export default function MarketplaceDetailPage() {
       {tab === 'sample-queries' && <MarketplaceSampleQueriesTab queries={prod.sample_queries} onCopySql={copySql} />}
       {tab === 'sample-data' && <MarketplaceSampleDataTab isLoading={sampleDataQuery.isLoading} data={sampleDataQuery.data} />}
       {tab === 'dq-metrics' && <MarketplaceDqMetricsTab dqMetrics={prod.dq_metrics} />}
+      {tab === 'documentation' && (
+        <DocumentationTab
+          targetType="data_product"
+          targetSlug={slug}
+          knownAssets={prod.assets
+            .filter((a) => Boolean(a.id && a.fqn))
+            .map((a) => ({ name: a.name, fqn: a.fqn }))}
+        />
+      )}
 
       {tab === 'lineage' && (
         <div className="space-y-4">

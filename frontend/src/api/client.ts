@@ -88,6 +88,27 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return data as T
 }
 
+async function requestForm<T>(path: string, method: 'POST' | 'PATCH', form: FormData): Promise<T> {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    credentials: 'include',
+    body: form,
+  })
+  const text = await res.text()
+  let data: unknown
+  if (text) {
+    try {
+      data = JSON.parse(text)
+    } catch {
+      data = undefined
+    }
+  }
+  if (!res.ok) {
+    throw new ApiError(res.status, errorEnvelope(res, text))
+  }
+  return data as T
+}
+
 export interface CatalogListParams {
   q?: string
   domain?: string
@@ -350,6 +371,25 @@ export const api = {
     request<MarketplaceProductLineageResponse>(`/marketplace/products/${encodeURIComponent(slug)}/lineage`),
   marketplaceProductSampleData: (slug: string) =>
     request<MarketplaceProductSampleDataResponse>(`/marketplace/products/${encodeURIComponent(slug)}/sample-data`),
+  // Extensible Documentation (Asset & Marketplace)
+  assetDocumentationList: (assetId: string) =>
+    request<DocumentationListResponse>(`/catalog/assets/${assetId}/documentation`),
+  assetDocumentationCreateJSON: (assetId: string, body: { doc_type: 'markdown'; title: string; description?: string; content_text: string; sort_order?: number }) =>
+    request<DocumentationItem>(`/catalog/assets/${assetId}/documentation`, { method: 'POST', body: JSON.stringify(body) }),
+  assetDocumentationCreateForm: (assetId: string, form: FormData) =>
+    requestForm<DocumentationItem>(`/catalog/assets/${assetId}/documentation`, 'POST', form),
+  marketplaceDocumentationList: (slug: string) =>
+    request<DocumentationListResponse>(`/marketplace/products/${encodeURIComponent(slug)}/documentation`),
+  marketplaceDocumentationCreateJSON: (slug: string, body: { doc_type: 'markdown'; title: string; description?: string; content_text: string; sort_order?: number }) =>
+    request<DocumentationItem>(`/marketplace/products/${encodeURIComponent(slug)}/documentation`, { method: 'POST', body: JSON.stringify(body) }),
+  marketplaceDocumentationCreateForm: (slug: string, form: FormData) =>
+    requestForm<DocumentationItem>(`/marketplace/products/${encodeURIComponent(slug)}/documentation`, 'POST', form),
+  documentationPatchJSON: (docId: string, body: { title?: string; description?: string; content_text?: string; sort_order?: number }) =>
+    request<DocumentationItem>(`/documentation/${docId}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  documentationPatchForm: (docId: string, form: FormData) =>
+    requestForm<DocumentationItem>(`/documentation/${docId}`, 'PATCH', form),
+  documentationDelete: (docId: string) =>
+    request<void>(`/documentation/${docId}`, { method: 'DELETE' }),
   qualityCreate: (body: Record<string, unknown>) =>
     request<QualityAssertion>('/quality/assertions', { method: 'POST', body: JSON.stringify(body) }),
   // Unified tags (Fase 3.10)
@@ -394,6 +434,8 @@ export type MarketplaceProductListResponse = Schema['MarketplaceProductListRespo
 export type MarketplaceProductDetail = Schema['MarketplaceProductDetail']
 export type MarketplaceProductLineageResponse = Schema['MarketplaceProductLineageResponse']
 export type MarketplaceProductSampleDataResponse = Schema['MarketplaceProductSampleDataResponse']
+export type DocumentationItem = Schema['DocumentationItem']
+export type DocumentationListResponse = Schema['DocumentationListResponse']
 export type AssetProfile = Schema['AssetProfile']
 export type AssetSecurityDetail = Schema['AssetSecurityDetail']
 export type SemanticViewMetadata = Schema['SemanticViewMetadata']

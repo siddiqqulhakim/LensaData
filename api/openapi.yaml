@@ -1252,6 +1252,131 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
 
+  /catalog/assets/{id}/documentation:
+    get:
+      tags: [Catalog]
+      summary: List documentation items attached to a catalog asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Documentation items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationListResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    post:
+      tags: [Catalog]
+      summary: Create documentation item (markdown JSON or multipart pdf / hackolade_erd)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '201':
+          description: Created documentation item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationItem'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /marketplace/products/{slug}/documentation:
+    get:
+      tags: [Marketplace]
+      summary: List documentation items attached to a Marketplace Data Product
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Documentation items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationListResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    post:
+      tags: [Marketplace]
+      summary: Create documentation item on a Marketplace Data Product
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '201':
+          description: Created documentation item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationItem'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /documentation/{doc_id}:
+    get:
+      tags: [Catalog]
+      summary: Get a single documentation item
+      parameters:
+        - { name: doc_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Documentation item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationItem'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    patch:
+      tags: [Catalog]
+      summary: Update a documentation item (JSON metadata/markdown or multipart file replacement)
+      parameters:
+        - { name: doc_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Updated documentation item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationItem'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    delete:
+      tags: [Catalog]
+      summary: Delete a documentation item
+      parameters:
+        - { name: doc_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /documentation/{doc_id}/file:
+    get:
+      tags: [Catalog]
+      summary: Stream uploaded PDF file for inline preview or download
+      parameters:
+        - { name: doc_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: download, in: query, required: false, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Binary file stream (application/pdf)
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
   /catalog/assets/{id}/profile:
     get:
       tags: [Catalog]
@@ -4033,3 +4158,35 @@ components:
               role: { type: string }
               sample_data:
                 $ref: '#/components/schemas/AssetSampleData'
+    DocumentationItem:
+      type: object
+      required: [id, target_type, target_id, doc_type, title, description, sort_order, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        target_type: { type: string, enum: [asset, data_product] }
+        target_id: { type: string, format: uuid }
+        doc_type: { type: string, enum: [markdown, pdf, hackolade_erd] }
+        title: { type: string }
+        description: { type: string }
+        content_text: { type: string, nullable: true }
+        content_json: { type: object, additionalProperties: true, nullable: true }
+        file_name: { type: string, nullable: true }
+        file_size_bytes: { type: integer, nullable: true }
+        mime_type: { type: string, nullable: true }
+        file_url: { type: string, nullable: true }
+        sort_order: { type: integer }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        updated_by: { type: string, format: uuid, nullable: true }
+        updated_by_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    DocumentationListResponse:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DocumentationItem'
+        total: { type: integer }

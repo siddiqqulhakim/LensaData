@@ -4,6 +4,7 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import {
   ArrowLeft,
   BarChart3,
+  BookOpenText,
   CheckCircle2,
   ChevronRight,
   Clock,
@@ -28,6 +29,7 @@ import { SampleDataTab } from '@/components/asset-detail/sample-data-tab'
 import { SampleQueriesPanel } from '@/components/asset-detail/sample-queries-panel'
 import { SchemaTab } from '@/components/asset-detail/schema-tab'
 import { SecurityTab } from '@/components/asset-detail/security-tab'
+import { DocumentationTab } from '@/components/documentation/documentation-tab'
 import { cloneEdits, emptyEdits, tagIdOf, type DbtMeta, type Edits } from '@/components/asset-detail/types'
 import { useAuth, useHasPermissionAnywhere, hasRoleBinding } from '@/hooks/auth'
 import { useCopy } from '@/hooks/use-copy'
@@ -50,8 +52,8 @@ import { ForbiddenPage } from '@/pages/errors'
 const LineageFlowExplorer = lazy(() => import('@/components/lineage-flow'))
 const QualityExplorer = lazy(() => import('@/components/quality-explorer'))
 
-type Tab = 'schema' | 'quality' | 'profile' | 'properties' | 'sql' | 'lineage' | 'security' | 'sample-data'
-const TAB_KEYS: Tab[] = ['schema', 'quality', 'profile', 'properties', 'sql', 'lineage', 'security', 'sample-data']
+type Tab = 'schema' | 'quality' | 'profile' | 'properties' | 'sql' | 'lineage' | 'security' | 'sample-data' | 'documentation'
+const TAB_KEYS: Tab[] = ['schema', 'quality', 'profile', 'properties', 'sql', 'lineage', 'security', 'sample-data', 'documentation']
 
 const tierLabels: Record<string, string> = {
   '': 'No tier',
@@ -617,6 +619,7 @@ export default function AssetDetailPage() {
                 ['lineage', 'Lineage', GitBranch],
                 ['security', security && security.policy_count > 0 ? `Security (${security.policy_count})` : 'Security', Shield],
                 ['sample-data', 'Sample Data', FileCode2],
+                ['documentation', 'Documentation', BookOpenText],
               ] as [Tab, string, typeof Table2][]
             ).map(([key, label, Icon]) => (
               <button
@@ -808,6 +811,17 @@ export default function AssetDetailPage() {
           {tab === 'security' && <SecurityTab security={securityDetail} />}
 
           {tab === 'sample-data' && <SampleDataTab sampleData={sampleData} />}
+
+          {tab === 'documentation' && (
+            <DocumentationTab
+              targetType="asset"
+              targetId={asset.id}
+              domainId={asset.domain_id}
+              knownAssets={(detail.data?.graph?.nodes ?? [])
+                .filter((n) => Boolean(n.name && n.asset_key))
+                .map((n) => ({ name: n.name, fqn: n.asset_key }))}
+            />
+          )}
         </div>
 
         <aside className="w-full space-y-4 xl:w-80 xl:shrink-0">
