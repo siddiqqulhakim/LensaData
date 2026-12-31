@@ -43,12 +43,14 @@ type serviceDTO struct {
 	LastTestStatus    *string         `json:"last_test_status"`
 	LastTestMessage   *string         `json:"last_test_message"`
 	LastTestResult    json.RawMessage `json:"last_test_result,omitempty"`
-	LastRunAt         *string         `json:"last_run_at"`
-	LastRunStatus     *string         `json:"last_run_status"`
-	AssetCount        int             `json:"asset_count"`
-	CredentialsSet    map[string]bool `json:"credentials_configured,omitempty"`
-	CreatedAt         string          `json:"created_at"`
-	UpdatedAt         string          `json:"updated_at"`
+	LastRunAt           *string         `json:"last_run_at"`
+	LastRunStatus       *string         `json:"last_run_status"`
+	AssetCount          int             `json:"asset_count"`
+	ActiveScheduleCount int             `json:"active_schedule_count"`
+	NextScheduledRunAt  *string         `json:"next_scheduled_run_at"`
+	CredentialsSet      map[string]bool `json:"credentials_configured,omitempty"`
+	CreatedAt           string          `json:"created_at"`
+	UpdatedAt           string          `json:"updated_at"`
 }
 
 type serviceCreateReq struct {
@@ -206,27 +208,30 @@ func buildServiceDTO(
 	connCfg []byte, isEnabled bool,
 	lastTestedAt pgtype.Timestamptz, lastTestStatus, lastTestMessage pgtype.Text, lastTestResult []byte,
 	lastRunAt pgtype.Timestamptz, lastRunStatus pgtype.Text,
-	assetCount int32, createdAt, updatedAt pgtype.Timestamptz,
+	assetCount, activeScheduleCount int32, nextScheduledRunAt pgtype.Timestamptz,
+	createdAt, updatedAt pgtype.Timestamptz,
 ) serviceDTO {
 	return serviceDTO{
-		ID:                uuidString(id),
-		Name:              name,
-		DisplayName:       displayName,
-		Platform:          platform,
-		Description:       description,
-		TargetServiceID:   uuidPtrFromPg(targetID),
-		TargetServiceName: nullableText(targetName),
-		ConnectionConfig:  rawOrEmptyObject(connCfg),
-		IsEnabled:         isEnabled,
-		LastTestedAt:      nullableTime(lastTestedAt),
-		LastTestStatus:    nullableText(lastTestStatus),
-		LastTestMessage:   nullableText(lastTestMessage),
-		LastTestResult:    rawOrNullJSON(lastTestResult),
-		LastRunAt:         nullableTime(lastRunAt),
-		LastRunStatus:     nullableText(lastRunStatus),
-		AssetCount:        int(assetCount),
-		CreatedAt:         createdAt.Time.UTC().Format(time.RFC3339),
-		UpdatedAt:         updatedAt.Time.UTC().Format(time.RFC3339),
+		ID:                  uuidString(id),
+		Name:                name,
+		DisplayName:         displayName,
+		Platform:            platform,
+		Description:         description,
+		TargetServiceID:     uuidPtrFromPg(targetID),
+		TargetServiceName:   nullableText(targetName),
+		ConnectionConfig:    rawOrEmptyObject(connCfg),
+		IsEnabled:           isEnabled,
+		LastTestedAt:        nullableTime(lastTestedAt),
+		LastTestStatus:      nullableText(lastTestStatus),
+		LastTestMessage:     nullableText(lastTestMessage),
+		LastTestResult:      rawOrNullJSON(lastTestResult),
+		LastRunAt:           nullableTime(lastRunAt),
+		LastRunStatus:       nullableText(lastRunStatus),
+		AssetCount:          int(assetCount),
+		ActiveScheduleCount: int(activeScheduleCount),
+		NextScheduledRunAt:  nullableTime(nextScheduledRunAt),
+		CreatedAt:           createdAt.Time.UTC().Format(time.RFC3339),
+		UpdatedAt:           updatedAt.Time.UTC().Format(time.RFC3339),
 	}
 }
 
@@ -237,7 +242,8 @@ func serviceDTOFromRow(row sqlcdb.GetServiceByIDRow) serviceDTO {
 		row.ConnectionConfig, row.IsEnabled,
 		row.LastTestedAt, row.LastTestStatus, row.LastTestMessage, row.LastTestResult,
 		row.LastRunAt, row.LastRunStatus,
-		row.AssetCount, row.CreatedAt, row.UpdatedAt,
+		row.AssetCount, row.ActiveScheduleCount, row.NextScheduledRunAt,
+		row.CreatedAt, row.UpdatedAt,
 	)
 }
 
@@ -248,7 +254,8 @@ func listServiceDTOFromRow(row sqlcdb.ListServicesRow) serviceDTO {
 		row.ConnectionConfig, row.IsEnabled,
 		row.LastTestedAt, row.LastTestStatus, row.LastTestMessage, row.LastTestResult,
 		row.LastRunAt, row.LastRunStatus,
-		row.AssetCount, row.CreatedAt, row.UpdatedAt,
+		row.AssetCount, row.ActiveScheduleCount, row.NextScheduledRunAt,
+		row.CreatedAt, row.UpdatedAt,
 	)
 }
 

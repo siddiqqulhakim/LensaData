@@ -316,32 +316,36 @@ SELECT s.id, s.name, s.display_name, s.platform, s.description,
        s.last_tested_at, s.last_test_status, s.last_test_message, s.last_test_result,
        s.last_run_at, s.last_run_status,
        s.created_by, s.created_at, s.updated_at,
-       (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count
+       (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count,
+       (SELECT count(*) FROM ingestion_schedules sch WHERE sch.service_id = s.id AND sch.is_enabled = true)::int AS active_schedule_count,
+       (SELECT min(sch.next_run_at) FROM ingestion_schedules sch WHERE sch.service_id = s.id AND sch.is_enabled = true AND sch.next_run_at IS NOT NULL)::timestamptz AS next_scheduled_run_at
 FROM services s
 LEFT JOIN services ts ON ts.id = s.target_service_id
 WHERE s.id = $1
 `
 
 type GetServiceByIDRow struct {
-	ID                pgtype.UUID        `json:"id"`
-	Name              string             `json:"name"`
-	DisplayName       string             `json:"display_name"`
-	Platform          string             `json:"platform"`
-	Description       string             `json:"description"`
-	TargetServiceID   pgtype.UUID        `json:"target_service_id"`
-	TargetServiceName pgtype.Text        `json:"target_service_name"`
-	ConnectionConfig  []byte             `json:"connection_config"`
-	IsEnabled         bool               `json:"is_enabled"`
-	LastTestedAt      pgtype.Timestamptz `json:"last_tested_at"`
-	LastTestStatus    pgtype.Text        `json:"last_test_status"`
-	LastTestMessage   pgtype.Text        `json:"last_test_message"`
-	LastTestResult    []byte             `json:"last_test_result"`
-	LastRunAt         pgtype.Timestamptz `json:"last_run_at"`
-	LastRunStatus     pgtype.Text        `json:"last_run_status"`
-	CreatedBy         pgtype.UUID        `json:"created_by"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
-	AssetCount        int32              `json:"asset_count"`
+	ID                  pgtype.UUID        `json:"id"`
+	Name                string             `json:"name"`
+	DisplayName         string             `json:"display_name"`
+	Platform            string             `json:"platform"`
+	Description         string             `json:"description"`
+	TargetServiceID     pgtype.UUID        `json:"target_service_id"`
+	TargetServiceName   pgtype.Text        `json:"target_service_name"`
+	ConnectionConfig    []byte             `json:"connection_config"`
+	IsEnabled           bool               `json:"is_enabled"`
+	LastTestedAt        pgtype.Timestamptz `json:"last_tested_at"`
+	LastTestStatus      pgtype.Text        `json:"last_test_status"`
+	LastTestMessage     pgtype.Text        `json:"last_test_message"`
+	LastTestResult      []byte             `json:"last_test_result"`
+	LastRunAt           pgtype.Timestamptz `json:"last_run_at"`
+	LastRunStatus       pgtype.Text        `json:"last_run_status"`
+	CreatedBy           pgtype.UUID        `json:"created_by"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	AssetCount          int32              `json:"asset_count"`
+	ActiveScheduleCount int32              `json:"active_schedule_count"`
+	NextScheduledRunAt  pgtype.Timestamptz `json:"next_scheduled_run_at"`
 }
 
 func (q *Queries) GetServiceByID(ctx context.Context, id pgtype.UUID) (GetServiceByIDRow, error) {
@@ -367,6 +371,8 @@ func (q *Queries) GetServiceByID(ctx context.Context, id pgtype.UUID) (GetServic
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.AssetCount,
+		&i.ActiveScheduleCount,
+		&i.NextScheduledRunAt,
 	)
 	return i, err
 }
@@ -711,11 +717,15 @@ const listIngestionRunsByService = `-- name: ListIngestionRunsByService :many
 SELECT r.id, r.source_type, r.run_id, r.producer, r.status, r.assets_upserted, r.edges_upserted,
        r.assets_enriched, r.assets_stale, r.warnings, r.summary, r.progress, r.started_at, r.finished_at,
        r.service_id, s.name AS service_name, s.platform AS service_platform,
+       r.schedule_id, sch.name AS schedule_name,
        r.uploaded_by, u.display_name AS uploaded_by_name,
+       r.triggered_by, tu.display_name AS triggered_by_name,
        r.error_message, r.column_edges_upserted, count(*) OVER()::int AS total
 FROM ingestion_runs r
 LEFT JOIN services s ON s.id = r.service_id
+LEFT JOIN ingestion_schedules sch ON sch.id = r.schedule_id
 LEFT JOIN users u ON u.id = r.uploaded_by
+LEFT JOIN users tu ON tu.id = r.triggered_by
 WHERE ($1::uuid IS NULL OR r.service_id = $1::uuid)
   AND ($2::text IS NULL OR s.platform = $2::text)
   AND ($3::text IS NULL OR r.source_type = $3::text)
@@ -751,8 +761,12 @@ type ListIngestionRunsByServiceRow struct {
 	ServiceID           pgtype.UUID        `json:"service_id"`
 	ServiceName         pgtype.Text        `json:"service_name"`
 	ServicePlatform     pgtype.Text        `json:"service_platform"`
+	ScheduleID          pgtype.UUID        `json:"schedule_id"`
+	ScheduleName        pgtype.Text        `json:"schedule_name"`
 	UploadedBy          pgtype.UUID        `json:"uploaded_by"`
 	UploadedByName      pgtype.Text        `json:"uploaded_by_name"`
+	TriggeredBy         pgtype.UUID        `json:"triggered_by"`
+	TriggeredByName     pgtype.Text        `json:"triggered_by_name"`
 	ErrorMessage        pgtype.Text        `json:"error_message"`
 	ColumnEdgesUpserted int32              `json:"column_edges_upserted"`
 	Total               int32              `json:"total"`
@@ -792,8 +806,12 @@ func (q *Queries) ListIngestionRunsByService(ctx context.Context, arg ListIngest
 			&i.ServiceID,
 			&i.ServiceName,
 			&i.ServicePlatform,
+			&i.ScheduleID,
+			&i.ScheduleName,
 			&i.UploadedBy,
 			&i.UploadedByName,
+			&i.TriggeredBy,
+			&i.TriggeredByName,
 			&i.ErrorMessage,
 			&i.ColumnEdgesUpserted,
 			&i.Total,
@@ -876,6 +894,8 @@ SELECT s.id, s.name, s.display_name, s.platform, s.description,
        s.last_run_at, s.last_run_status,
        s.created_by, s.created_at, s.updated_at,
        (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count,
+       (SELECT count(*) FROM ingestion_schedules sch WHERE sch.service_id = s.id AND sch.is_enabled = true)::int AS active_schedule_count,
+       (SELECT min(sch.next_run_at) FROM ingestion_schedules sch WHERE sch.service_id = s.id AND sch.is_enabled = true AND sch.next_run_at IS NOT NULL)::timestamptz AS next_scheduled_run_at,
        count(*) OVER()::int AS total
 FROM services s
 LEFT JOIN services ts ON ts.id = s.target_service_id
@@ -895,26 +915,28 @@ type ListServicesParams struct {
 }
 
 type ListServicesRow struct {
-	ID                pgtype.UUID        `json:"id"`
-	Name              string             `json:"name"`
-	DisplayName       string             `json:"display_name"`
-	Platform          string             `json:"platform"`
-	Description       string             `json:"description"`
-	TargetServiceID   pgtype.UUID        `json:"target_service_id"`
-	TargetServiceName pgtype.Text        `json:"target_service_name"`
-	ConnectionConfig  []byte             `json:"connection_config"`
-	IsEnabled         bool               `json:"is_enabled"`
-	LastTestedAt      pgtype.Timestamptz `json:"last_tested_at"`
-	LastTestStatus    pgtype.Text        `json:"last_test_status"`
-	LastTestMessage   pgtype.Text        `json:"last_test_message"`
-	LastTestResult    []byte             `json:"last_test_result"`
-	LastRunAt         pgtype.Timestamptz `json:"last_run_at"`
-	LastRunStatus     pgtype.Text        `json:"last_run_status"`
-	CreatedBy         pgtype.UUID        `json:"created_by"`
-	CreatedAt         pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
-	AssetCount        int32              `json:"asset_count"`
-	Total             int32              `json:"total"`
+	ID                  pgtype.UUID        `json:"id"`
+	Name                string             `json:"name"`
+	DisplayName         string             `json:"display_name"`
+	Platform            string             `json:"platform"`
+	Description         string             `json:"description"`
+	TargetServiceID     pgtype.UUID        `json:"target_service_id"`
+	TargetServiceName   pgtype.Text        `json:"target_service_name"`
+	ConnectionConfig    []byte             `json:"connection_config"`
+	IsEnabled           bool               `json:"is_enabled"`
+	LastTestedAt        pgtype.Timestamptz `json:"last_tested_at"`
+	LastTestStatus      pgtype.Text        `json:"last_test_status"`
+	LastTestMessage     pgtype.Text        `json:"last_test_message"`
+	LastTestResult      []byte             `json:"last_test_result"`
+	LastRunAt           pgtype.Timestamptz `json:"last_run_at"`
+	LastRunStatus       pgtype.Text        `json:"last_run_status"`
+	CreatedBy           pgtype.UUID        `json:"created_by"`
+	CreatedAt           pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt           pgtype.Timestamptz `json:"updated_at"`
+	AssetCount          int32              `json:"asset_count"`
+	ActiveScheduleCount int32              `json:"active_schedule_count"`
+	NextScheduledRunAt  pgtype.Timestamptz `json:"next_scheduled_run_at"`
+	Total               int32              `json:"total"`
 }
 
 // Fase 4A — Service registry and Snowflake ingestion queries.
@@ -955,6 +977,8 @@ func (q *Queries) ListServices(ctx context.Context, arg ListServicesParams) ([]L
 			&i.CreatedAt,
 			&i.UpdatedAt,
 			&i.AssetCount,
+			&i.ActiveScheduleCount,
+			&i.NextScheduledRunAt,
 			&i.Total,
 		); err != nil {
 			return nil, err

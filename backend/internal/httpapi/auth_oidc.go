@@ -165,6 +165,14 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 
 	claims, err := s.oidcClient.VerifyIDToken(ctx, tok.IDToken, stateRow.Nonce)
 	if err != nil {
+		if errors.Is(err, auth.ErrUnauthorizedTenant) {
+			s.logger.Warn("oidc_tenant_unauthorized", "request_id", RequestIDFromContext(ctx), "error", err)
+			_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
+				"reason": "unauthorized_tenant",
+			}))
+			s.writeOIDCCallbackError(w, r, "unauthorized_tenant", http.StatusForbidden, "Your organization tenant is not authorized")
+			return
+		}
 		s.logger.Warn("oidc_token_verify_failed", "request_id", RequestIDFromContext(ctx), "error", err)
 		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
 			"reason": "token_invalid",

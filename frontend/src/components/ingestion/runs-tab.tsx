@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
+  CalendarClock,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
@@ -326,7 +327,19 @@ function RunRow({ run, onRetried }: { run: IngestionRun; onRetried?: () => void 
         <td className="px-3 py-2.5 text-xs text-slate-500" title={run.started_at ? formatDateTime(run.started_at) : ''}>
           {run.started_at ? relativeTime(run.started_at) : '—'}
         </td>
-        <td className="px-3 py-2.5 text-xs text-slate-500">{run.uploaded_by_name ?? '—'}</td>
+        <td className="px-3 py-2.5 text-xs text-slate-500">
+          {run.schedule_name ? (
+            <span
+              className="inline-flex items-center gap-1 font-medium text-emerald-700 dark:text-emerald-400"
+              title={run.triggered_by_name ? `Manual trigger by ${run.triggered_by_name}` : 'Triggered automatically by scheduler'}
+            >
+              <CalendarClock className="h-3.5 w-3.5 shrink-0" />
+              <span className="max-w-[140px] truncate">{run.schedule_name}</span>
+            </span>
+          ) : (
+            run.uploaded_by_name ?? run.triggered_by_name ?? '—'
+          )}
+        </td>
       </tr>
       {open && (
         <tr className="border-b border-slate-100 bg-slate-50/60 dark:border-slate-800/70 dark:bg-slate-900/40">

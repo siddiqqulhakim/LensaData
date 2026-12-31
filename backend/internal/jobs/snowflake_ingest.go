@@ -143,6 +143,11 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 		}); uerr != nil {
 			logger.Warn("service_last_run_update_failed", "service_id", args.ServiceID, "error", uerr)
 		}
+		if _, serr := q.UpdateIngestionScheduleLastRunStatus(dbCtx, sqlcdb.UpdateIngestionScheduleLastRunStatusParams{
+			Status: pgtype.Text{String: status, Valid: true}, RunID: args.RunID,
+		}); serr != nil {
+			logger.Warn("schedule_last_run_update_failed", "run_id", args.RunID, "error", serr)
+		}
 	}
 	fail := func(msg string, cause error) error {
 		logRun(w.DBTX, args.RunID, "error", "job_worker", "snowflake_job_failed", map[string]any{"error": msg})

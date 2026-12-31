@@ -12,6 +12,8 @@ SELECT s.id, s.name, s.display_name, s.platform, s.description,
        s.last_run_at, s.last_run_status,
        s.created_by, s.created_at, s.updated_at,
        (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count,
+       (SELECT count(*) FROM ingestion_schedules sch WHERE sch.service_id = s.id AND sch.is_enabled = true)::int AS active_schedule_count,
+       (SELECT min(sch.next_run_at) FROM ingestion_schedules sch WHERE sch.service_id = s.id AND sch.is_enabled = true AND sch.next_run_at IS NOT NULL)::timestamptz AS next_scheduled_run_at,
        count(*) OVER()::int AS total
 FROM services s
 LEFT JOIN services ts ON ts.id = s.target_service_id
@@ -29,7 +31,9 @@ SELECT s.id, s.name, s.display_name, s.platform, s.description,
        s.last_tested_at, s.last_test_status, s.last_test_message, s.last_test_result,
        s.last_run_at, s.last_run_status,
        s.created_by, s.created_at, s.updated_at,
-       (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count
+       (SELECT count(*) FROM catalog_assets a WHERE a.service_id = s.id)::int AS asset_count,
+       (SELECT count(*) FROM ingestion_schedules sch WHERE sch.service_id = s.id AND sch.is_enabled = true)::int AS active_schedule_count,
+       (SELECT min(sch.next_run_at) FROM ingestion_schedules sch WHERE sch.service_id = s.id AND sch.is_enabled = true AND sch.next_run_at IS NOT NULL)::timestamptz AS next_scheduled_run_at
 FROM services s
 LEFT JOIN services ts ON ts.id = s.target_service_id
 WHERE s.id = $1;
@@ -95,11 +99,15 @@ RETURNING id, run_id;
 SELECT r.id, r.source_type, r.run_id, r.producer, r.status, r.assets_upserted, r.edges_upserted,
        r.assets_enriched, r.assets_stale, r.warnings, r.summary, r.progress, r.started_at, r.finished_at,
        r.service_id, s.name AS service_name, s.platform AS service_platform,
+       r.schedule_id, sch.name AS schedule_name,
        r.uploaded_by, u.display_name AS uploaded_by_name,
+       r.triggered_by, tu.display_name AS triggered_by_name,
        r.error_message, r.column_edges_upserted, count(*) OVER()::int AS total
 FROM ingestion_runs r
 LEFT JOIN services s ON s.id = r.service_id
+LEFT JOIN ingestion_schedules sch ON sch.id = r.schedule_id
 LEFT JOIN users u ON u.id = r.uploaded_by
+LEFT JOIN users tu ON tu.id = r.triggered_by
 WHERE (sqlc.narg(service_id)::uuid IS NULL OR r.service_id = sqlc.narg(service_id)::uuid)
   AND (sqlc.narg(platform)::text IS NULL OR s.platform = sqlc.narg(platform)::text)
   AND (sqlc.narg(source_type)::text IS NULL OR r.source_type = sqlc.narg(source_type)::text)

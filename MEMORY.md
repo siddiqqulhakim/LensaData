@@ -1,7 +1,7 @@
 # MEMORY.md — LensaData Technical Handoff for AI Agents
 
 > **Purpose:** Durable, current-state technical reference for the LensaData repository. Read before modifying code.
-> **Current State (2026-12-31):** Fase 0–4F + Milestones M0–M4 + Documentation Tab (`00026`) + Granular RBAC & Role Editor (`00027`) + Default Role, Strict Marketplace Guard & Dynamic Nav (`00028`) complete across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00028`).
+> **Current State (2026-12-31):** Fase 0–4F + Milestones M0–M4 + Documentation Tab (`00026`) + Granular RBAC & Role Editor (`00027`) + Default Role, Strict Marketplace Guard & Dynamic Nav (`00028`) + Ingestion Scheduler (`00029`) complete across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00029`).
 
 ---
 
@@ -44,7 +44,8 @@ backend/
     database/                               # pool.go (pgxpool + sqlc Queries)
     db/                                     # sqlc generated — do NOT edit by hand
     secrets/                                # AES-256-GCM service credential encryption (key derived from SESSION_SECRET)
-    jobs/                                   # enqueue.go, ping.go, dbt_upload.go, snowflake_ingest.go, run_helpers.go
+    schedule/                               # 5-field standard cron parser + IANA timezone (embedded tzdata)
+    jobs/                                   # enqueue.go, ping.go, dbt_upload.go, snowflake_ingest.go, scheduler.go, run_helpers.go
     catalog/
       dbt_types.go, dbt_ingest.go, catalog_upsert.go
       snowflake_types.go, snowflake_ingest.go, snowflake_asset.go
@@ -56,7 +57,7 @@ backend/
       glossary.go, governance_requests.go, governance_propagation.go, approvals.go, classifications.go
       impact.go, asset_edits.go, quality.go, profile.go, dq_scores.go, sample_data.go, tags.go
       marketplace_types.go, marketplace_handlers.go, marketplace_lineage.go
-      ingestion.go, ingestion_upload.go, run_logs.go, run_progress.go
+      ingestion.go, ingestion_upload.go, ingestion_schedules.go, run_logs.go, run_progress.go
       services_crud.go, services_actions.go
       schema/ingestion-schema.json          # go:embed copy of api/ingestion-schema.json
     integration/                            # DB-backed integration tests
@@ -73,7 +74,7 @@ frontend/
       safe-markdown.tsx, sample-data-table.tsx, toast.tsx, ui.tsx, ui/pickers.tsx,
       lineage-flow.tsx (lazy), quality-explorer.tsx (lazy),
       asset-detail/{types,schema-tab,properties-tab,profile-tab,semantic-view-panel,security-tab,sample-data-tab,sample-queries-panel}.tsx,
-      ingestion/{dbt-upload-drawer,service-editor-drawer,services-tab,runs-tab,structured-log-viewer}.tsx,
+      ingestion/{dbt-upload-drawer,service-editor-drawer,schedule-editor-drawer,schedule-helpers,services-tab,schedules-tab,runs-tab,structured-log-viewer}.tsx,
       ingestion/service-editor/{service-form-types,form-primitives,test-result-panel,snowflake-config-sections}.tsx,
       quality/{quality-helpers,quality-pills,test-detail-drawer}.tsx,
       marketplace/{overview-tab,assets-tab,dictionary-tab,sample-queries-tab,sample-data-tab,dq-metrics-tab}.tsx
@@ -110,7 +111,7 @@ deploy/docker-compose.tunnel.yaml           # optional Cloudflare Tunnel (`cloud
 | `00008`–`00011` | Dynamic `domains` defaults/active, upload runs, 4-segment FQN `service_name` + enriched `quality_assertions`, `domain_source` + placeholder owners, column case dedupe |
 | `00012` | Unified tags (`tag_groups`, `tags`, `tag_assignments`) with system groups (`sensitivity`, `pii`, `dbt`, `general`) |
 | `00013`–`00020` | `services` registry, lowercase FQN, `manual_overrides`, `merge_asset_meta()`, `snowflake` tag group, `ingestion_run_logs`, `services.secrets_enc` (AES-256-GCM), stateful `progress`/`checkpoint_path`, tmp cleanup, `query_history_watermark`/`access_history_watermark` |
-| `00021`–`00028` | M0 (`asset_policies`, `asset_grants`, `is_secure`, `snowflake_owner_role`, `is_masked`), M1 (`asset_sample_data`, `asset_sample_queries`), M2 (`dq_current_score`), M3 (`data_products`, `data_product_assets`, `data_product_queries`), M4 (`auth_oauth_states`, `users.auth_provider`/`last_login_at`/`idp_groups`), Documentation (`documentation_items` + `asset_docs:*`/`marketplace_docs:*`), Granular RBAC (50 Airflow/Superset-style permissions + Roles CRUD API/UI), Default Role (`roles.is_default` + partial unique index `uq_roles_single_default`) |
+| `00021`–`00029` | M0 (`asset_policies`, `asset_grants`, `is_secure`, `snowflake_owner_role`, `is_masked`), M1 (`asset_sample_data`, `asset_sample_queries`), M2 (`dq_current_score`), M3 (`data_products`, `data_product_assets`, `data_product_queries`), M4 (`auth_oauth_states`, `users.auth_provider`/`last_login_at`/`idp_groups`), Documentation (`documentation_items` + `asset_docs:*`/`marketplace_docs:*`), Granular RBAC (50 Airflow/Superset-style permissions + Roles CRUD API/UI), Default Role (`roles.is_default` + partial unique index `uq_roles_single_default`), Ingestion Scheduler (`ingestion_schedules` + `ingestion_runs.schedule_id`) |
 
 River queue tables (`river_job`, etc.) are migrated automatically by `rivermigrate` inside `cmd/migrate`.
 
@@ -155,6 +156,7 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 - **Encrypted credentials**: typed/uploaded in UI (`credentials` object), stored AES-256-GCM in `services.secrets_enc` (key derived from `SESSION_SECRET` — shared by `api` and `job-worker`). Legacy `*_env` refs are stripped/ignored.
 - **dbt upload & CLI**: `POST /api/v1/ingestion/dbt/upload` (multipart up to 100 MiB; Nginx `client_max_body_size 105m`) accepts `manifest.json` (required), `catalog.json`, `run_results.json`, and enqueues River job `dbt_upload_ingest`. CLI: `python -m metadata_worker ingest-dbt --dir <path>`. Auto-syncs `meta.data_domain` & `meta.data_owner` (placeholder user `<slug>@placeholder.local`) and catalog profile stats.
 - **Stateful async execution**: `POST /api/v1/services/{id}/run` enqueues River `snowflake_ingest`; `POST /internal/ingest-snowflake` returns `202`; `job-worker` polls `/internal/ingest-status/{run_id}` every 5s up to `SNOWFLAKE_JOB_TIMEOUT` (default `2h`). Single-flight per service (`409` if already `queued`/`running`). Resume via `POST /api/v1/ingestion/runs/{run_id}/retry`; logs via `GET /api/v1/ingestion/runs/{run_id}/logs`.
+- **Ingestion Scheduler (`00029`)**: `ingestion_schedules` stores 5-field cron + IANA timezone schedules for Snowflake services (CRUD + `/preview` + `/trigger` under `/api/v1/ingestion/schedules*`). Inside `job-worker`, `jobs.Scheduler` polls due rows every `SCHEDULER_POLL_INTERVAL` (default `15s`, controlled by `SCHEDULER_ENABLED`) using `FOR UPDATE OF sch SKIP LOCKED` (multi-replica safe), enforces single-flight per service (records `last_skip_reason` if active/disabled), creates `ingestion_runs` linked via `schedule_id`, enqueues River `snowflake_ingest` atomically, and syncs `last_run_status` on completion/failure.
 - **Checkpoint phases** (`/data/uploads/checkpoints/<run_id>/` on shared `lensadata_uploads` volume): `tables`, `columns`, `constraints_ddl`, `tags`, `semantic_views`, `policies`, `grants`, `sample_data`, `sample_queries`, `object_dependencies`, `dq_scores`, `marketplace_listings`, `get_lineage`, `extract`, `access_history`, `query_history`, `send`.
 - **Query/Access History performance**: `sql_lineage.py` slices schema per query (`_subset_schema`), qualifies once per query, reuses `root_scope`, and enforces caps (`64 KB` SQL / `150` target cols); `ProcessPoolExecutor` uses `initializer=_init_qh_worker` + `max_tasks_per_child=200`. `ACCESS_HISTORY` uses single-query Snowflake SQL pushdown (`LATERAL FLATTEN`). `GET_LINEAGE` uses thread-local pooled connections.
 - **HTTP & cursor hygiene**: persistent `httpx.Client` in `IngestionClient`, `runlog`, and progress reporter; `_LoggingCursor` context manager; shared `*http.Client` in Go `Server` and `jobs` workers.

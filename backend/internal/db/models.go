@@ -361,6 +361,7 @@ type IngestionRun struct {
 	ColumnEdgesUpserted int32              `json:"column_edges_upserted"`
 	Progress            []byte             `json:"progress"`
 	CheckpointPath      pgtype.Text        `json:"checkpoint_path"`
+	ScheduleID          pgtype.UUID        `json:"schedule_id"`
 }
 
 type IngestionRunLog struct {
@@ -371,6 +372,26 @@ type IngestionRunLog struct {
 	Logger  string             `json:"logger"`
 	Message string             `json:"message"`
 	Extra   []byte             `json:"extra"`
+}
+
+type IngestionSchedule struct {
+	ID             pgtype.UUID        `json:"id"`
+	ServiceID      pgtype.UUID        `json:"service_id"`
+	Name           string             `json:"name"`
+	Description    string             `json:"description"`
+	CronExpr       string             `json:"cron_expr"`
+	Timezone       string             `json:"timezone"`
+	IsEnabled      bool               `json:"is_enabled"`
+	NextRunAt      pgtype.Timestamptz `json:"next_run_at"`
+	LastRunAt      pgtype.Timestamptz `json:"last_run_at"`
+	LastRunID      pgtype.Text        `json:"last_run_id"`
+	LastRunStatus  pgtype.Text        `json:"last_run_status"`
+	LastSkipReason pgtype.Text        `json:"last_skip_reason"`
+	LastSkippedAt  pgtype.Timestamptz `json:"last_skipped_at"`
+	CreatedBy      pgtype.UUID        `json:"created_by"`
+	UpdatedBy      pgtype.UUID        `json:"updated_by"`
+	CreatedAt      pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt      pgtype.Timestamptz `json:"updated_at"`
 }
 
 type LineageColumnEdge struct {

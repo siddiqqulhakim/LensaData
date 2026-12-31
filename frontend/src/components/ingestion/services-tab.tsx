@@ -1,11 +1,12 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { Pencil, Play, Plug, Trash2, UploadCloud } from 'lucide-react'
+import { CalendarClock, Pencil, Play, Plug, Trash2, UploadCloud } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import type { Service } from '@/api/client'
 import { Badge, Button, Card, CardContent } from '@/components/ui'
 import Modal from '@/components/modal'
 import { PlatformIcon } from '@/components/platform-icon'
+import { relativeFutureTime } from '@/components/ingestion/schedule-helpers'
 import { useToast } from '@/hooks/use-toast'
 import { statusBadgeClass } from '@/lib/badges'
 import { formatDateTime, relativeTime } from '@/lib/utils'
@@ -22,6 +23,7 @@ export function ServicesTab({
   onChanged,
   onUpload,
   onShowRuns,
+  onManageSchedule,
 }: {
   services: Service[]
   isLoading: boolean
@@ -30,6 +32,7 @@ export function ServicesTab({
   onChanged: () => void
   onUpload: (s: Service) => void
   onShowRuns: () => void
+  onManageSchedule: (s: Service) => void
 }) {
   const toast = useToast()
   const queryClient = useQueryClient()
@@ -84,6 +87,7 @@ export function ServicesTab({
                   <th className="px-4 py-2.5 font-medium">Platform</th>
                   <th className="px-4 py-2.5 font-medium">Target</th>
                   <th className="px-4 py-2.5 font-medium">Status</th>
+                  <th className="px-4 py-2.5 font-medium">Schedule</th>
                   <th className="px-4 py-2.5 text-right font-medium">Assets</th>
                   <th className="px-4 py-2.5 font-medium">Last Test</th>
                   <th className="px-4 py-2.5 font-medium">Last Run</th>
@@ -91,10 +95,10 @@ export function ServicesTab({
                 </tr>
               </thead>
               <tbody>
-                {isLoading && <tr><td colSpan={8} className="px-4 py-8 text-center text-slate-500">Loading services…</td></tr>}
+                {isLoading && <tr><td colSpan={9} className="px-4 py-8 text-center text-slate-500">Loading services…</td></tr>}
                 {!isLoading && services.length === 0 && (
                   <tr>
-                    <td colSpan={8} className="px-4 py-12 text-center">
+                    <td colSpan={9} className="px-4 py-12 text-center">
                       <div className="text-sm font-medium text-slate-600 dark:text-slate-300">No services yet</div>
                       <div className="mt-1 text-xs text-slate-500">Click “+ Add Service” to register a Snowflake or dbt connector.</div>
                     </td>
@@ -125,6 +129,39 @@ export function ServicesTab({
                       <Badge variant="palette" className={s.is_enabled ? statusBadgeClass('enabled') : statusBadgeClass('disabled')}>
                         {s.is_enabled ? 'enabled' : 'disabled'}
                       </Badge>
+                    </td>
+                    <td className="px-4 py-3">
+                      {s.platform === 'snowflake' ? (
+                        (s.active_schedule_count ?? 0) > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() => onManageSchedule(s)}
+                            className="flex flex-col items-start gap-0.5 text-left transition-colors hover:text-emerald-700 dark:hover:text-emerald-400"
+                            title={s.next_scheduled_run_at ? `Next run: ${formatDateTime(s.next_scheduled_run_at)}` : 'View schedules'}
+                          >
+                            <span className="inline-flex items-center gap-1 text-xs font-medium text-emerald-700 dark:text-emerald-400">
+                              <CalendarClock className="h-3.5 w-3.5" />
+                              {s.active_schedule_count} active
+                            </span>
+                            {s.next_scheduled_run_at && (
+                              <span className="text-[10px] text-slate-400">
+                                {relativeFutureTime(s.next_scheduled_run_at)}
+                              </span>
+                            )}
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={() => onManageSchedule(s)}
+                            className="inline-flex items-center gap-1 text-xs text-slate-400 transition-colors hover:text-emerald-700 dark:hover:text-emerald-400"
+                          >
+                            <CalendarClock className="h-3.5 w-3.5" />
+                            <span>Manual</span>
+                          </button>
+                        )
+                      ) : (
+                        <span className="text-xs text-slate-400">—</span>
+                      )}
                     </td>
                     <td className="px-4 py-3 text-right tabular-nums">{s.asset_count}</td>
                     <td className="px-4 py-3">

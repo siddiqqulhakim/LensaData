@@ -22,6 +22,8 @@ type Config struct {
 	IngestionServiceToken string
 	IngestionWorkerURL    string
 	UploadsDir            string
+	SchedulerEnabled      bool
+	SchedulerPollInterval time.Duration
 
 	// Auth / OIDC (M4)
 	AuthMode           string
@@ -36,6 +38,7 @@ type Config struct {
 	OIDCNameClaim      string
 	OIDCGroupsClaim    string
 	OIDCAllowedDomains []string
+	OIDCAllowedTenants []string
 }
 
 // Load reads and validates configuration from the environment.
@@ -67,6 +70,7 @@ func Load() (*Config, error) {
 		OIDCNameClaim:         strings.TrimSpace(envOr("OIDC_NAME_CLAIM", "name")),
 		OIDCGroupsClaim:       strings.TrimSpace(os.Getenv("OIDC_GROUPS_CLAIM")),
 		OIDCAllowedDomains:    parseCSV(os.Getenv("OIDC_ALLOWED_DOMAINS")),
+		OIDCAllowedTenants:    parseCSV(os.Getenv("OIDC_ALLOWED_TENANTS")),
 	}
 
 	ttlHours := envOr("SESSION_TTL_HOURS", "24")
@@ -78,6 +82,16 @@ func Load() (*Config, error) {
 
 	secure := strings.ToLower(envOr("COOKIE_SECURE", "false"))
 	cfg.CookieSecure = secure == "true" || secure == "1"
+
+	schedEnabled := strings.ToLower(envOr("SCHEDULER_ENABLED", "true"))
+	cfg.SchedulerEnabled = schedEnabled != "false" && schedEnabled != "0"
+
+	pollRaw := strings.TrimSpace(envOr("SCHEDULER_POLL_INTERVAL", "15s"))
+	pollDur, err := time.ParseDuration(pollRaw)
+	if err != nil || pollDur < time.Second {
+		return nil, fmt.Errorf("invalid SCHEDULER_POLL_INTERVAL: %q", pollRaw)
+	}
+	cfg.SchedulerPollInterval = pollDur
 
 	if cfg.DatabaseURL == "" {
 		user := envOr("POSTGRES_USER", "lensadata")
@@ -133,6 +147,9 @@ func (c *Config) ValidateAuth() error {
 			if err := validateHTTPURL("OIDC_LOGOUT_URL", c.OIDCLogoutURL); err != nil {
 				return err
 			}
+		}
+		if isMultiTenantEntraIssuer(c.OIDCIssuer) && len(c.OIDCAllowedTenants) == 0 && len(c.OIDCAllowedDomains) == 0 {
+			return fmt.Errorf("multi-tenant OIDC_ISSUER (%q) requires OIDC_ALLOWED_TENANTS or OIDC_ALLOWED_DOMAINS to be set", c.OIDCIssuer)
 		}
 	}
 	return nil
@@ -192,6 +209,29 @@ func validateHTTPURL(name, raw string) error {
 		return fmt.Errorf("%s must be a valid http(s) URL: %q", name, raw)
 	}
 	return nil
+}
+
+// isMultiTenantEntraIssuer reports whether raw points at a multi-tenant Microsoft Entra ID
+// endpoint (/organizations/v2.0, /common/v2.0, or /consumers/v2.0).
+func isMultiTenantEntraIssuer(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	if host != "login.microsoftonline.com" && host != "login.microsoftonline.us" && host != "login.chinacloudapi.cn" {
+		return false
+	}
+	parts := strings.Split(strings.Trim(strings.ToLower(u.Path), "/"), "/")
+	if len(parts) == 0 {
+		return false
+	}
+	switch parts[0] {
+	case "organizations", "common", "consumers":
+		return true
+	default:
+		return false
+	}
 }
 
 func parseCSV(raw string) []string {

@@ -1998,6 +1998,139 @@ paths:
         '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
         '409': { $ref: '#/components/responses/Conflict' }
         '422': { $ref: '#/components/responses/ValidationError' }
+  /ingestion/schedules:
+    get:
+      tags: [Ingestion]
+      summary: List ingestion schedules
+      parameters:
+        - { name: service_id, in: query, schema: { type: string, format: uuid } }
+        - { name: is_enabled, in: query, schema: { type: boolean } }
+        - { name: limit, in: query, schema: { type: integer, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Schedules list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schedules, total, limit, offset]
+                properties:
+                  schedules:
+                    type: array
+                    items: { $ref: '#/components/schemas/IngestionSchedule' }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Ingestion]
+      summary: Create an ingestion schedule for a Snowflake service
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IngestionScheduleCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionSchedule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /ingestion/schedules/preview:
+    post:
+      tags: [Ingestion]
+      summary: Validate a cron expression and timezone and preview upcoming run times
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IngestionSchedulePreviewRequest' }
+      responses:
+        '200':
+          description: Preview result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionSchedulePreviewResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /ingestion/schedules/{id}:
+    get:
+      tags: [Ingestion]
+      summary: Get an ingestion schedule by ID
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Schedule detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionSchedule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    patch:
+      tags: [Ingestion]
+      summary: Update or enable/pause an ingestion schedule
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IngestionSchedulePatch' }
+      responses:
+        '200':
+          description: Updated schedule
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionSchedule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Ingestion]
+      summary: Delete an ingestion schedule
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /ingestion/schedules/{id}/trigger:
+    post:
+      tags: [Ingestion]
+      summary: Manually trigger a run for a schedule immediately
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '202':
+          description: Run queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceRunAccepted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
   /tag-groups:
     get:
       tags: [Tags]
@@ -3679,8 +3812,12 @@ components:
         service_id: { type: string, format: uuid, nullable: true }
         service_name: { type: string, nullable: true }
         service_platform: { type: string, nullable: true }
+        schedule_id: { type: string, format: uuid, nullable: true }
+        schedule_name: { type: string, nullable: true }
         uploaded_by: { type: string, format: uuid, nullable: true }
         uploaded_by_name: { type: string, nullable: true }
+        triggered_by: { type: string, format: uuid, nullable: true }
+        triggered_by_name: { type: string, nullable: true }
         assets_upserted: { type: integer }
         assets_enriched: { type: integer }
         assets_stale: { type: integer }
@@ -3714,6 +3851,8 @@ components:
         last_run_at: { type: string, format: date-time, nullable: true }
         last_run_status: { type: string, nullable: true }
         asset_count: { type: integer }
+        active_schedule_count: { type: integer }
+        next_scheduled_run_at: { type: string, format: date-time, nullable: true }
         credentials_configured:
           type: object
           additionalProperties: { type: boolean }
@@ -3738,6 +3877,84 @@ components:
         password: { type: string }
         private_key: { type: string, description: "PEM or base64-encoded PEM" }
         private_key_passphrase: { type: string }
+    IngestionSchedule:
+      type: object
+      required:
+        - id
+        - service_id
+        - service_name
+        - service_display_name
+        - service_platform
+        - service_is_enabled
+        - name
+        - description
+        - cron_expr
+        - timezone
+        - is_enabled
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        service_id: { type: string, format: uuid }
+        service_name: { type: string }
+        service_display_name: { type: string }
+        service_platform: { type: string }
+        service_is_enabled: { type: boolean }
+        name: { type: string }
+        description: { type: string }
+        cron_expr: { type: string }
+        timezone: { type: string }
+        is_enabled: { type: boolean }
+        next_run_at: { type: string, format: date-time, nullable: true }
+        last_run_at: { type: string, format: date-time, nullable: true }
+        last_run_id: { type: string, nullable: true }
+        last_run_status: { type: string, nullable: true }
+        last_skip_reason: { type: string, nullable: true }
+        last_skipped_at: { type: string, format: date-time, nullable: true }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        updated_by: { type: string, format: uuid, nullable: true }
+        updated_by_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    IngestionScheduleCreate:
+      type: object
+      required: [service_id, name, cron_expr]
+      properties:
+        service_id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        cron_expr: { type: string }
+        timezone: { type: string, default: Asia/Jakarta }
+        is_enabled: { type: boolean, default: true }
+    IngestionSchedulePatch:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        cron_expr: { type: string }
+        timezone: { type: string }
+        is_enabled: { type: boolean }
+    IngestionSchedulePreviewRequest:
+      type: object
+      required: [cron_expr]
+      properties:
+        cron_expr: { type: string }
+        timezone: { type: string, default: Asia/Jakarta }
+        count: { type: integer, default: 5 }
+    IngestionSchedulePreviewResponse:
+      type: object
+      required: [valid, normalized_cron, timezone, next_runs, next_runs_local]
+      properties:
+        valid: { type: boolean }
+        normalized_cron: { type: string }
+        timezone: { type: string }
+        next_runs:
+          type: array
+          items: { type: string, format: date-time }
+        next_runs_local:
+          type: array
+          items: { type: string }
     ServiceTestConfigRequest:
       type: object
       required: [connection_config]

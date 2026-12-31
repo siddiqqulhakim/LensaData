@@ -31,6 +31,10 @@ const (
 	maxOIDCResponseBytes   = 1 << 20 // 1 MiB
 )
 
+// ErrUnauthorizedTenant is returned when an ID Token's tenant ID (tid) is not
+// permitted by AllowedTenants.
+var ErrUnauthorizedTenant = errors.New("jwt tenant is not authorized")
+
 // OIDCConfig configures a provider-agnostic OIDC Authorization Code + PKCE client
 // compatible with Keycloak, Microsoft Entra ID, Google Identity, Okta, and
 // Snowflake-federated corporate IdPs.
@@ -44,6 +48,7 @@ type OIDCConfig struct {
 	NameClaim      string
 	GroupsClaim    string
 	AllowedDomains []string
+	AllowedTenants []string
 
 	HTTPClient      *http.Client
 	Now             func() time.Time
@@ -76,6 +81,7 @@ type IDTokenClaims struct {
 	Name          string
 	EmailVerified *bool
 	Groups        []string
+	TenantID      string
 	Issuer        string
 	Audience      []string
 	Nonce         string
@@ -200,6 +206,38 @@ func IsEmailDomainAllowed(email string, allowedDomains []string) bool {
 		}
 	}
 	return false
+}
+
+// IsTenantAllowed checks whether a Microsoft Entra ID tenant ID (tid) is permitted
+// by allowedTenants. An empty allowedTenants list permits any tenant.
+func IsTenantAllowed(tid string, allowedTenants []string) bool {
+	if len(allowedTenants) == 0 {
+		return true
+	}
+	t := strings.ToLower(strings.TrimSpace(tid))
+	if t == "" {
+		return false
+	}
+	for _, allowed := range allowedTenants {
+		a := strings.ToLower(strings.TrimSpace(allowed))
+		if a != "" && t == a {
+			return true
+		}
+	}
+	return false
+}
+
+func isValidTenantID(tid string) bool {
+	if tid == "" || len(tid) > 128 {
+		return false
+	}
+	for i := 0; i < len(tid); i++ {
+		ch := tid[i]
+		if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-') {
+			return false
+		}
+	}
+	return true
 }
 
 // Discovery fetches and caches the provider's /.well-known/openid-configuration document.
@@ -383,8 +421,27 @@ func (c *OIDCClient) VerifyIDToken(ctx context.Context, rawToken, expectedNonce 
 	}
 
 	iss := claimString(rawClaims, "iss")
-	if iss == "" || (iss != doc.Issuer && iss != c.cfg.Issuer) {
-		return nil, fmt.Errorf("jwt issuer mismatch: %q", iss)
+	tid := strings.TrimSpace(claimString(rawClaims, "tid"))
+	if strings.Contains(doc.Issuer, "{tenantid}") {
+		// Multi-tenant Microsoft Entra ID v2.0 discovery returns a template issuer:
+		// https://login.microsoftonline.com/{tenantid}/v2.0.
+		if len(c.cfg.AllowedTenants) == 0 && len(c.cfg.AllowedDomains) == 0 {
+			return nil, errors.New("multi-tenant oidc requires allowed_tenants or allowed_domains")
+		}
+		if !isValidTenantID(tid) {
+			return nil, errors.New("jwt missing or invalid tid claim for multi-tenant issuer")
+		}
+		expectedIss := strings.ReplaceAll(doc.Issuer, "{tenantid}", tid)
+		if iss == "" || iss != expectedIss {
+			return nil, fmt.Errorf("jwt issuer mismatch: %q", iss)
+		}
+	} else {
+		if iss == "" || (iss != doc.Issuer && iss != c.cfg.Issuer) {
+			return nil, fmt.Errorf("jwt issuer mismatch: %q", iss)
+		}
+	}
+	if !IsTenantAllowed(tid, c.cfg.AllowedTenants) {
+		return nil, fmt.Errorf("%w: %q", ErrUnauthorizedTenant, tid)
 	}
 
 	auds := claimStringSlice(rawClaims, "aud")
@@ -481,6 +538,7 @@ func (c *OIDCClient) VerifyIDToken(ctx context.Context, rawToken, expectedNonce 
 		Name:          name,
 		EmailVerified: emailVerified,
 		Groups:        groups,
+		TenantID:      tid,
 		Issuer:        iss,
 		Audience:      auds,
 		Nonce:         nonce,

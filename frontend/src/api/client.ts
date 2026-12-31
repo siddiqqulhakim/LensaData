@@ -325,6 +325,19 @@ export const api = {
       `/ingestion/runs/${encodeURIComponent(runId)}/retry`,
       { method: 'POST' },
     ),
+  ingestionSchedules: (p: { service_id?: string; is_enabled?: boolean; limit?: number; offset?: number } = {}) =>
+    request<{ schedules: IngestionSchedule[]; total: number; limit: number; offset: number }>(`/ingestion/schedules${toQuery({ ...p })}`),
+  ingestionSchedule: (id: string) => request<IngestionSchedule>(`/ingestion/schedules/${id}`),
+  ingestionScheduleCreate: (body: IngestionScheduleCreate) =>
+    request<IngestionSchedule>('/ingestion/schedules', { method: 'POST', body: JSON.stringify(body) }),
+  ingestionSchedulePatch: (id: string, body: IngestionSchedulePatch) =>
+    request<IngestionSchedule>(`/ingestion/schedules/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  ingestionScheduleDelete: (id: string) =>
+    request<{ deleted: boolean }>(`/ingestion/schedules/${id}`, { method: 'DELETE' }),
+  ingestionSchedulePreview: (body: IngestionSchedulePreviewRequest) =>
+    request<IngestionSchedulePreviewResponse>('/ingestion/schedules/preview', { method: 'POST', body: JSON.stringify(body) }),
+  ingestionScheduleTrigger: (id: string) =>
+    request<{ run_id: string; job_id: number; status: string }>(`/ingestion/schedules/${id}/trigger`, { method: 'POST' }),
   ingestionDbtUpload: async (form: FormData) => {
     const res = await fetch('/api/v1/ingestion/dbt/upload', { method: 'POST', credentials: 'include', body: form })
     const text = await res.text()
@@ -454,6 +467,11 @@ export type DomainPatch = Schema['DomainPatch']
 export type IngestionRun = Schema['IngestionRun']
 export type IngestionRunProgress = Schema['IngestionRunProgress']
 export type IngestionRunLog = Schema['IngestionRunLog']
+export type IngestionSchedule = Schema['IngestionSchedule']
+export type IngestionScheduleCreate = Schema['IngestionScheduleCreate']
+export type IngestionSchedulePatch = Schema['IngestionSchedulePatch']
+export type IngestionSchedulePreviewRequest = Schema['IngestionSchedulePreviewRequest']
+export type IngestionSchedulePreviewResponse = Schema['IngestionSchedulePreviewResponse']
 export type ServiceTestResult = {
   ok: boolean
   message: string

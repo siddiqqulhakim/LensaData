@@ -125,6 +125,19 @@ func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 	if err := client.Start(ctx); err != nil {
 		return nil, fmt.Errorf("start river worker: %w", err)
 	}
+	if cfg == nil || cfg.SchedulerEnabled {
+		pollInterval := defaultSchedulerPollInterval
+		if cfg != nil && cfg.SchedulerPollInterval > 0 {
+			pollInterval = cfg.SchedulerPollInterval
+		}
+		sched := &Scheduler{
+			Pool:         pool,
+			Client:       client,
+			Logger:       logger,
+			PollInterval: pollInterval,
+		}
+		go sched.Run(ctx)
+	}
 	if errCh != nil {
 		go func() {
 			<-client.Stopped()

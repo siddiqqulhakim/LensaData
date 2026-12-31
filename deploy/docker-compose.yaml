@@ -122,6 +122,8 @@ services:
       INGESTION_SERVICE_TOKEN: ${INGESTION_SERVICE_TOKEN:?INGESTION_SERVICE_TOKEN is required}
       INGESTION_WORKER_URL: ${INGESTION_WORKER_URL:-http://ingestion-worker:8090}
       SNOWFLAKE_JOB_TIMEOUT: ${SNOWFLAKE_JOB_TIMEOUT:-2h}
+      SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
+      SCHEDULER_POLL_INTERVAL: ${SCHEDULER_POLL_INTERVAL:-15s}
       UPLOADS_DIR: /data/uploads
     volumes:
       - lensadata_uploads:/data/uploads

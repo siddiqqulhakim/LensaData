@@ -68,6 +68,7 @@ func NukeAssetsTx(ctx context.Context, tx pgx.Tx, actorID uuid.UUID) (map[string
 		{"classifications", `DELETE FROM classifications`},
 		{"ingestion_run_logs", `DELETE FROM ingestion_run_logs`},
 		{"ingestion_runs", `DELETE FROM ingestion_runs`},
+		{"ingestion_schedules", `DELETE FROM ingestion_schedules`},
 		{"auth_oauth_states", `DELETE FROM auth_oauth_states`},
 	} {
 		if err := exec(q.name, q.sql); err != nil {
