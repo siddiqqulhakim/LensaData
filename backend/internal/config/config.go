@@ -38,7 +38,6 @@ type Config struct {
 	OIDCNameClaim      string
 	OIDCGroupsClaim    string
 	OIDCAllowedDomains []string
-	OIDCAllowedTenants []string
 }
 
 // Load reads and validates configuration from the environment.
@@ -70,7 +69,6 @@ func Load() (*Config, error) {
 		OIDCNameClaim:         strings.TrimSpace(envOr("OIDC_NAME_CLAIM", "name")),
 		OIDCGroupsClaim:       strings.TrimSpace(os.Getenv("OIDC_GROUPS_CLAIM")),
 		OIDCAllowedDomains:    parseCSV(os.Getenv("OIDC_ALLOWED_DOMAINS")),
-		OIDCAllowedTenants:    parseCSV(os.Getenv("OIDC_ALLOWED_TENANTS")),
 	}
 
 	ttlHours := envOr("SESSION_TTL_HOURS", "24")
@@ -148,9 +146,6 @@ func (c *Config) ValidateAuth() error {
 				return err
 			}
 		}
-		if isMultiTenantEntraIssuer(c.OIDCIssuer) && len(c.OIDCAllowedTenants) == 0 && len(c.OIDCAllowedDomains) == 0 {
-			return fmt.Errorf("multi-tenant OIDC_ISSUER (%q) requires OIDC_ALLOWED_TENANTS or OIDC_ALLOWED_DOMAINS to be set", c.OIDCIssuer)
-		}
 	}
 	return nil
 }
@@ -209,29 +204,6 @@ func validateHTTPURL(name, raw string) error {
 		return fmt.Errorf("%s must be a valid http(s) URL: %q", name, raw)
 	}
 	return nil
-}
-
-// isMultiTenantEntraIssuer reports whether raw points at a multi-tenant Microsoft Entra ID
-// endpoint (/organizations/v2.0, /common/v2.0, or /consumers/v2.0).
-func isMultiTenantEntraIssuer(raw string) bool {
-	u, err := url.Parse(strings.TrimSpace(raw))
-	if err != nil {
-		return false
-	}
-	host := strings.ToLower(u.Hostname())
-	if host != "login.microsoftonline.com" && host != "login.microsoftonline.us" && host != "login.chinacloudapi.cn" {
-		return false
-	}
-	parts := strings.Split(strings.Trim(strings.ToLower(u.Path), "/"), "/")
-	if len(parts) == 0 {
-		return false
-	}
-	switch parts[0] {
-	case "organizations", "common", "consumers":
-		return true
-	default:
-		return false
-	}
 }
 
 func parseCSV(raw string) []string {

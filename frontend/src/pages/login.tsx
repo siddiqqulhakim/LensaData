@@ -10,7 +10,6 @@ const OIDC_ERROR_MESSAGES: Record<string, string> = {
   invalid_state: 'Your sign-in session expired or was already used. Please try signing in again.',
   token_invalid: 'Could not verify your identity token with the SSO provider. Please try again or contact your administrator.',
   unauthorized_domain: 'Your email domain is not authorized to access this LensaData workspace.',
-  unauthorized_tenant: 'Your organization tenant is not authorized to access this LensaData workspace.',
   inactive_user: 'Your user account is currently inactive. Contact an administrator to restore access.',
   account_conflict: 'Your SSO account conflicts with an existing placeholder or linked record. Contact an administrator.',
   idp_error: 'The identity provider declined or could not complete the sign-in request.',

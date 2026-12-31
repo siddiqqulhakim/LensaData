@@ -72,7 +72,6 @@ func NewServer(d Deps) *Server {
 			NameClaim:      d.Config.OIDCNameClaim,
 			GroupsClaim:    d.Config.OIDCGroupsClaim,
 			AllowedDomains: d.Config.OIDCAllowedDomains,
-			AllowedTenants: d.Config.OIDCAllowedTenants,
 		})
 	}
 	return &Server{
