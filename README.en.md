@@ -132,9 +132,22 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 
 - [ ] Replace all default secrets in `.env` (`POSTGRES_PASSWORD`, `SESSION_SECRET` ≥ 32 random chars, `INGESTION_SERVICE_TOKEN`).
 - [ ] Set `APP_ENV=production` so dev login automatically fails closed (`404`).
-- [ ] Configure real **OIDC/SSO** authentication and disable/remove seeded demo users before going live.
-- [ ] Set `COOKIE_SECURE=true`, `INGESTION_DEBUG_SQL=0`, and serve behind HTTPS/TLS.
+- [ ] Configure real **OIDC/SSO** authentication (`AUTH_MODE=oidc`), ensure your SSO admin account has the global `admin` role, configure a *Default Role* if needed, and disable/remove seeded demo users before going live.
+- [ ] Set `COOKIE_SECURE=true`, `INGESTION_DEBUG_SQL=0`, `DBT_AUTO_INGEST=false` (to avoid re-ingesting bundled demo fixtures), and serve behind HTTPS/TLS.
 - [ ] Keep `postgres` and `api` ports internal-only and manage secrets through a secret manager.
+
+### Optional: Go Live via Cloudflare Tunnel (No Port Forwarding)
+
+To expose LensaData securely over HTTPS through a Cloudflare domain (e.g., from an internal VM or local host without a public IP), use the [deploy/docker-compose.tunnel.yaml](deploy/docker-compose.tunnel.yaml) override:
+
+1. Create a tunnel in **Cloudflare Zero Trust → Networks → Tunnels** and point its **Public Hostname** to service `HTTP` with URL `frontend:80`.
+2. Set `CLOUDFLARE_TUNNEL_TOKEN` in `.env` (along with `COOKIE_SECURE=true` and `OIDC_REDIRECT_URI=https://<your-domain>/api/v1/auth/callback`).
+3. Start the stack with the `cloudflared` container:
+   ```bash
+   docker compose -f deploy/docker-compose.yaml -f deploy/docker-compose.tunnel.yaml --env-file .env up -d --build
+   ```
+
+> **Security tip:** Enable **Cloudflare Access** in front of the domain to restrict access to authorized corporate emails. Note that Cloudflare's Free plan enforces a 100 MB per-request upload limit.
 
 ---
 

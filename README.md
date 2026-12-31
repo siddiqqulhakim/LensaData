@@ -132,9 +132,22 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 
 - [ ] Ganti seluruh kredensial default di `.env` (`POSTGRES_PASSWORD`, `SESSION_SECRET` minimal 32 karakter acak, `INGESTION_SERVICE_TOKEN`).
 - [ ] Ubah `APP_ENV=production` agar login demo otomatis nonaktif (`404`).
-- [ ] Aktifkan autentikasi **OIDC/SSO** sebelum digunakan secara luas dan hapus/nonaktifkan akun demo.
-- [ ] Aktifkan `COOKIE_SECURE=true`, set `INGESTION_DEBUG_SQL=0`, dan jalankan di balik HTTPS/TLS.
+- [ ] Aktifkan autentikasi **OIDC/SSO** (`AUTH_MODE=oidc`) sebelum digunakan secara luas, pastikan akun admin SSO sudah diberi role `admin`, atur *Default Role* jika diperlukan, dan hapus/nonaktifkan akun demo.
+- [ ] Aktifkan `COOKIE_SECURE=true`, set `INGESTION_DEBUG_SQL=0`, set `DBT_AUTO_INGEST=false` (agar fixture demo tidak otomatis ter-ingest), dan jalankan di balik HTTPS/TLS.
 - [ ] Batasi ekspos port `postgres` dan `api` hanya di jaringan internal; simpan rahasia di *secret manager*.
+
+### Opsional: Go-Live via Cloudflare Tunnel (Tanpa Port Forwarding)
+
+Jika Anda ingin mengekspos LensaData secara aman lewat domain Cloudflare (misalnya dari VM internal atau server lokal tanpa IP publik), gunakan compose override [deploy/docker-compose.tunnel.yaml](deploy/docker-compose.tunnel.yaml):
+
+1. Buat tunnel di **Cloudflare Zero Trust → Networks → Tunnels**, lalu arahkan **Public Hostname** ke service `HTTP` dengan URL `frontend:80`.
+2. Isi `CLOUDFLARE_TUNNEL_TOKEN` di `.env` (dan pastikan `COOKIE_SECURE=true` serta `OIDC_REDIRECT_URI=https://<domain-anda>/api/v1/auth/callback`).
+3. Jalankan stack beserta container `cloudflared`:
+   ```bash
+   docker compose -f deploy/docker-compose.yaml -f deploy/docker-compose.tunnel.yaml --env-file .env up -d --build
+   ```
+
+> **Tip keamanan:** Aktifkan **Cloudflare Access** di depan domain LensaData untuk membatasi akses hanya ke email/organisasi yang diizinkan. Perhatikan pula batas upload paket Cloudflare Free (100 MB/request).
 
 ---
 

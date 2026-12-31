@@ -94,6 +94,7 @@ worker/
   tests/                                    # pytest unit/mock tests + dbt_target & query_history fixtures
 
 deploy/docker-compose.yaml                  # canonical compose (always pass --env-file .env)
+deploy/docker-compose.tunnel.yaml           # optional Cloudflare Tunnel (`cloudflared`) override -> frontend:80
 .github/workflows/ci.yml                    # triggers on master/main/develop + PRs
 ```
 
@@ -173,6 +174,9 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 ```bash
 docker compose -f deploy/docker-compose.yaml --env-file .env up -d --build
 docker compose -f deploy/docker-compose.yaml --env-file .env ps
+
+# Optional: include Cloudflare Tunnel (`cloudflared` -> frontend:80; requires CLOUDFLARE_TUNNEL_TOKEN in .env)
+docker compose -f deploy/docker-compose.yaml -f deploy/docker-compose.tunnel.yaml --env-file .env up -d --build
 ```
 
 ### Tests & Checks
