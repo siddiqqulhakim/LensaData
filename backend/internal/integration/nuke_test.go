@@ -47,6 +47,11 @@ func TestNukeAssetsTx_Rollback(t *testing.T) {
 		firstKey(prefix), prefix+"dom"); err != nil {
 		t.Fatalf("seed asset: %v", err)
 	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO auth_oauth_states (state, nonce, code_verifier, return_to, expires_at)
+		VALUES ('test-nuke-state', 'test-nonce', 'test-verifier', '/', now() + interval '10 minutes')`); err != nil {
+		t.Fatalf("seed auth_oauth_states: %v", err)
+	}
 
 	// Call the same function the handler uses, inside our rolled-back transaction.
 	actor, perr := uuid.Parse(adminID)
@@ -65,7 +70,7 @@ func TestNukeAssetsTx_Rollback(t *testing.T) {
 		"quality_assertions", "dq_current_score", "asset_profiles", "tag_assignments", "tags", "tag_groups",
 		"classifications", "asset_classifications", "business_glossary_terms", "asset_glossary_links",
 		"approval_requests", "approval_steps", "services", "ingestion_runs", "ingestion_run_logs",
-		"audit_logs", "river_job", "domains",
+		"auth_oauth_states", "audit_logs", "river_job", "domains",
 	} {
 		if n := count(`SELECT count(*) FROM ` + table); n != 0 {
 			t.Fatalf("%s has %d rows after nuke, want 0", table, n)

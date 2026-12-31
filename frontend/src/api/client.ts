@@ -7,6 +7,8 @@ export type AdminUser = Schema['AdminUser']
 export type AdminRole = Schema['AdminRole']
 export type AdminPermission = Schema['AdminPermission']
 export type DevLoginUser = Schema['DevLoginUser']
+export type AuthProvidersResponse = Schema['AuthProvidersResponse']
+export type LogoutResponse = Schema['LogoutResponse']
 export type PingJobResponse = Schema['PingJobResponse']
 export type ErrorEnvelope = Schema['ErrorEnvelope']
 export type CatalogAssetListResponse = Schema['CatalogAssetListResponse']
@@ -175,10 +177,15 @@ function toQuery(params: Record<string, string | number | boolean | undefined>):
 
 export const api = {
   me: () => request<MeResponse>('/me'),
-  devLoginUsers: () => request<{ users: DevLoginUser[] }>('/auth/login'),
+  authProviders: () => request<AuthProvidersResponse>('/auth/providers'),
+  devUsers: () => request<{ users: DevLoginUser[] }>('/auth/dev-users'),
+  devLoginUsers: () => request<{ users: DevLoginUser[] }>('/auth/dev-users'),
   devLogin: (email: string) =>
     request<MeResponse>('/auth/dev-login', { method: 'POST', body: JSON.stringify({ email }) }),
-  logout: () => request<void>('/auth/logout', { method: 'POST' }),
+  logout: async (): Promise<LogoutResponse> => {
+    const res = await request<LogoutResponse | undefined>('/auth/logout', { method: 'POST' })
+    return res ?? { ok: true }
+  },
   adminOverview: () => request<AdminOverview>('/admin/overview'),
   adminNuke: (confirm: string) =>
     request<{ ok: boolean; deleted: Record<string, number>; kept: Record<string, unknown> }>('/admin/nuke', {

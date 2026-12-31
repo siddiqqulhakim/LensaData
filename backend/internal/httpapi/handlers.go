@@ -24,6 +24,7 @@ type Server struct {
 	pool                *database.Pool
 	signer              *auth.Signer
 	loader              *auth.Loader
+	oidcClient          *auth.OIDCClient
 	logger              *slog.Logger
 	httpClient          *http.Client
 	secretsKey          []byte
@@ -46,6 +47,7 @@ type Deps struct {
 	Pool        *database.Pool
 	Signer      *auth.Signer
 	Loader      *auth.Loader
+	OIDCClient  *auth.OIDCClient
 	Logger      *slog.Logger
 	PingEnqueue func(ctx context.Context, userID uuid.UUID) (PingResult, error)
 	DbtUploadEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
@@ -58,11 +60,26 @@ func NewServer(d Deps) *Server {
 	if d.Config != nil && d.Config.SessionSecret != "" {
 		secKey = secrets.DeriveKey(d.Config.SessionSecret)
 	}
+	oidcClient := d.OIDCClient
+	if oidcClient == nil && d.Config != nil && d.Config.OIDCAuthEnabled() {
+		oidcClient = auth.NewOIDCClient(auth.OIDCConfig{
+			Issuer:         d.Config.OIDCIssuer,
+			ClientID:       d.Config.OIDCClientID,
+			ClientSecret:   d.Config.OIDCClientSecret,
+			RedirectURI:    d.Config.OIDCRedirectURI,
+			Scopes:         d.Config.OIDCScopes,
+			EmailClaim:     d.Config.OIDCEmailClaim,
+			NameClaim:      d.Config.OIDCNameClaim,
+			GroupsClaim:    d.Config.OIDCGroupsClaim,
+			AllowedDomains: d.Config.OIDCAllowedDomains,
+		})
+	}
 	return &Server{
 		cfg:                 d.Config,
 		pool:                d.Pool,
 		signer:              d.Signer,
 		loader:              d.Loader,
+		oidcClient:          oidcClient,
 		logger:              d.Logger,
 		httpClient:          &http.Client{},
 		secretsKey:          secKey,
@@ -104,42 +121,12 @@ type devLoginUser struct {
 	Roles       []string `json:"roles"`
 }
 
-func (s *Server) handleDevLoginList(w http.ResponseWriter, r *http.Request) {
-	if !s.cfg.IsDev() {
-		WriteError(w, r, http.StatusNotFound, "not_found", "Dev login is disabled")
-		return
-	}
-	rows, err := s.pool.Queries.ListUsersWithRoles(r.Context())
-	if err != nil {
-		s.logger.Error("dev_login_list_failed", "request_id", RequestIDFromContext(r.Context()), "error", err)
-		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to list users")
-		return
-	}
-	users := make([]devLoginUser, 0, len(rows))
-	for _, row := range rows {
-		if !row.IsActive {
-			continue
-		}
-		roles := row.Roles
-		if roles == nil {
-			roles = []string{}
-		}
-		users = append(users, devLoginUser{
-			ID:          uuid.UUID(row.ID.Bytes).String(),
-			Email:       row.Email,
-			DisplayName: row.DisplayName,
-			Roles:       roles,
-		})
-	}
-	WriteJSON(w, http.StatusOK, map[string]any{"users": users})
-}
-
 type devLoginRequest struct {
 	Email string `json:"email"`
 }
 
 func (s *Server) handleDevLogin(w http.ResponseWriter, r *http.Request) {
-	if !s.cfg.IsDev() {
+	if !s.cfg.DevAuthEnabled() {
 		WriteError(w, r, http.StatusNotFound, "not_found", "Dev login is disabled")
 		return
 	}
@@ -161,15 +148,6 @@ func (s *Server) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 	auth.SetSessionCookie(w, token, s.cfg.SessionTTL, s.cfg.CookieSecure)
 	_, _ = s.pool.Queries.InsertAuditLog(r.Context(), insertAuditParams(nil, "auth.dev_login", "user", user.ID.String(), map[string]any{"email": user.Email}))
 	s.writeMe(w, r, user)
-}
-
-func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
-	WriteError(w, r, http.StatusNotFound, "not_found", "OIDC is not enabled in Fase 0")
-}
-
-func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
-	auth.ClearSessionCookie(w, s.cfg.CookieSecure)
-	w.WriteHeader(http.StatusNoContent)
 }
 
 // --- /me ---
@@ -269,10 +247,11 @@ func (s *Server) writeMe(w http.ResponseWriter, r *http.Request, user *auth.DBUs
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"is_dev": s.cfg.IsDev(),
 		"user": map[string]any{
-			"id":           user.ID.String(),
-			"email":        user.Email,
-			"display_name": user.DisplayName,
-			"is_active":    user.IsActive,
+			"id":            user.ID.String(),
+			"email":         user.Email,
+			"display_name":  user.DisplayName,
+			"is_active":     user.IsActive,
+			"auth_provider": user.AuthProvider,
 		},
 		"roles":              roles,
 		"permissions":        perms,

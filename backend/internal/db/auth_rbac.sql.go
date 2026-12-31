@@ -99,7 +99,7 @@ func (q *Queries) GetDomainPermissionsForUser(ctx context.Context, userID pgtype
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at
+SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at, auth_provider, last_login_at, idp_groups
 FROM users WHERE email = $1
 `
 
@@ -114,12 +114,15 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthProvider,
+		&i.LastLoginAt,
+		&i.IdpGroups,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at
+SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at, auth_provider, last_login_at, idp_groups
 FROM users WHERE id = $1
 `
 
@@ -134,6 +137,9 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 		&i.IsActive,
 		&i.CreatedAt,
 		&i.UpdatedAt,
+		&i.AuthProvider,
+		&i.LastLoginAt,
+		&i.IdpGroups,
 	)
 	return i, err
 }

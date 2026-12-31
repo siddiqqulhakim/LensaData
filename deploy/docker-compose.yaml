@@ -32,6 +32,10 @@ services:
         condition: service_healthy
     environment:
       APP_ENV: ${APP_ENV:-development}
+      AUTH_MODE: ${AUTH_MODE:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
       POSTGRES_USER: ${POSTGRES_USER:-lensadata}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}
       POSTGRES_DB: ${POSTGRES_DB:-lensadata}
@@ -65,6 +69,18 @@ services:
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      AUTH_MODE: ${AUTH_MODE:-}
+      OIDC_PROVIDER_NAME: ${OIDC_PROVIDER_NAME:-Snowflake SSO}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
+      OIDC_SCOPES: ${OIDC_SCOPES:-openid profile email}
+      OIDC_LOGOUT_URL: ${OIDC_LOGOUT_URL:-}
+      OIDC_EMAIL_CLAIM: ${OIDC_EMAIL_CLAIM:-email}
+      OIDC_NAME_CLAIM: ${OIDC_NAME_CLAIM:-name}
+      OIDC_GROUPS_CLAIM: ${OIDC_GROUPS_CLAIM:-}
+      OIDC_ALLOWED_DOMAINS: ${OIDC_ALLOWED_DOMAINS:-}
       INGESTION_SERVICE_TOKEN: ${INGESTION_SERVICE_TOKEN:?INGESTION_SERVICE_TOKEN is required}
       INGESTION_WORKER_URL: ${INGESTION_WORKER_URL:-http://ingestion-worker:8090}
       UPLOADS_DIR: /data/uploads
@@ -91,6 +107,10 @@ services:
         condition: service_completed_successfully
     environment:
       APP_ENV: ${APP_ENV:-development}
+      AUTH_MODE: ${AUTH_MODE:-}
+      OIDC_ISSUER: ${OIDC_ISSUER:-}
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-}
+      OIDC_REDIRECT_URI: ${OIDC_REDIRECT_URI:-}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       POSTGRES_USER: ${POSTGRES_USER:-lensadata}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}

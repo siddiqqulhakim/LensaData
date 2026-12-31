@@ -26,11 +26,12 @@ func NewLoader(pool *database.Pool) *Loader { return &Loader{pool: pool} }
 
 // DBUser wraps a user record with its authz subject data.
 type DBUser struct {
-	ID          uuid.UUID
-	Email       string
-	DisplayName string
-	IsActive    bool
-	Subject     authz.User
+	ID           uuid.UUID
+	Email        string
+	DisplayName  string
+	IsActive     bool
+	AuthProvider string
+	Subject      authz.User
 }
 
 // GetUserByID loads a user and constructs its authz.User (bindings + role permissions).
@@ -85,10 +86,11 @@ func (l *Loader) buildUser(ctx context.Context, row sqlcdb.User) (*DBUser, error
 	}
 
 	return &DBUser{
-		ID:          uid,
-		Email:       row.Email,
-		DisplayName: row.DisplayName,
-		IsActive:    row.IsActive,
+		ID:           uid,
+		Email:        row.Email,
+		DisplayName:  row.DisplayName,
+		IsActive:     row.IsActive,
+		AuthProvider: row.AuthProvider,
 		Subject: authz.User{
 			ID:              uid,
 			Email:           row.Email,

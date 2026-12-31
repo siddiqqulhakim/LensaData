@@ -1,7 +1,7 @@
 # MEMORY.md — LensaData Technical Handoff for AI Agents
 
 > **Purpose:** Durable, current-state technical reference for the LensaData repository. Read before modifying code.
-> **Current State (2026-12-31):** Fase 0–4F + Milestones M0–M3 complete, optimized, and modularized across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00024`).
+> **Current State (2026-12-31):** Fase 0–4F + Milestones M0–M4 complete, optimized, and modularized across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00025`).
 
 ---
 
@@ -109,7 +109,7 @@ deploy/docker-compose.yaml                  # canonical compose (always pass --e
 | `00008`–`00011` | Dynamic `domains` defaults/active, upload runs, 4-segment FQN `service_name` + enriched `quality_assertions`, `domain_source` + placeholder owners, column case dedupe |
 | `00012` | Unified tags (`tag_groups`, `tags`, `tag_assignments`) with system groups (`sensitivity`, `pii`, `dbt`, `general`) |
 | `00013`–`00020` | `services` registry, lowercase FQN, `manual_overrides`, `merge_asset_meta()`, `snowflake` tag group, `ingestion_run_logs`, `services.secrets_enc` (AES-256-GCM), stateful `progress`/`checkpoint_path`, tmp cleanup, `query_history_watermark`/`access_history_watermark` |
-| `00021`–`00024` | M0 (`asset_policies`, `asset_grants`, `is_secure`, `snowflake_owner_role`, `is_masked`), M1 (`asset_sample_data`, `asset_sample_queries`), M2 (`dq_current_score`), M3 (`data_products`, `data_product_assets`, `data_product_queries`) |
+| `00021`–`00025` | M0 (`asset_policies`, `asset_grants`, `is_secure`, `snowflake_owner_role`, `is_masked`), M1 (`asset_sample_data`, `asset_sample_queries`), M2 (`dq_current_score`), M3 (`data_products`, `data_product_assets`, `data_product_queries`), M4 (`auth_oauth_states`, `users.auth_provider`/`last_login_at`/`idp_groups`) |
 
 River queue tables (`river_job`, etc.) are migrated automatically by `rivermigrate` inside `cmd/migrate`.
 
@@ -118,7 +118,7 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 ## 4. Core Domain Rules & Invariants (CRITICAL)
 
 ### Auth & RBAC
-- **Fail-closed dev login**: `config.IsDev()` is true ONLY for exact `APP_ENV == "development"`. `GET /api/v1/auth/login` and `POST /api/v1/auth/dev-login` return `404` outside development; `GET /api/v1/auth/callback` always returns `404` (OIDC not yet implemented).
+- **Fail-closed auth & OIDC SSO (M4)**: `config.IsDev()` is true ONLY for exact `APP_ENV == "development"`. `AUTH_MODE` (`dev | oidc | both`) defaults to `dev` in development and `oidc` outside development; `ValidateAuth()` rejects `dev`/`both` outside development and fails fast if OIDC vars are missing. `GET /api/v1/auth/providers` drives `/login`; `GET /api/v1/auth/dev-users` & `POST /api/v1/auth/dev-login` return `404` when dev auth is disabled. `GET /api/v1/auth/login` starts PKCE S256 OIDC redirect when OIDC is enabled (or preserves legacy dev-users JSON in `AUTH_MODE=dev`); `GET /api/v1/auth/callback` consumes single-use `auth_oauth_states`, exchanges code (`client_secret_post` + PKCE), validates RS*/ES* ID Token via cached JWKS (compatible with Keycloak, Entra ID, Google), guards against `@placeholder.local` auto-merge, provisions new OIDC users with zero bindings, and sets session cookie; `POST /api/v1/auth/logout` returns `200 {ok, logout_url?}`. See `AMMAN_REQUIREMENTS/sso_setup_runbook.md`.
 - **Session cookie**: `lensadata_session` (`HttpOnly`, `SameSite=Lax`, HMAC-SHA256 signed with `SESSION_SECRET`, `Secure` when `COOKIE_SECURE=true`).
 - **Default-deny, zero hardcoded admin bypass**: user with no `user_role_bindings` gets `permissions: []` (`norole@lensadata.local`); admin access comes strictly from a binding to a role containing `admin:manage`.
 - **`authz.Can(user, perm, domainID)`**: `nil` = global bindings only; non-`nil` = union of global + domain bindings.
@@ -212,4 +212,4 @@ cmp -s api/ingestion-schema.json backend/internal/httpapi/schema/ingestion-schem
 5. **Uploads volume permissions**: Dockerfiles create `/data/uploads` owned by uid `10001` (`appuser`) before `USER appuser` so non-root containers can write uploads/checkpoints.
 6. **Frontend ESLint & performance**: keep `npm run lint` at **0 errors, 0 warnings** (keep non-component helpers/hooks out of `.tsx` component files); never add `key={location.pathname}` to `<main>` (breaks tab state on `/table/:fqn/:tab` and `/marketplace/:slug/:tab`); keep heavy views (`LineageFlowExplorer`, `QualityExplorer`, drawers, routes) lazy-loaded.
 7. **Nuke cleanup**: `NukeAssetsTx` (`backend/internal/httpapi/nuke.go`) must be updated whenever a new operational table is added in a migration.
-8. **Remaining roadmap items**: Real OIDC/SSO (`/auth/callback`) and fine-grained RBAC segregation.
+8. **Remaining roadmap items**: Fine-grained RBAC segregation (M5) and live IdP SSO cutover (see `AMMAN_REQUIREMENTS/sso_setup_runbook.md`).

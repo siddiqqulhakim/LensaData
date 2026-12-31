@@ -85,7 +85,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/auth/login": {
+    "/auth/providers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Discover enabled authentication providers (dev and/or OIDC SSO) */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Active auth provider configuration for rendering /login */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AuthProvidersResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/dev-users": {
         parameters: {
             query?: never;
             header?: never;
@@ -94,8 +130,8 @@ export interface paths {
         };
         /**
          * List available local (dev-mode) login users
-         * @description Hanya tersedia saat APP_ENV=development. Di environment lain
-         *     endpoint ini mengembalikan 404 (fail-closed).
+         * @description Hanya tersedia saat APP_ENV=development dan AUTH_MODE mengandung dev/both.
+         *     Di environment lain mengembalikan 404 (fail-closed).
          */
         get: {
             parameters: {
@@ -115,7 +151,67 @@ export interface paths {
                         "application/json": components["schemas"]["DevLoginUsersResponse"];
                     };
                 };
-                /** @description Dev login is disabled (APP_ENV != development) */
+                /** @description Dev login is disabled */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Start OIDC SSO login redirect (or list dev users when only dev auth is enabled)
+         * @description Saat AUTH_MODE mengandung oidc/both, membuat state+nonce+PKCE S256 di auth_oauth_states
+         *     dan melakukan redirect 302 ke authorization endpoint IdP.
+         *     Saat hanya dev auth aktif (AUTH_MODE=dev), mempertahankan perilaku lama (200 DevLoginUsersResponse).
+         */
+        get: {
+            parameters: {
+                query?: {
+                    /** @description Relative post-login redirect path (must start with single '/'). */
+                    return_to?: string;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description List of dev login users (only when AUTH_MODE=dev and APP_ENV=development) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DevLoginUsersResponse"];
+                    };
+                };
+                /** @description Redirect to OIDC identity provider authorization endpoint */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Login endpoint is disabled */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -145,7 +241,8 @@ export interface paths {
         put?: never;
         /**
          * Sign in as a dev user (sets signed session cookie)
-         * @description Hanya tersedia saat APP_ENV=development. Di environment lain 404 (fail-closed).
+         * @description Hanya tersedia saat APP_ENV=development dan AUTH_MODE mengandung dev/both.
+         *     Di environment lain 404 (fail-closed).
          */
         post: {
             parameters: {
@@ -178,7 +275,7 @@ export interface paths {
                         "application/json": components["schemas"]["ErrorEnvelope"];
                     };
                 };
-                /** @description Dev login is disabled (APP_ENV != development) */
+                /** @description Dev login is disabled */
                 404: {
                     headers: {
                         [name: string]: unknown;
@@ -202,18 +299,61 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** OIDC callback placeholder (not enabled in Fase 0) */
+        /**
+         * OIDC Authorization Code + PKCE callback
+         * @description Validates single-use state, exchanges authorization code + code_verifier,
+         *     verifies ID Token via JWKS, upserts user (without auto-merging @placeholder.local),
+         *     sets HttpOnly session cookie, and redirects to return_to.
+         */
         get: {
             parameters: {
-                query?: never;
+                query?: {
+                    code?: string;
+                    state?: string;
+                    error?: string;
+                };
                 header?: never;
                 path?: never;
                 cookie?: never;
             };
             requestBody?: never;
             responses: {
-                /** @description OIDC is not configured in Fase 0 */
+                /** @description Redirects to return_to on success or /login?error=<code> on failure */
+                302: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+                /** @description Invalid/replayed state or invalid ID token (when Accept: application/json) */
+                401: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+                /** @description Unauthorized email domain or inactive user (when Accept: application/json) */
+                403: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+                /** @description OIDC is not enabled */
                 404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+                /** @description Account conflict (e.g. @placeholder.local collision, when Accept: application/json) */
+                409: {
                     headers: {
                         [name: string]: unknown;
                     };
@@ -240,7 +380,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Clear session cookie */
+        /** Clear session cookie and optionally return IdP logout URL */
         post: {
             parameters: {
                 query?: never;
@@ -251,11 +391,13 @@ export interface paths {
             requestBody?: never;
             responses: {
                 /** @description Logged out */
-                204: {
+                200: {
                     headers: {
                         [name: string]: unknown;
                     };
-                    content?: never;
+                    content: {
+                        "application/json": components["schemas"]["LogoutResponse"];
+                    };
                 };
             };
         };
@@ -3925,6 +4067,15 @@ export interface components {
                 [key: string]: string;
             };
         };
+        AuthProvidersResponse: {
+            dev_enabled: boolean;
+            oidc_enabled: boolean;
+            oidc_provider_name: string;
+        };
+        LogoutResponse: {
+            ok: boolean;
+            logout_url?: string;
+        };
         DevLoginRequest: {
             /** Format: email */
             email: string;
@@ -3963,6 +4114,7 @@ export interface components {
                 email: string;
                 display_name: string;
                 is_active?: boolean;
+                auth_provider?: string;
             };
             roles: string[];
             permissions: string[];

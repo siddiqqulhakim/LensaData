@@ -140,6 +140,15 @@ type AuditLog struct {
 	CreatedAt    pgtype.Timestamptz `json:"created_at"`
 }
 
+type AuthOauthState struct {
+	State        string             `json:"state"`
+	Nonce        string             `json:"nonce"`
+	CodeVerifier string             `json:"code_verifier"`
+	ReturnTo     string             `json:"return_to"`
+	ExpiresAt    pgtype.Timestamptz `json:"expires_at"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+}
+
 type BusinessGlossaryTerm struct {
 	ID            pgtype.UUID        `json:"id"`
 	Slug          string             `json:"slug"`
@@ -483,13 +492,16 @@ type TmpAssetID struct {
 }
 
 type User struct {
-	ID          pgtype.UUID        `json:"id"`
-	Email       string             `json:"email"`
-	DisplayName string             `json:"display_name"`
-	OidcSubject pgtype.Text        `json:"oidc_subject"`
-	IsActive    bool               `json:"is_active"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	ID           pgtype.UUID        `json:"id"`
+	Email        string             `json:"email"`
+	DisplayName  string             `json:"display_name"`
+	OidcSubject  pgtype.Text        `json:"oidc_subject"`
+	IsActive     bool               `json:"is_active"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	AuthProvider string             `json:"auth_provider"`
+	LastLoginAt  pgtype.Timestamptz `json:"last_login_at"`
+	IdpGroups    []string           `json:"idp_groups"`
 }
 
 type UserRoleBinding struct {

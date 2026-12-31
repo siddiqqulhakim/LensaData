@@ -47,13 +47,25 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
-  /auth/login:
+  /auth/providers:
+    get:
+      tags: [Auth]
+      summary: Discover enabled authentication providers (dev and/or OIDC SSO)
+      security: []
+      responses:
+        '200':
+          description: Active auth provider configuration for rendering /login
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthProvidersResponse'
+  /auth/dev-users:
     get:
       tags: [Auth]
       summary: List available local (dev-mode) login users
       description: |
-        Hanya tersedia saat APP_ENV=development. Di environment lain
-        endpoint ini mengembalikan 404 (fail-closed).
+        Hanya tersedia saat APP_ENV=development dan AUTH_MODE mengandung dev/both.
+        Di environment lain mengembalikan 404 (fail-closed).
       security: []
       responses:
         '200':
@@ -63,7 +75,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/DevLoginUsersResponse'
         '404':
-          description: Dev login is disabled (APP_ENV != development)
+          description: Dev login is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/login:
+    get:
+      tags: [Auth]
+      summary: Start OIDC SSO login redirect (or list dev users when only dev auth is enabled)
+      description: |
+        Saat AUTH_MODE mengandung oidc/both, membuat state+nonce+PKCE S256 di auth_oauth_states
+        dan melakukan redirect 302 ke authorization endpoint IdP.
+        Saat hanya dev auth aktif (AUTH_MODE=dev), mempertahankan perilaku lama (200 DevLoginUsersResponse).
+      security: []
+      parameters:
+        - name: return_to
+          in: query
+          required: false
+          description: Relative post-login redirect path (must start with single '/').
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of dev login users (only when AUTH_MODE=dev and APP_ENV=development)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevLoginUsersResponse'
+        '302':
+          description: Redirect to OIDC identity provider authorization endpoint
+        '404':
+          description: Login endpoint is disabled
           content:
             application/json:
               schema:
@@ -73,7 +116,8 @@ paths:
       tags: [Auth]
       summary: Sign in as a dev user (sets signed session cookie)
       description: |
-        Hanya tersedia saat APP_ENV=development. Di environment lain 404 (fail-closed).
+        Hanya tersedia saat APP_ENV=development dan AUTH_MODE mengandung dev/both.
+        Di environment lain 404 (fail-closed).
       security: []
       requestBody:
         required: true
@@ -95,7 +139,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
         '404':
-          description: Dev login is disabled (APP_ENV != development)
+          description: Dev login is disabled
           content:
             application/json:
               schema:
@@ -103,11 +147,51 @@ paths:
   /auth/callback:
     get:
       tags: [Auth]
-      summary: OIDC callback placeholder (not enabled in Fase 0)
+      summary: OIDC Authorization Code + PKCE callback
+      description: |
+        Validates single-use state, exchanges authorization code + code_verifier,
+        verifies ID Token via JWKS, upserts user (without auto-merging @placeholder.local),
+        sets HttpOnly session cookie, and redirects to return_to.
       security: []
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
       responses:
+        '302':
+          description: Redirects to return_to on success or /login?error=<code> on failure
+        '401':
+          description: "Invalid/replayed state or invalid ID token (when Accept: application/json)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: "Unauthorized email domain or inactive user (when Accept: application/json)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
         '404':
-          description: OIDC is not configured in Fase 0
+          description: OIDC is not enabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: "Account conflict (e.g. @placeholder.local collision, when Accept: application/json)"
           content:
             application/json:
               schema:
@@ -115,11 +199,15 @@ paths:
   /auth/logout:
     post:
       tags: [Auth]
-      summary: Clear session cookie
+      summary: Clear session cookie and optionally return IdP logout URL
       security: []
       responses:
-        '204':
+        '200':
           description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogoutResponse'
   /me:
     get:
       tags: [Auth]
@@ -1944,6 +2032,24 @@ components:
           type: object
           additionalProperties:
             type: string
+    AuthProvidersResponse:
+      type: object
+      required: [dev_enabled, oidc_enabled, oidc_provider_name]
+      properties:
+        dev_enabled:
+          type: boolean
+        oidc_enabled:
+          type: boolean
+        oidc_provider_name:
+          type: string
+    LogoutResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        logout_url:
+          type: string
     DevLoginRequest:
       type: object
       required: [email]
@@ -2027,6 +2133,8 @@ components:
               type: string
             is_active:
               type: boolean
+            auth_provider:
+              type: string
         roles:
           type: array
           items:

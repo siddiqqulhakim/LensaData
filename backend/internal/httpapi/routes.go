@@ -15,7 +15,9 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 
 	r.Route("/api/v1", func(r chi.Router) {
 		r.Route("/auth", func(r chi.Router) {
-			r.Get("/login", s.handleDevLoginList)
+			r.Get("/providers", s.handleAuthProviders)
+			r.Get("/dev-users", s.handleDevUsersList)
+			r.Get("/login", s.handleAuthLogin)
 			r.Post("/dev-login", s.handleDevLogin)
 			r.Get("/callback", s.handleOIDCCallback)
 			r.Post("/logout", s.handleLogout)

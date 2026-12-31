@@ -1,9 +1,9 @@
 -- name: GetUserByID :one
-SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at
+SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at, auth_provider, last_login_at, idp_groups
 FROM users WHERE id = $1;
 
 -- name: GetUserByEmail :one
-SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at
+SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at, auth_provider, last_login_at, idp_groups
 FROM users WHERE email = $1;
 
 -- name: ListUsersWithRoles :many
