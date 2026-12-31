@@ -22,6 +22,7 @@ const MarketplacePage = lazy(() => import('@/pages/marketplace'))
 const MarketplaceDetailPage = lazy(() => import('@/pages/marketplace-detail'))
 const TagsPage = lazy(() => import('@/pages/tags'))
 const IngestionPage = lazy(() => import('@/pages/ingestion'))
+const DocsPage = lazy(() => import('@/pages/docs'))
 
 function RequireAuth({ children }: { children: ReactNode }) {
   const { me, isLoading } = useAuth()
@@ -102,6 +103,8 @@ export function App() {
           />
           <Route path="/settings/ingestion" element={<IngestionPage />} />
           <Route path="/ingestion" element={<Navigate to="/settings/ingestion" replace />} />
+          <Route path="/docs" element={<DocsPage />} />
+          <Route path="/docs/:slug" element={<DocsPage />} />
 
           <Route path="*" element={<NotFoundPage />} />
         </Route>

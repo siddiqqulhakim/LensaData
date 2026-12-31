@@ -2,6 +2,7 @@ import { Suspense, useEffect, useState } from 'react'
 import { NavLink, Outlet } from 'react-router-dom'
 import {
   BarChart3,
+  BookMarked,
   BookOpen,
   Compass,
   Database,
@@ -203,6 +204,20 @@ export function AppShell() {
             >
               <Settings className="h-4 w-4 shrink-0" />
               {!collapsed && <span>Settings</span>}
+            </NavLink>
+          </div>
+
+          <div className="pt-3">
+            {!collapsed && (
+              <div className="px-3 pb-1 text-[10px] font-semibold uppercase tracking-wider text-slate-400">Resources</div>
+            )}
+            <NavLink
+              to="/docs"
+              onClick={() => setMobileOpen(false)}
+              className={({ isActive }) => navLinkClass(isActive)}
+            >
+              <BookMarked className="h-4 w-4 shrink-0" />
+              {!collapsed && <span>Docs</span>}
             </NavLink>
           </div>
         </nav>

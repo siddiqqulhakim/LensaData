@@ -24,3 +24,6 @@ Thumbs.db
 .playwright-mcp/
 frontend/coverage/
 cookies.txt
+
+# Custom local requirements & prompts (never committed)
+.CUSTOM_REQUIREMENTS/
