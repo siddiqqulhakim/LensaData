@@ -41,6 +41,7 @@ class _StubAPI(BaseHTTPRequestHandler):
 @pytest.fixture()
 def servers(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("INGESTION_SERVICE_TOKEN", "tok-internal")
+    monkeypatch.setenv("DBT_ARTIFACTS_DIR", str(FIXTURE_DIR))
     import os
     schema = os.environ.get("INGESTION_SCHEMA_PATH") or str(Path(__file__).resolve().parents[2] / "api" / "ingestion-schema.json")
     monkeypatch.setenv("INGESTION_SCHEMA_PATH", schema)
@@ -75,6 +76,14 @@ def test_internal_endpoint_rejects_wrong_token(servers):
     assert status == 401
     status, _ = _post(url, {"run_id": "r1", "dir": str(FIXTURE_DIR)}, None)
     assert status == 401
+
+
+def test_internal_endpoint_rejects_outside_allowed_roots(servers, tmp_path):
+    url, _ = servers
+    status, body = _post(url, {"run_id": "r-escape", "dir": str(tmp_path)}, "tok-internal")
+    assert status == 403, body
+    status, body = _post(url, {"run_id": "r-trav", "dir": str(FIXTURE_DIR / ".." / "..")}, "tok-internal")
+    assert status == 403, body
 
 
 def test_internal_endpoint_processes_fixture(servers):

@@ -4,7 +4,7 @@
 #
 # In Cloudflare Zero Trust -> Networks -> Tunnels -> Public Hostname, point your domain to:
 #   Service Type: HTTP
-#   URL:          frontend:80
+#   URL:          frontend:8080
 
 services:
   cloudflared:

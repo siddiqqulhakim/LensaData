@@ -102,11 +102,15 @@ func (s *Server) handleAdminRoleCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	wantDefault := req.IsDefault != nil && *req.IsDefault
-	if wantDefault && name == "admin" {
-		WriteError(w, r, http.StatusConflict, "conflict", "The admin role cannot be set as the default role for new users")
+	perms := normalizePermCodes(req.Permissions)
+	if !callerHasAllGlobalPermissions(actor, perms) {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Cannot create a role with permissions exceeding your own")
 		return
 	}
-	perms := normalizePermCodes(req.Permissions)
+	if wantDefault && (name == "admin" || hasPrivilegedPermission(perms)) {
+		WriteError(w, r, http.StatusConflict, "conflict", "A privileged role cannot be set as the default role for new users")
+		return
+	}
 
 	ctx := r.Context()
 	if len(perms) > 0 {
@@ -243,14 +247,24 @@ func (s *Server) handleAdminRolePatch(w http.ResponseWriter, r *http.Request) {
 	if req.Description != nil {
 		nextDesc = strings.TrimSpace(*req.Description)
 	}
-	if req.IsDefault != nil && *req.IsDefault && existing.Name == "admin" {
-		WriteError(w, r, http.StatusConflict, "conflict", "The admin role cannot be set as the default role for new users")
+	curPerms, err := rolePermissionCodes(ctx, s.pool, existing.ID)
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load role permissions")
+		return
+	}
+	if !callerHasAllGlobalPermissions(actor, curPerms) || (existing.Name == "admin" && !callerHasAllGlobalPermissions(actor, []string{"admin:manage"})) {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Cannot modify a role with permissions exceeding your own")
 		return
 	}
 
 	var nextPerms []string
+	effectivePerms := curPerms
 	if req.Permissions != nil {
 		nextPerms = normalizePermCodes(*req.Permissions)
+		if !callerHasAllGlobalPermissions(actor, nextPerms) {
+			WriteError(w, r, http.StatusForbidden, "forbidden", "Cannot grant permissions exceeding your own")
+			return
+		}
 		if existing.Name == "admin" {
 			if !slices.Contains(nextPerms, "admin:manage") || !slices.Contains(nextPerms, "roles:manage") {
 				WriteError(w, r, http.StatusConflict, "conflict",
@@ -271,6 +285,15 @@ func (s *Server) handleAdminRolePatch(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		effectivePerms = nextPerms
+	}
+	effectiveDefault := existing.IsDefault
+	if req.IsDefault != nil {
+		effectiveDefault = *req.IsDefault
+	}
+	if effectiveDefault && (existing.Name == "admin" || hasPrivilegedPermission(effectivePerms)) {
+		WriteError(w, r, http.StatusConflict, "conflict", "A privileged role cannot be set as the default role for new users")
+		return
 	}
 
 	tx, err := s.pool.Begin(ctx)

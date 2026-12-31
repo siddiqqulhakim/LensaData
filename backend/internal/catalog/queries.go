@@ -245,9 +245,11 @@ func IngestQueriesBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventTy
 		if ierr != nil {
 			return IngestResult{}, ierr
 		}
-		run.ID = inserted.ID
-		run.Summary = inserted.Summary
-		run.Status = inserted.Status
+		run = sqlcdb.GetIngestionRunForUpdateRow{
+			ID:      inserted.ID,
+			Summary: inserted.Summary,
+			Status:  inserted.Status,
+		}
 	} else if run.SourceType == "query_history" {
 		if _, err := q.UpdateIngestionRun(ctx, sqlcdb.UpdateIngestionRunParams{
 			Status: "completed", AssetsUpserted: int32(uploaded), EdgesUpserted: int32(edges),

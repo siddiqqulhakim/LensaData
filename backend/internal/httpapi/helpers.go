@@ -20,6 +20,87 @@ import (
 
 var serviceNameRe = regexp.MustCompile(`^[a-z0-9_$-]+$`)
 
+// privilegedAdminPermissions are administrative capabilities that must never be
+// attached to the default role for newly provisioned SSO users, and cannot be
+// delegated by callers who do not hold admin:manage.
+var privilegedAdminPermissions = map[string]bool{
+	"admin:manage":    true,
+	"system:nuke":     true,
+	"users:manage":    true,
+	"roles:manage":    true,
+	"domains:manage":  true,
+	"services:manage": true,
+}
+
+func hasPrivilegedPermission(perms []string) bool {
+	for _, p := range perms {
+		if privilegedAdminPermissions[p] {
+			return true
+		}
+	}
+	return false
+}
+
+// callerHasAllGlobalPermissions reports whether actor holds admin:manage or
+// possesses every permission in perms at global scope.
+func callerHasAllGlobalPermissions(actor *auth.DBUser, perms []string) bool {
+	if actor == nil {
+		return false
+	}
+	if authz.Can(actor.Subject, "admin:manage", nil) {
+		return true
+	}
+	for _, p := range perms {
+		if !authz.Can(actor.Subject, p, nil) {
+			return false
+		}
+	}
+	return true
+}
+
+// rolePermissionCodes loads all permission codes attached to roleID using the
+// provided queryable (pool or transaction).
+func rolePermissionCodes(ctx context.Context, dbtx sqlcdb.DBTX, roleID pgtype.UUID) ([]string, error) {
+	rows, err := dbtx.Query(ctx, `
+		SELECT p.code
+		FROM role_permissions rp
+		JOIN permissions p ON p.id = rp.permission_id
+		WHERE rp.role_id = $1`, roleID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var code string
+		if err := rows.Scan(&code); err != nil {
+			return nil, err
+		}
+		out = append(out, code)
+	}
+	return out, rows.Err()
+}
+
+// ensureCanAssignRole enforces privilege containment: a caller without
+// admin:manage cannot grant the admin role or any role containing permissions
+// the caller does not globally possess.
+func ensureCanAssignRole(ctx context.Context, dbtx sqlcdb.DBTX, actor *auth.DBUser, roleName string, roleID pgtype.UUID) bool {
+	if actor == nil {
+		return false
+	}
+	if authz.Can(actor.Subject, "admin:manage", nil) {
+		return true
+	}
+	if roleName == "admin" {
+		return false
+	}
+	perms, err := rolePermissionCodes(ctx, dbtx, roleID)
+	if err != nil {
+		return false
+	}
+	return callerHasAllGlobalPermissions(actor, perms)
+}
+
 // verifyServiceToken validates an Authorization: Bearer <token> header in constant time.
 func verifyServiceToken(r *http.Request, expected string) bool {
 	if expected == "" {

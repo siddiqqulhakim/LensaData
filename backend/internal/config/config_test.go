@@ -28,7 +28,7 @@ func TestValidateAuth_FailClosedAndFailFast(t *testing.T) {
 		return &Config{
 			AppEnv:          appEnv,
 			AuthMode:        mode,
-			OIDCIssuer:      "https://idp.example.com/realms/amman",
+			OIDCIssuer:      "https://idp.example.com/realms/demo",
 			OIDCClientID:    "lensadata-web",
 			OIDCRedirectURI: "https://lensadata.example.com/api/v1/auth/callback",
 		}

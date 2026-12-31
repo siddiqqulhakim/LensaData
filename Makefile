@@ -1,6 +1,6 @@
 COMPOSE := docker compose -f deploy/docker-compose.yaml --env-file .env
 
-.PHONY: help env up down logs ps migrate reset-db seed test test-backend test-frontend test-worker sqlc
+.PHONY: help env up down logs ps migrate reset-db seed test test-backend test-frontend test-worker sqlc security-scan security-dast
 
 help:
 	@echo "LensaData — Docker targets"
@@ -17,6 +17,8 @@ help:
 	@echo "  make test-worker    pytest in Docker"
 	@echo "  make test-frontend  eslint + tsc + vite build in Docker"
 	@echo "  make sqlc           Regenerate Go code from SQL (requires local sqlc)"
+	@echo "  make security-scan  Run free static security scans (gitleaks, semgrep, trivy)"
+	@echo "  make security-dast  Run OWASP ZAP (OpenAPI) + Nuclei against local stack"
 
 env:
 	@if [ ! -f .env ]; then cp .env.example .env && echo "Created .env from .env.example"; else echo ".env exists"; fi
@@ -71,3 +73,26 @@ test-frontend:
 	docker run --rm lensadata-frontend-test sh -c "npm run lint && npx tsc --noEmit && npm run build"
 
 test: test-backend test-worker test-frontend
+
+# --- Security ($0 Docker baseline; see docs/SECURITY_TESTING.md) ---
+
+security-scan:
+	mkdir -p security-reports
+	docker run --rm -v "$$(pwd):/repo:ro" -v "$$(pwd)/security-reports:/reports" \
+		zricethezav/gitleaks:latest detect --source=/repo --report-format=json --report-path=/reports/gitleaks.json
+	docker run --rm -v "$$(pwd):/src:ro" -v "$$(pwd)/security-reports:/reports" \
+		semgrep/semgrep:latest semgrep scan /src --config p/default --config p/golang --config p/python --config p/typescript --config p/react --config p/dockerfile --config p/secrets --metrics=off --json-output=/reports/semgrep.json
+	docker run --rm -v "$$(pwd):/repo:ro" -v "$$(pwd)/security-reports:/reports" \
+		aquasec/trivy:latest fs /repo --scanners vuln,misconfig,secret --severity MEDIUM,HIGH,CRITICAL --ignore-unfixed --format json --output /reports/trivy-fs.json
+
+security-dast:
+	mkdir -p security-reports
+	docker run --rm --add-host=host.docker.internal:host-gateway \
+		-v "$$(pwd)/api:/zap/wrk/api:ro" -v "$$(pwd)/security-reports:/zap/wrk/reports" \
+		ghcr.io/zaproxy/zaproxy:stable zap-api-scan.py \
+		-t /zap/wrk/api/openapi.yaml -f openapi -O http://host.docker.internal:8080 \
+		-r /zap/wrk/reports/zap-api-report.html -J /zap/wrk/reports/zap-api-report.json
+	docker run --rm --add-host=host.docker.internal:host-gateway \
+		-v "$$(pwd)/security-reports:/reports" \
+		projectdiscovery/nuclei:latest -u http://host.docker.internal:3000 \
+		-tags misconfig,exposure,headers,cve -severity low,medium,high,critical -jsonl -o /reports/nuclei.jsonl

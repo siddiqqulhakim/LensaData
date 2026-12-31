@@ -55,3 +55,23 @@ func TestSignerRejectsWrongSecret(t *testing.T) {
 		t.Fatal("expected token signed with other secret to be rejected")
 	}
 }
+
+func TestSignerRevokeInvalidatesOnlyRevokedSession(t *testing.T) {
+	s := NewSigner("0123456789abcdef0123456789abcdef", 24*time.Hour)
+	uid := uuid.New()
+	tok1, _, err := s.Issue(uid)
+	if err != nil {
+		t.Fatalf("issue 1: %v", err)
+	}
+	tok2, _, err := s.Issue(uid)
+	if err != nil {
+		t.Fatalf("issue 2: %v", err)
+	}
+	s.Revoke(tok1)
+	if _, err := s.Verify(tok1); err == nil {
+		t.Fatal("expected revoked session token to be rejected")
+	}
+	if _, err := s.Verify(tok2); err != nil {
+		t.Fatalf("expected non-revoked session token to remain valid: %v", err)
+	}
+}

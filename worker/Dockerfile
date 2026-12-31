@@ -14,14 +14,15 @@ WORKDIR /app
 # --- test stage (includes dev deps + tests) ---
 FROM base AS test
 COPY worker/pyproject.toml worker/uv.lock ./
-RUN uv sync --frozen --extra dev
+RUN uv sync --frozen --extra dev && useradd -r -u 10001 appuser
 COPY worker/src ./src
 COPY worker/tests ./tests
 COPY api/ingestion-schema.json /app/ingestion-schema.json
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app/src:/app" \
     INGESTION_SCHEMA_PATH="/app/ingestion-schema.json"
-CMD ["pytest", "-q"]
+USER appuser
+CMD ["pytest", "-q", "-o", "cache_dir=/tmp/pytest_cache"]
 
 # --- runtime ---
 FROM base AS runtime

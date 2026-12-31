@@ -324,6 +324,10 @@ func (s *Server) handleAdminBindingCreate(w http.ResponseWriter, r *http.Request
 		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Unknown role: "+req.RoleName)
 		return
 	}
+	if !ensureCanAssignRole(ctx, tx, user, role.Name, role.ID) {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Cannot assign role with privileges exceeding your own: "+role.Name)
+		return
+	}
 	var domPg pgtype.UUID
 	if req.DomainID != nil && strings.TrimSpace(*req.DomainID) != "" {
 		did, derr := uuid.Parse(*req.DomainID)

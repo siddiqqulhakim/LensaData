@@ -12,6 +12,7 @@ from .common import (
     _LoggingCursor,
     _norm,
     _quote_ident,
+    _quote_sql_literal,
     _resolve_facade_attr,
     _sanitize_error,
 )
@@ -226,9 +227,10 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
                         raise sample_table_err
                     if sample_table_row:
                         probe_target = f"{str(probe_db).upper()}.{str(sample_table_row[0]).upper()}.{str(sample_table_row[1]).upper()}"
+                        # nosemgrep: python.lang.security.audit.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query
                         cur.execute(
                             "SELECT * FROM TABLE(SNOWFLAKE.CORE.GET_LINEAGE("
-                            f"object_name => '{probe_target}', object_domain => 'TABLE', "
+                            f"object_name => {_quote_sql_literal(probe_target)}, object_domain => 'TABLE', "
                             "direction => 'DOWNSTREAM', max_distance => 1)) LIMIT 1"
                         )
                         cur.fetchall()
@@ -252,7 +254,8 @@ def test_connection(cfg: dict[str, Any]) -> dict[str, Any]:
                         raise sample_table_err
                     if sample_table_row:
                         qualified = f"{_quote_ident(target_db)}.{_quote_ident(sample_table_row[0])}.{_quote_ident(sample_table_row[1])}"
-                        cur.execute(f"SELECT GET_DDL('TABLE', '{qualified}')")
+                        # nosemgrep: python.lang.security.audit.formatted-sql-query, python.sqlalchemy.security.sqlalchemy-execute-raw-query
+                        cur.execute(f"SELECT GET_DDL('TABLE', {_quote_sql_literal(qualified)})")
                         cur.fetchone()
                     caps["get_ddl_accessible"] = True
                 except Exception as exc:  # noqa: BLE001

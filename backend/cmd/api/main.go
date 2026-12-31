@@ -81,8 +81,11 @@ func main() {
 
 	r := chi.NewRouter()
 	r.Use(httpapi.RequestIDMiddleware)
+	r.Use(httpapi.SecurityHeadersMiddleware)
 	r.Use(httpapi.RecoverMiddleware(logger))
 	r.Use(httpapi.AccessLogMiddleware(logger))
+	r.Use(httpapi.CSRFOriginMiddleware)
+	r.Use(httpapi.DefaultMaxBodyBytesMiddleware(2 << 20))
 	r.Use(middleware.Compress(5))
 	server.Routes(r, authMW)
 
@@ -90,6 +93,8 @@ func main() {
 		Addr:              cfg.HTTPAddr,
 		Handler:           r,
 		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      185 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
 

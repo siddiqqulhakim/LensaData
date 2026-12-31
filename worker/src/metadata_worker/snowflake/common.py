@@ -189,6 +189,14 @@ def _quote_sql_ident(name: str) -> str:
     return '"' + raw.replace('"', '""') + '"'
 
 
+def _quote_sql_literal(value: str) -> str:
+    """Return a single-quoted Snowflake SQL string literal with embedded quotes escaped."""
+    raw = str(value or "")
+    if "\x00" in raw:
+        raise SnowflakeConfigError("Invalid SQL string literal")
+    return "'" + raw.replace("'", "''") + "'"
+
+
 def _unquote_fqn_parts(raw: str) -> list[str]:
     """Split a Snowflake object name like '"DB"."SCH"."TBL"' or 'DB.SCH.TBL' into parts."""
     text = _norm(raw)

@@ -229,6 +229,12 @@ func (s *Server) handleAdminUserCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", err.Error())
 		return
 	}
+	for _, b := range bindings {
+		if !ensureCanAssignRole(ctx, tx, user, b.Role, b.RoleID) {
+			WriteError(w, r, http.StatusForbidden, "forbidden", "Cannot assign role with privileges exceeding your own: "+b.Role)
+			return
+		}
+	}
 	row, err := q.CreateUser(ctx, sqlcdb.CreateUserParams{Email: req.Email, DisplayName: req.DisplayName, IsActive: active})
 	if err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create user")
@@ -350,6 +356,20 @@ func (s *Server) handleAdminUserPatch(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", verr.Error())
 			return
 		}
+		for _, b := range newBindings {
+			if !ensureCanAssignRole(ctx, tx, actor, b.Role, b.RoleID) {
+				WriteError(w, r, http.StatusForbidden, "forbidden", "Cannot assign role with privileges exceeding your own: "+b.Role)
+				return
+			}
+		}
+	}
+
+	// Privilege containment: non-admin:manage users cannot modify a global admin account.
+	if !callerHasAllGlobalPermissions(actor, []string{"admin:manage"}) {
+		if targetIsAdmin, lerr := userHasGlobalAdmin(ctx, q, userID); lerr == nil && targetIsAdmin {
+			WriteError(w, r, http.StatusForbidden, "forbidden", "Only admin:manage can modify a global admin account")
+			return
+		}
 	}
 
 	// Anti-lockout: if the user currently is an active global admin, ensure at
@@ -437,6 +457,13 @@ func (s *Server) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
 		}
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load user")
 		return
+	}
+	// Privilege containment: non-admin:manage users cannot delete a global admin account.
+	if !callerHasAllGlobalPermissions(actor, []string{"admin:manage"}) {
+		if isAdmin, lerr := userHasGlobalAdmin(ctx, q, userID); lerr == nil && isAdmin {
+			WriteError(w, r, http.StatusForbidden, "forbidden", "Only admin:manage can delete a global admin account")
+			return
+		}
 	}
 	// Anti-lockout: block deleting the last active global admin.
 	if cur.IsActive {

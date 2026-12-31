@@ -140,7 +140,7 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 
 Jika Anda ingin mengekspos LensaData secara aman lewat domain Cloudflare (misalnya dari VM internal atau server lokal tanpa IP publik), gunakan compose override [deploy/docker-compose.tunnel.yaml](deploy/docker-compose.tunnel.yaml):
 
-1. Buat tunnel di **Cloudflare Zero Trust → Networks → Tunnels**, lalu arahkan **Public Hostname** ke service `HTTP` dengan URL `frontend:80`.
+1. Buat tunnel di **Cloudflare Zero Trust → Networks → Tunnels**, lalu arahkan **Public Hostname** ke service `HTTP` dengan URL `frontend:8080`.
 2. Isi `CLOUDFLARE_TUNNEL_TOKEN` di `.env` (dan pastikan `COOKIE_SECURE=true` serta `OIDC_REDIRECT_URI=https://<domain-anda>/api/v1/auth/callback`).
 3. Jalankan stack beserta container `cloudflared`:
    ```bash

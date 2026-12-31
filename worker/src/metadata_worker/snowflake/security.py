@@ -13,6 +13,7 @@ from .common import (
     _matches_any,
     _norm,
     _quote_ident,
+    _quote_sql_literal,
     _rows_as_dicts,
     _sanitize_error,
     _select_databases,
@@ -205,7 +206,7 @@ def _extract_semantic_views(
 
     for db in databases:
         try:
-            cur.execute(f"SHOW SEMANTIC VIEWS IN DATABASE {db}")
+            cur.execute(f"SHOW SEMANTIC VIEWS IN DATABASE {_quote_ident(db)}")
             rows = _rows_as_dicts(cur)
         except Exception as exc:  # noqa: BLE001 - optional/edition-gated
             if not warned_unsupported:
@@ -247,7 +248,7 @@ def _extract_semantic_views(
             ddl_text = ""
             if _as_bool(cfg.get("include_ddl"), True):
                 try:
-                    cur.execute(f"SELECT GET_DDL('SEMANTIC VIEW', '{qualified}')")
+                    cur.execute(f"SELECT GET_DDL('SEMANTIC VIEW', {_quote_sql_literal(qualified)})")
                     drow = cur.fetchone()
                     ddl_text = str(drow[0]) if drow and drow[0] else ""
                 except Exception as exc:  # noqa: BLE001 - best effort

@@ -122,9 +122,13 @@ func (s *Server) handleTestService(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleTestServiceConfig tests a connection using the submitted config without
-// persisting anything (no service create/update, no last_test_* update, no audit).
+// persisting anything (no service create/update, no last_test_* update).
+// When reusing stored credentials via service_id, the target account, username,
+// and auth_type must match the persisted service to prevent confused-deputy
+// credential reuse against attacker-controlled endpoints.
 func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAnyGlobal(w, r, "services:test", "services:manage", "ingestion:run", "admin:manage"); !ok {
+	user, ok := s.requireAnyGlobal(w, r, "services:test", "services:manage", "ingestion:run", "admin:manage")
+	if !ok {
 		return
 	}
 	var req serviceTestConfigReq
@@ -153,15 +157,41 @@ func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	if len(creds) == 0 && strings.TrimSpace(req.ServiceID) != "" {
-		if sid, perr := uuid.Parse(strings.TrimSpace(req.ServiceID)); perr == nil {
-			creds = s.decryptServiceCredentials(s.loadSecrets(r.Context(), pgUUID(sid)))
-		}
-	}
 	cfg = sanitizeServiceConfig(cfg)
 	if msg := validateSnowflakeConfig(cfg); msg != "" {
 		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
 		return
+	}
+	reusedStored := false
+	if len(creds) == 0 && strings.TrimSpace(req.ServiceID) != "" {
+		sid, perr := uuid.Parse(strings.TrimSpace(req.ServiceID))
+		if perr != nil {
+			WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid service_id")
+			return
+		}
+		svcRow, qerr := s.pool.Queries.GetServiceByID(r.Context(), pgUUID(sid))
+		if qerr != nil {
+			if errors.Is(qerr, pgx.ErrNoRows) {
+				WriteError(w, r, http.StatusNotFound, "not_found", "Service not found")
+				return
+			}
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load service")
+			return
+		}
+		var storedCfg map[string]any
+		_ = json.Unmarshal(svcRow.ConnectionConfig, &storedCfg)
+		normField := func(m map[string]any, k string) string {
+			return strings.ToLower(strings.TrimSpace(asString(m[k])))
+		}
+		if normField(cfg, "account") != normField(storedCfg, "account") ||
+			normField(cfg, "username") != normField(storedCfg, "username") ||
+			normField(cfg, "auth_type") != normField(storedCfg, "auth_type") {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error",
+				"Stored credentials cannot be reused when account, username, or auth_type differs; please re-enter credentials")
+			return
+		}
+		creds = s.decryptServiceCredentials(s.loadSecrets(r.Context(), pgUUID(sid)))
+		reusedStored = true
 	}
 	if msg := validateCredentialsForAuth(cfg, creds, nil); msg != "" {
 		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
@@ -171,7 +201,13 @@ func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request)
 	for k, v := range creds {
 		cfg[k] = v
 	}
-	res := s.runWorkerTest(r.Context(), cfg, strings.TrimSpace(req.Name), "")
+	res := s.runWorkerTest(r.Context(), cfg, strings.TrimSpace(req.Name), strings.TrimSpace(req.ServiceID))
+	if reusedStored {
+		_, _ = s.pool.Queries.InsertAuditLog(r.Context(), insertAuditParams(&user.ID, "service.config_tested", "service", strings.TrimSpace(req.ServiceID), map[string]any{
+			"ok":                        res.OK,
+			"reused_stored_credentials": true,
+		}))
+	}
 	WriteJSON(w, http.StatusOK, res)
 }
 

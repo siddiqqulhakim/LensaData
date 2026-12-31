@@ -79,10 +79,12 @@ func IngestDbtBatch(ctx context.Context, tx pgx.Tx, runID, producer, eventType s
 		if ierr != nil {
 			return IngestResult{}, fmt.Errorf("insert ingestion run: %w", ierr)
 		}
-		run.ID = inserted.ID
-		run.Summary = inserted.Summary
-		run.Status = inserted.Status
-		run.ServiceID = pgtype.UUID{}
+		run = sqlcdb.GetIngestionRunForUpdateRow{
+			ID:        inserted.ID,
+			Summary:   inserted.Summary,
+			Status:    inserted.Status,
+			ServiceID: pgtype.UUID{},
+		}
 	}
 
 	summary := runSummary{Batches: map[string]batchSummary{}}

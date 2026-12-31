@@ -53,6 +53,8 @@ services:
     image: lensadata-api:local
     container_name: lensadata-api
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -65,8 +67,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-lensadata}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-disable}
       DATABASE_URL: ${DATABASE_URL:-}
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
       AUTH_MODE: ${AUTH_MODE:-}
@@ -102,6 +106,8 @@ services:
     image: lensadata-worker:local
     container_name: lensadata-job-worker
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -117,8 +123,10 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-lensadata}
       POSTGRES_HOST: postgres
       POSTGRES_PORT: 5432
+      POSTGRES_SSLMODE: ${POSTGRES_SSLMODE:-disable}
       DATABASE_URL: ${DATABASE_URL:-}
       SESSION_SECRET: ${SESSION_SECRET:?SESSION_SECRET is required}
+      SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-}
       INGESTION_SERVICE_TOKEN: ${INGESTION_SERVICE_TOKEN:?INGESTION_SERVICE_TOKEN is required}
       INGESTION_WORKER_URL: ${INGESTION_WORKER_URL:-http://ingestion-worker:8090}
       SNOWFLAKE_JOB_TIMEOUT: ${SNOWFLAKE_JOB_TIMEOUT:-2h}
@@ -135,6 +143,8 @@ services:
     image: lensadata-ingestion-worker:local
     container_name: lensadata-ingestion-worker
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       api:
         condition: service_healthy
@@ -161,11 +171,13 @@ services:
     image: lensadata-frontend:local
     container_name: lensadata-frontend
     restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
     depends_on:
       api:
         condition: service_healthy
     ports:
-      - "${APP_PORT:-3000}:80"
+      - "${APP_PORT:-3000}:8080"
 
 volumes:
   lensadata_pgdata:

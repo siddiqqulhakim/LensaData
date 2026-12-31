@@ -108,6 +108,26 @@ def _run_snowflake_task(run_id: str, payload: dict[str, Any], api_url: str, toke
                      warnings=[], finished_at=time.time())
 
 
+def _is_allowed_dbt_dir(target_dir: str) -> bool:
+    """Confine dbt ingestion paths under configured upload/artifacts root directories."""
+    real_target = os.path.realpath(target_dir)
+    roots = [
+        os.environ.get("UPLOADS_DIR", "/data/uploads"),
+        os.environ.get("DBT_ARTIFACTS_DIR", "/data/dbt"),
+    ]
+    for root in roots:
+        root = str(root or "").strip()
+        if not root:
+            continue
+        real_root = os.path.realpath(root)
+        try:
+            if os.path.commonpath([real_root, real_target]) == real_root:
+                return True
+        except ValueError:
+            continue
+    return False
+
+
 class _Handler(BaseHTTPRequestHandler):
     server_version = "LensaDataIngestionWorker/2.0"
 
@@ -174,6 +194,9 @@ class _Handler(BaseHTTPRequestHandler):
         service_id = payload.get("service_id") or None
         if not run_id or not target_dir:
             self._send(422, {"error": "run_id and dir are required"})
+            return
+        if not _is_allowed_dbt_dir(target_dir):
+            self._send(403, {"error": "target dir is outside allowed ingestion roots"})
             return
         if not os.path.isdir(target_dir):
             self._send(404, {"error": "target dir not found"})

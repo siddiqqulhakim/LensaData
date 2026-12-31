@@ -111,7 +111,7 @@ func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 	})
 	river.AddWorker(workers, &SnowflakeIngestWorker{
 		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
-		SecretsKey: secrets.DeriveKey(cfg.SessionSecret), HTTPClient: &http.Client{}, Logger: logger,
+		SecretsKey: secrets.DeriveKey(cfg.EffectiveSecretsKey()), HTTPClient: &http.Client{}, Logger: logger,
 	})
 
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{

@@ -17,6 +17,7 @@ type Config struct {
 	LogLevel              string
 	DatabaseURL           string
 	SessionSecret         string
+	SecretsEncryptionKey  string
 	SessionTTL            time.Duration
 	CookieSecure          bool
 	IngestionServiceToken string
@@ -54,6 +55,7 @@ func Load() (*Config, error) {
 		LogLevel:              envOr("LOG_LEVEL", "info"),
 		DatabaseURL:           os.Getenv("DATABASE_URL"),
 		SessionSecret:         os.Getenv("SESSION_SECRET"),
+		SecretsEncryptionKey:  strings.TrimSpace(os.Getenv("SECRETS_ENCRYPTION_KEY")),
 		IngestionServiceToken: os.Getenv("INGESTION_SERVICE_TOKEN"),
 		IngestionWorkerURL:    envOr("INGESTION_WORKER_URL", "http://ingestion-worker:8090"),
 		UploadsDir:            envOr("UPLOADS_DIR", "/data/uploads"),
@@ -97,14 +99,25 @@ func Load() (*Config, error) {
 		host := envOr("POSTGRES_HOST", "postgres")
 		port := envOr("POSTGRES_PORT", "5432")
 		name := envOr("POSTGRES_DB", "lensadata")
+		sslmode := envOr("POSTGRES_SSLMODE", "disable")
 		if pass == "" {
 			return nil, fmt.Errorf("DATABASE_URL or POSTGRES_PASSWORD must be set")
 		}
-		cfg.DatabaseURL = fmt.Sprintf("postgres://%s:%s@%s:%s/%s?sslmode=disable", user, pass, host, port, name)
+		u := &url.URL{
+			Scheme:   "postgres",
+			User:     url.UserPassword(user, pass),
+			Host:     fmt.Sprintf("%s:%s", host, port),
+			Path:     "/" + name,
+			RawQuery: "sslmode=" + url.QueryEscape(sslmode),
+		}
+		cfg.DatabaseURL = u.String()
 	}
 
 	if len(cfg.SessionSecret) < 16 {
 		return nil, fmt.Errorf("SESSION_SECRET must be at least 16 characters")
+	}
+	if cfg.SecretsEncryptionKey != "" && len(cfg.SecretsEncryptionKey) < 16 {
+		return nil, fmt.Errorf("SECRETS_ENCRYPTION_KEY must be at least 16 characters when set")
 	}
 	if cfg.IngestionServiceToken == "" {
 		return nil, fmt.Errorf("INGESTION_SERVICE_TOKEN must be set")
@@ -185,6 +198,15 @@ func (c *Config) DevAuthEnabled() bool {
 func (c *Config) OIDCAuthEnabled() bool {
 	mode := strings.ToLower(strings.TrimSpace(c.AuthMode))
 	return mode == "oidc" || mode == "both"
+}
+
+// EffectiveSecretsKey returns SECRETS_ENCRYPTION_KEY when configured, falling
+// back to SESSION_SECRET for backward compatibility with existing deployments.
+func (c *Config) EffectiveSecretsKey() string {
+	if strings.TrimSpace(c.SecretsEncryptionKey) != "" {
+		return c.SecretsEncryptionKey
+	}
+	return c.SessionSecret
 }
 
 // ProviderDisplayName returns the human-friendly SSO button label.

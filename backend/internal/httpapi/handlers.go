@@ -57,8 +57,8 @@ type Deps struct {
 
 func NewServer(d Deps) *Server {
 	var secKey []byte
-	if d.Config != nil && d.Config.SessionSecret != "" {
-		secKey = secrets.DeriveKey(d.Config.SessionSecret)
+	if d.Config != nil && d.Config.EffectiveSecretsKey() != "" {
+		secKey = secrets.DeriveKey(d.Config.EffectiveSecretsKey())
 	}
 	oidcClient := d.OIDCClient
 	if oidcClient == nil && d.Config != nil && d.Config.OIDCAuthEnabled() {

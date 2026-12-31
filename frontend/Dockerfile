@@ -9,10 +9,13 @@ RUN npm ci
 COPY . .
 RUN npm run build
 
-# --- runtime: Nginx static + reverse proxy ---
-FROM nginx:1.27-alpine AS runtime
+# --- runtime: Unprivileged Nginx static + reverse proxy ---
+FROM nginxinc/nginx-unprivileged:alpine AS runtime
+USER root
+RUN apk upgrade --no-cache
+USER 101
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=builder /web/dist /usr/share/nginx/html
-EXPOSE 80
+EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
-  CMD wget -q -O /dev/null http://127.0.0.1/ || exit 1
+  CMD wget -q -O /dev/null http://127.0.0.1:8080/ || exit 1

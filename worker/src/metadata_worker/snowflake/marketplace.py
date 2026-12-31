@@ -277,15 +277,54 @@ def _parse_data_dictionary(raw: Any) -> dict[str, Any]:
     return {}
 
 
+def _validate_public_https_url(url: str) -> bool:
+    """Reject non-HTTPS URLs and any host resolving to private/loopback/link-local IPs (anti-SSRF)."""
+    import ipaddress
+    import socket
+    from urllib.parse import urlparse
+
+    if not isinstance(url, str):
+        return False
+    parsed = urlparse(url.strip())
+    if parsed.scheme.lower() != "https" or not parsed.hostname:
+        return False
+    host = parsed.hostname
+    port = parsed.port or 443
+    try:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+    except OSError:
+        return False
+    if not infos:
+        return False
+    for info in infos:
+        ip_str = info[4][0]
+        try:
+            ip = ipaddress.ip_address(ip_str)
+        except ValueError:
+            return False
+        if not ip.is_global:
+            return False
+    return True
+
+
 def _fetch_presigned_json(url: str, timeout: float = 15.0, max_bytes: int = _DD_FETCH_MAX_BYTES) -> Any:
-    """Best-effort GET of a presigned Snowflake JSON document (data dictionary files)."""
+    """Best-effort GET of a presigned Snowflake HTTPS JSON document with SSRF protection."""
     import urllib.request
 
-    if not isinstance(url, str) or not url.lower().startswith(("https://", "http://")):
+    if not _validate_public_https_url(url):
         return None
+
+    class _SafeRedirectHandler(urllib.request.HTTPRedirectHandler):
+        def redirect_request(self, req, fp, code, msg, headers, newurl):
+            if not _validate_public_https_url(newurl):
+                raise ValueError("Blocked redirect to non-public or non-HTTPS URL")
+            return super().redirect_request(req, fp, code, msg, headers, newurl)
+
     try:
+        opener = urllib.request.build_opener(_SafeRedirectHandler())
         req = urllib.request.Request(url, headers={"User-Agent": "LensaData-DictionaryFetcher"})
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+        with opener.open(req, timeout=timeout) as resp:
             raw = resp.read(max_bytes + 1)
         if len(raw) > max_bytes:
             return None

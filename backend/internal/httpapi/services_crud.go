@@ -167,7 +167,7 @@ func (s *Server) deriveSecretsKey() []byte {
 	if len(s.secretsKey) > 0 {
 		return s.secretsKey
 	}
-	return secrets.DeriveKey(s.cfg.SessionSecret)
+	return secrets.DeriveKey(s.cfg.EffectiveSecretsKey())
 }
 
 func (s *Server) credentialsConfigured(blob []byte) map[string]bool {
@@ -181,12 +181,19 @@ func (s *Server) credentialsConfigured(blob []byte) map[string]bool {
 }
 
 // decryptServiceCredentials decrypts services.secrets_enc for worker calls.
+// If SECRETS_ENCRYPTION_KEY was recently separated from SESSION_SECRET, falls
+// back to SESSION_SECRET so existing encrypted credentials remain readable.
 func (s *Server) decryptServiceCredentials(blob []byte) map[string]string {
 	creds, err := secrets.Decrypt(s.deriveSecretsKey(), blob)
-	if err != nil {
-		return map[string]string{}
+	if err == nil {
+		return creds
 	}
-	return creds
+	if s.cfg != nil && s.cfg.SecretsEncryptionKey != "" && s.cfg.SessionSecret != "" {
+		if fallback, ferr := secrets.Decrypt(secrets.DeriveKey(s.cfg.SessionSecret), blob); ferr == nil {
+			return fallback
+		}
+	}
+	return map[string]string{}
 }
 
 // workerConfig merges connection_config with decrypted credentials for the

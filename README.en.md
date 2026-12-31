@@ -140,7 +140,7 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 
 To expose LensaData securely over HTTPS through a Cloudflare domain (e.g., from an internal VM or local host without a public IP), use the [deploy/docker-compose.tunnel.yaml](deploy/docker-compose.tunnel.yaml) override:
 
-1. Create a tunnel in **Cloudflare Zero Trust → Networks → Tunnels** and point its **Public Hostname** to service `HTTP` with URL `frontend:80`.
+1. Create a tunnel in **Cloudflare Zero Trust → Networks → Tunnels** and point its **Public Hostname** to service `HTTP` with URL `frontend:8080`.
 2. Set `CLOUDFLARE_TUNNEL_TOKEN` in `.env` (along with `COOKIE_SECURE=true` and `OIDC_REDIRECT_URI=https://<your-domain>/api/v1/auth/callback`).
 3. Start the stack with the `cloudflared` container:
    ```bash

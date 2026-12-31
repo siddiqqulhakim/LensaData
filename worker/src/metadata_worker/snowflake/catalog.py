@@ -11,6 +11,7 @@ from .common import (
     _matches_any,
     _norm,
     _quote_ident,
+    _quote_sql_literal,
     _rows_as_dicts,
     _sanitize_error,
     _select_databases,
@@ -43,7 +44,7 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
         dynamic_names: set[tuple[str, str]] = set()
         dt_stats: dict[tuple[str, str], dict[str, Any]] = {}
         try:
-            cur.execute(f"SHOW DYNAMIC TABLES IN DATABASE {db}")
+            cur.execute(f"SHOW DYNAMIC TABLES IN DATABASE {_quote_ident(db)}")
             for r in _rows_as_dicts(cur):
                 dt_key = (str(r.get("schema_name") or "").upper(), str(r.get("name") or "").upper())
                 dynamic_names.add(dt_key)
@@ -55,7 +56,7 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
         secure_views: set[tuple[str, str]] = set()
         if include_views:
             try:
-                cur.execute(f"SHOW VIEWS IN DATABASE {db}")
+                cur.execute(f"SHOW VIEWS IN DATABASE {_quote_ident(db)}")
                 for r in _rows_as_dicts(cur):
                     is_sec = r.get("is_secure")
                     if is_sec is True or str(is_sec or "").strip().lower() == "true":
@@ -221,7 +222,7 @@ def _attach_ddl(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warning
             ddl_type = "TABLE"
         qualified = f"{_quote_ident(obj['database'])}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
         try:
-            cur.execute(f"SELECT GET_DDL('{ddl_type}', '{qualified}')")
+            cur.execute(f"SELECT GET_DDL({_quote_sql_literal(ddl_type)}, {_quote_sql_literal(qualified)})")
             row = cur.fetchone()
             obj["ddl"] = str(row[0]) if row and row[0] else ""
         except Exception as exc:  # noqa: BLE001

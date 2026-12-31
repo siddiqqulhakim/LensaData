@@ -410,7 +410,7 @@ func (s *Server) handleCreateDocumentationForTarget(w http.ResponseWriter, r *ht
 		title = strings.TrimSpace(r.FormValue("title"))
 		description = strings.TrimSpace(r.FormValue("description"))
 		if rawSort := strings.TrimSpace(r.FormValue("sort_order")); rawSort != "" {
-			if n, err := strconv.Atoi(rawSort); err == nil {
+			if n, err := strconv.ParseInt(rawSort, 10, 32); err == nil {
 				sortOrder = int32(n)
 			}
 		}
@@ -659,7 +659,7 @@ func (s *Server) handlePatchDocumentationItem(w http.ResponseWriter, r *http.Req
 			params.ContentText = pgtype.Text{String: r.FormValue("content_text"), Valid: true}
 		}
 		if rawSort := strings.TrimSpace(r.FormValue("sort_order")); rawSort != "" {
-			if n, err := strconv.Atoi(rawSort); err == nil {
+			if n, err := strconv.ParseInt(rawSort, 10, 32); err == nil {
 				params.SortOrder = pgtype.Int4{Int32: int32(n), Valid: true}
 			}
 		}
@@ -855,6 +855,8 @@ func (s *Server) handleServeDocumentationFile(w http.ResponseWriter, r *http.Req
 
 	w.Header().Set("Content-Type", mime)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "SAMEORIGIN")
+	w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'none'; object-src 'none'; frame-ancestors 'self'")
 	w.Header().Set("Content-Disposition", fmt.Sprintf(`%s; filename="%s"`, disposition, fname))
 	w.Header().Set("Cache-Control", "private, max-age=60")
 	_, _ = io.Copy(w, f)

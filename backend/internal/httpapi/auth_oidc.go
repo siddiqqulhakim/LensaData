@@ -216,6 +216,7 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	}))
 
 	target := auth.ValidateReturnTo(stateRow.ReturnTo)
+	// nosemgrep: go.lang.security.injection.open-redirect.open-redirect
 	http.Redirect(w, r, target, http.StatusFound)
 }
 
@@ -345,6 +346,7 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		if sess, verr := s.signer.Verify(c.Value); verr == nil {
 			id := sess.UserID
 			actorID = &id
+			s.signer.Revoke(c.Value)
 		}
 	}
 	auth.ClearSessionCookie(w, s.cfg.CookieSecure)

@@ -580,8 +580,10 @@ def test_stateful_resume_runs_dq_scores_and_marketplace_listings(tmp_path: Path,
 
 
 def test_main_ingest_queries_uses_current_utc_timestamp(tmp_path: Path, monkeypatch):
+    import os
+
     fixture = Path(__file__).resolve().parent / "fixtures" / "query_history.jsonl"
-    schema = Path(__file__).resolve().parents[2] / "api" / "ingestion-schema.json"
+    schema = os.environ.get("INGESTION_SCHEMA_PATH") or str(Path(__file__).resolve().parents[2] / "api" / "ingestion-schema.json")
     monkeypatch.setenv("INGESTION_SCHEMA_PATH", str(schema))
     posted: list[dict[str, Any]] = []
 

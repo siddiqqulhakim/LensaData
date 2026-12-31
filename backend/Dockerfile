@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1
 
-FROM golang:1.24-alpine AS builder
+FROM golang:1.26-alpine AS builder
 WORKDIR /src
 
 # Cache module downloads first.
@@ -15,8 +15,8 @@ RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/api ./c
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/migrate ./cmd/migrate
 
 # --- runtime ---
-FROM alpine:3.21 AS runtime
-RUN apk add --no-cache ca-certificates tzdata && adduser -D -H -u 10001 appuser
+FROM alpine:3.24 AS runtime
+RUN apk upgrade --no-cache && apk add --no-cache ca-certificates tzdata && adduser -D -H -u 10001 appuser
 WORKDIR /app
 COPY --from=builder /out/api /app/api
 COPY --from=builder /out/worker /app/worker
@@ -27,7 +27,7 @@ USER appuser
 EXPOSE 8080
 
 # --- test stage (used by `make test-backend`) ---
-FROM golang:1.24-alpine AS test
+FROM golang:1.26-alpine AS test
 WORKDIR /src
 ENV CGO_ENABLED=0
 COPY go.mod go.sum ./
