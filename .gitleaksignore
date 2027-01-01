@@ -1,0 +1,6 @@
+# Verified false positives from historical integration test FQN fixtures (asset_key / haulKey).
+ade3567e497e830c35637537419f0dd635e40723:backend/internal/integration/fase4c_test.go:generic-api-key:128
+ade3567e497e830c35637537419f0dd635e40723:backend/internal/integration/fase4b_test.go:generic-api-key:51
+abad0758b3291f736473489bf5cf5cb45d8e5c83:backend/internal/integration/fase4a_test.go:generic-api-key:197
+abad0758b3291f736473489bf5cf5cb45d8e5c83:backend/internal/integration/fase4a_test.go:generic-api-key:346
+abad0758b3291f736473489bf5cf5cb45d8e5c83:backend/internal/integration/fase4a_test.go:generic-api-key:399

@@ -1,0 +1,332 @@
+{
+  "metadata": {
+    "dbt_schema_version": "https://schemas.getdbt.com/dbt/manifest/v12.json",
+    "dbt_version": "1.9.11",
+    "generated_at": "2026-12-28T00:00:00.000000Z",
+    "invocation_id": "fixture-invocation-1a",
+    "project_name": "lensa_fixture",
+    "adapter_type": "snowflake"
+  },
+  "nodes": {
+    "seed.lensa_fixture.country_codes": {
+      "database": "LENSA_WAREHOUSE",
+      "schema": "RAW",
+      "name": "country_codes",
+      "resource_type": "seed",
+      "package_name": "lensa_fixture",
+      "unique_id": "seed.lensa_fixture.country_codes",
+      "fqn": [
+        "lensa_fixture",
+        "seed",
+        "country_codes"
+      ],
+      "alias": "country_codes",
+      "tags": [
+        "reference"
+      ],
+      "description": "Reference list of country ISO codes used for order enrichment.",
+      "meta": {
+        "lensadata_domain": "mining"
+      },
+      "raw_code": "country_code,country_name\nID,Indonesia\nSG,Singapore",
+      "columns": {
+        "country_code": {
+          "name": "country_code",
+          "description": "Two-letter ISO country code.",
+          "meta": {},
+          "tags": []
+        },
+        "country_name": {
+          "name": "country_name",
+          "description": "Human readable country name.",
+          "meta": {},
+          "tags": []
+        }
+      },
+      "config": {
+        "materialized": "seed"
+      },
+      "depends_on": {
+        "nodes": [],
+        "macros": []
+      }
+    },
+    "model.lensa_fixture.stg_orders": {
+      "database": "LENSA_WAREHOUSE",
+      "schema": "STAGING",
+      "name": "stg_orders",
+      "resource_type": "model",
+      "package_name": "lensa_fixture",
+      "unique_id": "model.lensa_fixture.stg_orders",
+      "fqn": [
+        "lensa_fixture",
+        "staging",
+        "stg_orders"
+      ],
+      "alias": "stg_orders",
+      "tags": [
+        "staging"
+      ],
+      "description": "Cleaned order staging model derived from raw_orders and country_codes.",
+      "meta": {
+        "lensadata_domain": "mining",
+        "lensadata_owner": "team-mining"
+      },
+      "raw_code": "select o.* from {{ source('raw', 'raw_orders') }} o",
+      "columns": {
+        "order_id": {
+          "name": "order_id",
+          "description": "Primary key of the order.",
+          "meta": {},
+          "tags": [
+            "pk"
+          ]
+        },
+        "order_date": {
+          "name": "order_date",
+          "description": null,
+          "meta": {},
+          "tags": []
+        },
+        "country_code": {
+          "name": "country_code",
+          "description": "ISO country code of the customer.",
+          "meta": {},
+          "tags": []
+        }
+      },
+      "config": {
+        "materialized": "view"
+      },
+      "depends_on": {
+        "nodes": [
+          "source.lensa_fixture.raw.raw_orders",
+          "seed.lensa_fixture.country_codes"
+        ],
+        "macros": []
+      },
+      "compiled_code": "with src as (\n  select order_id, order_date, country_code\n  from LENSA_WAREHOUSE.RAW.raw_orders\n)\nselect s.order_id, s.order_date, s.country_code\nfrom src s\n"
+    },
+    "model.lensa_fixture.fct_orders": {
+      "database": "LENSA_WAREHOUSE",
+      "schema": "MART",
+      "name": "fct_orders",
+      "resource_type": "model",
+      "package_name": "lensa_fixture",
+      "unique_id": "model.lensa_fixture.fct_orders",
+      "fqn": [
+        "lensa_fixture",
+        "mart",
+        "fct_orders"
+      ],
+      "alias": "fct_orders",
+      "tags": [
+        "mart",
+        "orders"
+      ],
+      "description": "Order fact table with enriched country information.",
+      "meta": {
+        "lensadata_domain": "mining",
+        "lensadata_owner": "team-mining",
+        "data_product": "DP-TEST",
+        "data_domain": "Order Operations",
+        "data_owner": "data_platform",
+        "source_system": "Jigsaw",
+        "dq_filter": "is_current"
+      },
+      "raw_code": "select s.*, c.country_name from {{ ref('stg_orders') }} s left join {{ ref('country_codes') }} c using (country_code)",
+      "columns": {
+        "order_id": {
+          "name": "order_id",
+          "description": "Primary key of the order.",
+          "meta": {},
+          "tags": [
+            "pk"
+          ],
+          "constraints": [
+            {
+              "type": "not_null"
+            }
+          ],
+          "quote": false
+        },
+        "country_name": {
+          "name": "country_name",
+          "description": "Country name joined from country_codes.",
+          "meta": {},
+          "tags": []
+        },
+        "order_amount": {
+          "name": "order_amount",
+          "description": "Total order amount in local currency.",
+          "meta": {},
+          "tags": [
+            "measure"
+          ]
+        }
+      },
+      "config": {
+        "materialized": "table",
+        "unique_key": "order_id",
+        "on_schema_change": "ignore",
+        "full_refresh": false,
+        "contract": {
+          "enforced": false
+        },
+        "post-hook": [
+          {
+            "sql": "{{ add_primary_key() }}",
+            "transaction": true
+          }
+        ]
+      },
+      "depends_on": {
+        "nodes": [
+          "model.lensa_fixture.stg_orders",
+          "seed.lensa_fixture.country_codes"
+        ],
+        "macros": []
+      },
+      "compiled_code": "with stg as (\n  select order_id, country_code from LENSA_WAREHOUSE.STAGING.stg_orders\n)\nselect\n  s.order_id,\n  c.country_name,\n  s.order_id * 1.0 as order_amount\nfrom stg s\nleft join LENSA_WAREHOUSE.RAW.country_codes c on s.country_code = c.country_code\n",
+      "relation_name": "LENSA_WAREHOUSE.MART.fct_orders",
+      "original_file_path": "models/mart/fct_orders.sql",
+      "checksum": {
+        "name": "sha256",
+        "checksum": "abc123"
+      },
+      "refs": [
+        [
+          "stg_orders"
+        ]
+      ],
+      "sources": []
+    },
+    "test.lensa_fixture.unique_fct_orders_order_id": {
+      "database": "LENSA_WAREHOUSE",
+      "schema": "MART",
+      "name": "unique_fct_orders_order_id",
+      "resource_type": "test",
+      "package_name": "lensa_fixture",
+      "unique_id": "test.lensa_fixture.unique_fct_orders_order_id",
+      "attached_node": "model.lensa_fixture.fct_orders",
+      "column_name": "order_id",
+      "test_metadata": {
+        "name": "unique",
+        "kwargs": {
+          "column_name": "order_id",
+          "dimension": "uniqueness",
+          "blocking": true,
+          "threshold_pct": 100
+        }
+      },
+      "depends_on": {
+        "nodes": [
+          "model.lensa_fixture.fct_orders"
+        ],
+        "macros": []
+      },
+      "config": {
+        "severity": "error",
+        "meta": {
+          "dimension": "uniqueness",
+          "blocking": true,
+          "description": "Order id must be unique."
+        },
+        "alias": "unique_fct_orders_order_id",
+        "fail_calc": "count(*)",
+        "warn_if": "!= 0",
+        "error_if": "!= 0"
+      },
+      "raw_code": "{{ test_unique(**_dbt_generic_test_kwargs) }}",
+      "tags": [
+        "dq"
+      ],
+      "original_file_path": "models/mart/fct_orders.yml"
+    },
+    "test.lensa_fixture.not_null_stg_orders_order_id": {
+      "database": "LENSA_WAREHOUSE",
+      "schema": "STAGING",
+      "name": "not_null_stg_orders_order_id",
+      "resource_type": "test",
+      "package_name": "lensa_fixture",
+      "unique_id": "test.lensa_fixture.not_null_stg_orders_order_id",
+      "attached_node": "model.lensa_fixture.stg_orders",
+      "column_name": "order_id",
+      "test_metadata": {
+        "name": "not_null",
+        "kwargs": {
+          "column_name": "order_id",
+          "dimension": "completeness",
+          "blocking": false,
+          "threshold_pct": 99
+        }
+      },
+      "depends_on": {
+        "nodes": [
+          "model.lensa_fixture.stg_orders"
+        ],
+        "macros": []
+      },
+      "config": {
+        "severity": "error",
+        "meta": {
+          "dimension": "completeness",
+          "blocking": false,
+          "description": "The column never holds a NULL value."
+        },
+        "alias": "not_null_stg_orders_order_id",
+        "fail_calc": "count(*)",
+        "warn_if": "!= 0",
+        "error_if": "!= 0"
+      },
+      "raw_code": "{{ test_not_null(**_dbt_generic_test_kwargs) }}",
+      "tags": [
+        "dq"
+      ],
+      "original_file_path": "models/staging/stg_orders.yml"
+    }
+  },
+  "sources": {
+    "source.lensa_fixture.raw.raw_orders": {
+      "database": "LENSA_WAREHOUSE",
+      "schema": "RAW",
+      "identifier": "raw_orders",
+      "name": "raw_orders",
+      "resource_type": "source",
+      "package_name": "lensa_fixture",
+      "unique_id": "source.lensa_fixture.raw.raw_orders",
+      "fqn": [
+        "lensa_fixture",
+        "raw",
+        "raw_orders"
+      ],
+      "tags": [
+        "raw"
+      ],
+      "description": "Raw orders ingested from the operational source system.",
+      "meta": {
+        "lensadata_domain": "mining"
+      },
+      "columns": {
+        "order_id": {
+          "name": "order_id",
+          "description": "Raw order identifier.",
+          "meta": {},
+          "tags": []
+        },
+        "order_date": {
+          "name": "order_date",
+          "description": "Raw order timestamp.",
+          "meta": {},
+          "tags": []
+        },
+        "country_code": {
+          "name": "country_code",
+          "description": "Raw country code.",
+          "meta": {},
+          "tags": []
+        }
+      }
+    }
+  }
+}

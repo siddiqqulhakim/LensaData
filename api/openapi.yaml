@@ -1,0 +1,4488 @@
+openapi: 3.1.0
+info:
+  title: LensaData Metadata Management API
+  version: 0.1.0
+  description: |
+    Fase 0 — fondasi platform Metadata Management & Data Governance.
+    Kontrak REST API v1 untuk Control Plane (auth/RBAC, admin, jobs, ingestion).
+servers:
+  - url: /api/v1
+    description: Same-origin via frontend Nginx reverse proxy
+tags:
+  - name: Health
+  - name: Auth
+  - name: Admin
+  - name: Jobs
+  - name: Ingestion
+security:
+  - cookieAuth: []
+paths:
+  /healthz:
+    get:
+      tags: [Health]
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          description: Service is alive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+  /readyz:
+    get:
+      tags: [Health]
+      summary: Readiness probe (checks Postgres connectivity)
+      security: []
+      responses:
+        '200':
+          description: Service is ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Service not ready
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/providers:
+    get:
+      tags: [Auth]
+      summary: Discover enabled authentication providers (dev and/or OIDC SSO)
+      security: []
+      responses:
+        '200':
+          description: Active auth provider configuration for rendering /login
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthProvidersResponse'
+  /auth/dev-users:
+    get:
+      tags: [Auth]
+      summary: List available local (dev-mode) login users
+      description: |
+        Hanya tersedia saat APP_ENV=development dan AUTH_MODE mengandung dev/both.
+        Di environment lain mengembalikan 404 (fail-closed).
+      security: []
+      responses:
+        '200':
+          description: List of seeded users that can be selected for dev login
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevLoginUsersResponse'
+        '404':
+          description: Dev login is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/login:
+    get:
+      tags: [Auth]
+      summary: Start OIDC SSO login redirect (or list dev users when only dev auth is enabled)
+      description: |
+        Saat AUTH_MODE mengandung oidc/both, membuat state+nonce+PKCE S256 di auth_oauth_states
+        dan melakukan redirect 302 ke authorization endpoint IdP.
+        Saat hanya dev auth aktif (AUTH_MODE=dev), mempertahankan perilaku lama (200 DevLoginUsersResponse).
+      security: []
+      parameters:
+        - name: return_to
+          in: query
+          required: false
+          description: Relative post-login redirect path (must start with single '/').
+          schema:
+            type: string
+      responses:
+        '200':
+          description: List of dev login users (only when AUTH_MODE=dev and APP_ENV=development)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DevLoginUsersResponse'
+        '302':
+          description: Redirect to OIDC identity provider authorization endpoint
+        '404':
+          description: Login endpoint is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/dev-login:
+    post:
+      tags: [Auth]
+      summary: Sign in as a dev user (sets signed session cookie)
+      description: |
+        Hanya tersedia saat APP_ENV=development dan AUTH_MODE mengandung dev/both.
+        Di environment lain 404 (fail-closed).
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DevLoginRequest'
+      responses:
+        '200':
+          description: Signed in; sets HttpOnly session cookie
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          description: Unknown or inactive user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: Dev login is disabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/callback:
+    get:
+      tags: [Auth]
+      summary: OIDC Authorization Code + PKCE callback
+      description: |
+        Validates single-use state, exchanges authorization code + code_verifier,
+        verifies ID Token via JWKS, upserts user (without auto-merging @placeholder.local),
+        sets HttpOnly session cookie, and redirects to return_to.
+      security: []
+      parameters:
+        - name: code
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: state
+          in: query
+          required: false
+          schema:
+            type: string
+        - name: error
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '302':
+          description: Redirects to return_to on success or /login?error=<code> on failure
+        '401':
+          description: "Invalid/replayed state or invalid ID token (when Accept: application/json)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: "Unauthorized email domain or inactive user (when Accept: application/json)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '404':
+          description: OIDC is not enabled
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '409':
+          description: "Account conflict (e.g. @placeholder.local collision, when Accept: application/json)"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /auth/logout:
+    post:
+      tags: [Auth]
+      summary: Clear session cookie and optionally return IdP logout URL
+      security: []
+      responses:
+        '200':
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/LogoutResponse'
+  /me:
+    get:
+      tags: [Auth]
+      summary: Current user profile, effective permissions and role bindings
+      responses:
+        '200':
+          description: Current user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MeResponse'
+        '401':
+          description: No valid session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/overview:
+    get:
+      tags: [Admin]
+      summary: Admin overview counts and recent audit logs
+      description: Requires permission `admin:manage`.
+      responses:
+        '200':
+          description: Overview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminOverview'
+        '401':
+          description: No valid session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '403':
+          description: Missing `admin:manage`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /admin/nuke:
+    post:
+      tags: [Admin]
+      summary: Wipe all catalog, governance, ingestion, and configuration data (admin bootstrap kept)
+      description: >
+        Requires permission `admin:manage` and a literal `confirm: "NUKE"` body value.
+        Deletes catalog assets/columns/lineage/quality/profiles, tags/tag groups, classifications,
+        glossary, approvals, services, ingestion runs + logs, audit logs, river jobs, domains, and all
+        other users/roles. Keeps only the acting admin user, the `admin` role with its permissions, and
+        the acting admin's global admin binding so the UI stays usable. Irreversible.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: { type: string, enum: [NUKE] }
+      responses:
+        '200':
+          description: Nuke completed
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, deleted, kept]
+                properties:
+                  ok: { type: boolean }
+                  deleted: { type: object, additionalProperties: { type: integer } }
+                  kept: { type: object, additionalProperties: true }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/users:
+    get:
+      tags: [Admin]
+      summary: List users with their role bindings (search, filter, pagination)
+      description: Requires permission `admin:manage`. Query params q (email/name search), role, status (active|inactive), limit, offset.
+      parameters:
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: role
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [active, inactive] }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 25, maximum: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/AdminUsersResponse'
+                  - type: object
+                    properties:
+                      total: { type: integer }
+                      limit: { type: integer }
+                      offset: { type: integer }
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Admin]
+      summary: Create a user with optional role bindings
+      description: Requires permission `admin:manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminUserCreate'
+      responses:
+        '201':
+          description: Created user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+  /admin/users/{id}:
+    patch:
+      tags: [Admin]
+      summary: Update user fields and/or replace role bindings
+      description: Requires permission `admin:manage`. Anti-lockout guard applies to the last global admin.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdminUserPatch'
+      responses:
+        '200':
+          description: Updated user
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminUser'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+    delete:
+      tags: [Admin]
+      summary: Soft-delete a user (deactivate + revoke bindings)
+      description: Requires permission `admin:manage`. Self-delete and last global admin are blocked with 409.
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '204':
+          description: Deleted
+        '409':
+          $ref: '#/components/responses/Conflict'
+  /admin/roles:
+    get:
+      tags: [Admin]
+      summary: List roles with their permissions and user binding counts
+      description: Requires permission `roles:read`, `roles:manage`, or `admin:manage`.
+      responses:
+        '200':
+          description: Roles
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminRolesResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [Admin]
+      summary: Create a custom role with granular permissions
+      description: Requires permission `roles:manage` or `admin:manage`.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, permissions]
+              properties:
+                name: { type: string }
+                description: { type: string }
+                is_default: { type: boolean }
+                permissions:
+                  type: array
+                  items: { type: string }
+      responses:
+        '201':
+          description: Created role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminRole'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { description: Duplicate role name, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /admin/roles/{id}:
+    patch:
+      tags: [Admin]
+      summary: Update a role's name, description, or granular permission set
+      description: Requires permission `roles:manage` or `admin:manage`. Anti-lockout protects built-in admin role.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                name: { type: string }
+                description: { type: string }
+                is_default: { type: boolean }
+                permissions:
+                  type: array
+                  items: { type: string }
+      responses:
+        '200':
+          description: Updated role
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminRole'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Role not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: Conflict or anti-lockout violation, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Admin]
+      summary: Delete a custom role (blocked if built-in or still assigned to users)
+      description: Requires permission `roles:manage` or `admin:manage`.
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Role not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { description: Built-in role or active bindings exist, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/permissions:
+    get:
+      tags: [Admin]
+      summary: List permissions
+      description: Requires permission `admin:manage`.
+      responses:
+        '200':
+          description: Permissions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminPermissionsResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /jobs/ping:
+    post:
+      tags: [Jobs]
+      summary: Enqueue a dummy `ping` job in River
+      description: Requires permission `ingestion:run`.
+      responses:
+        '202':
+          description: Job inserted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PingJobResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /ingestion/events:
+    post:
+      tags: [Ingestion]
+      summary: Receive a metadata scan event from an ingestion worker
+      description: |
+        Authenticated with `Authorization: Bearer <INGESTION_SERVICE_TOKEN>`.
+        Payload is validated against `api/ingestion-schema.json` and recorded
+        in `audit_logs`. Events carrying `metadata.lensadata_dbt` also upsert
+        catalog assets, columns, lineage edges and the ingestion run.
+      security:
+        - serviceToken: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IngestionEvent'
+      responses:
+        '202':
+          description: Event accepted and recorded
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestionEventAccepted'
+        '401':
+          description: Missing or invalid service token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+        '422':
+          description: Payload failed schema validation
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /catalog/assets:
+    get:
+      tags: [Catalog]
+      summary: List catalog assets readable by the current user
+      description: |
+        Requires `metadata:read`. Global readers see all domains; domain-scoped
+        readers only see assets in their domains. Users without `metadata:read`
+        in any domain get 403.
+      parameters:
+        - name: service
+          in: query
+          schema: { type: string }
+        - name: database
+          in: query
+          schema: { type: string }
+        - name: schema
+          in: query
+          schema: { type: string }
+        - name: data_product
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema:
+            type: string
+          description: Full-text search query (ParadeDB BM25, ILIKE fallback)
+        - name: domain
+          in: query
+          schema:
+            type: string
+          description: Domain slug filter
+        - name: asset_type
+          in: query
+          schema:
+            type: string
+        - name: platform
+          in: query
+          schema:
+            type: string
+        - name: run_status
+          in: query
+          schema:
+            type: string
+        - name: tag
+          in: query
+          schema:
+            type: string
+        - name: certification
+          in: query
+          schema:
+            type: string
+        - name: pii
+          in: query
+          schema:
+            type: boolean
+        - name: has_policy
+          in: query
+          schema:
+            type: boolean
+        - name: policy_kind
+          in: query
+          schema:
+            type: string
+            enum: [MASKING_POLICY, ROW_ACCESS_POLICY, AGGREGATION_POLICY, PROJECTION_POLICY, PRIVACY_POLICY, OTHER]
+        - name: is_secure
+          in: query
+          schema:
+            type: boolean
+        - name: sort
+          in: query
+          schema:
+            type: string
+            enum: [asset_key, name, updated_at]
+            default: asset_key
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 25
+        - name: offset
+          in: query
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Paginated asset list
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogAssetListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /catalog/assets/by-fqn/{fqn}:
+    get:
+      summary: Get catalog asset detail by FQN (case-insensitive asset_key)
+      parameters:
+        - name: fqn
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: depth
+          in: query
+          schema:
+            type: integer
+      responses:
+        '200':
+          description: Catalog asset detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogAssetDetail'
+        '400':
+          description: Invalid FQN
+        '404':
+          description: Not found
+
+  /catalog/assets/{id}:
+    get:
+      tags: [Catalog]
+      summary: Get asset detail with columns and lineage
+      description: Requires `metadata:read` for the asset's domain.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+        - name: depth
+          in: query
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10
+            default: 5
+      responses:
+        '200':
+          description: Asset detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogAssetDetail'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          description: Asset not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /catalog/summary:
+    get:
+      tags: [Catalog]
+      summary: Catalog counts visible to the current user
+      description: Requires `metadata:read` in at least one domain.
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogSummary'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+  /glossary/terms:
+    get:
+      tags: [Glossary]
+      summary: List business glossary terms (scoped by metadata:read)
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 25, maximum: 100 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Glossary terms
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlossaryTermList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Glossary]
+      summary: Create a glossary term (pending approval workflow)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GlossaryTermCreate'
+      responses:
+        '201':
+          description: Created (pending_steward)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalCreated'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /glossary/terms/{id}:
+    get:
+      tags: [Glossary]
+      summary: Glossary term detail with links and pending approvals
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Term detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlossaryTermDetail'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /glossary/terms/{id}/propose-update:
+    post:
+      tags: [Glossary]
+      summary: Propose a glossary term update (requires base_version)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GlossaryTermUpdateProposal'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalCreated'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /glossary/terms/{id}/propose-deprecate:
+    post:
+      tags: [Glossary]
+      summary: Propose glossary term deprecation (requires base_version)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [base_version]
+              properties:
+                base_version: { type: integer }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalCreated'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /glossary/terms/{id}/links:
+    post:
+      tags: [Glossary]
+      summary: Link a glossary term to a catalog asset/column
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [asset_id]
+              properties:
+                asset_id: { type: string, format: uuid }
+                column_name: { type: string, nullable: true }
+      responses:
+        '200':
+          description: Link created or existing
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlossaryLink'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /glossary/terms/{id}/links/{link_id}:
+    delete:
+      tags: [Glossary]
+      summary: Remove a glossary term link
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: link_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Removed }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /governance/classifications:
+    get:
+      tags: [Governance]
+      summary: List classification values
+      responses:
+        '200':
+          description: Classifications
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [classifications]
+                properties:
+                  classifications:
+                    type: array
+                    items: { $ref: '#/components/schemas/Classification' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /governance/users:
+    get:
+      tags: [Governance]
+      summary: List active users for owner/steward dropdowns
+      responses:
+        '200':
+          description: Users
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [users]
+                properties:
+                  users:
+                    type: array
+                    items:
+                      type: object
+                      required: [id, email, display_name]
+                      properties:
+                        id: { type: string, format: uuid }
+                        email: { type: string }
+                        display_name: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /governance/scorecard:
+    get:
+      tags: [Governance]
+      summary: Governance completeness scorecard (scoped by metadata:read)
+      parameters:
+        - { name: domain, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Scorecard
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GovernanceScorecard'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422':
+          description: Unknown domain
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /catalog/assets/{id}/governance-requests:
+    post:
+      tags: [Governance]
+      summary: Create an asset governance approval request
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetGovernanceRequest'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalCreated'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /approvals:
+    get:
+      tags: [Approvals]
+      summary: List approval requests (scoped by metadata:read)
+      parameters:
+        - { name: status, in: query, schema: { type: string } }
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: mine, in: query, schema: { type: boolean } }
+        - { name: actionable_only, in: query, schema: { type: boolean } }
+        - { name: limit, in: query, schema: { type: integer, default: 25, maximum: 100 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Approval requests
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /approvals/{id}:
+    get:
+      tags: [Approvals]
+      summary: Approval request detail with steps and diff
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Approval detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApprovalDetail'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404':
+          description: Not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /approvals/{id}/decision:
+    post:
+      tags: [Approvals]
+      summary: Approve or reject the current step
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [decision]
+              properties:
+                decision: { type: string, enum: [approve, reject] }
+                comment: { type: string }
+      responses:
+        '200':
+          description: Decision recorded
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, status]
+                properties:
+                  request_id: { type: string, format: uuid }
+                  status: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422':
+          description: Validation error
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorEnvelope'
+  /approvals/{id}/cancel:
+    post:
+      tags: [Approvals]
+      summary: Cancel a pending approval request (requester or admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Cancelled
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [request_id, status]
+                properties:
+                  request_id: { type: string, format: uuid }
+                  status: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+
+  /catalog/assets/{id}/impact:
+    get:
+      tags: [Catalog]
+      summary: Impact analysis (downstream assets, optional column-level)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: depth, in: query, schema: { type: integer, minimum: 1, maximum: 10, default: 5 } }
+        - { name: column, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Impact summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ImpactSummary'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /catalog/assets/{id}/edits:
+    post:
+      tags: [Catalog]
+      summary: Inline asset edit (direct save for global admin, approval ticket otherwise)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssetEditRequest'
+      responses:
+        '200':
+          description: Directly applied
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode]
+                properties:
+                  mode: { type: string, enum: [applied] }
+                  edit_version: { type: integer }
+        '201':
+          description: Pending approval
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [mode, approval_request_id]
+                properties:
+                  mode: { type: string, enum: [pending_approval] }
+                  approval_request_id: { type: string, format: uuid }
+                  status: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Validation error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /quality/assertions:
+    get:
+      tags: [Quality]
+      summary: List quality assertions (scoped metadata:read)
+      parameters:
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: asset_id, in: query, schema: { type: string, format: uuid } }
+        - { name: fqn, in: query, schema: { type: string } }
+        - { name: service, in: query, schema: { type: string } }
+        - { name: dimension, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: blocking, in: query, schema: { type: string, enum: [true, false] } }
+        - { name: level, in: query, schema: { type: string, enum: [column, model] } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, default: 25, maximum: 200 } }
+        - { name: limit, in: query, schema: { type: integer, default: 25 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Assertions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QualityAssertionList'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Quality]
+      summary: Create/upsert a quality assertion (metadata:write in asset domain)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/QualityAssertionCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QualityAssertion'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { description: Validation error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /quality/summary:
+    get:
+      tags: [Quality]
+      summary: Quality assertion pass-rate summary (respects the same filters as /quality/assertions)
+      parameters:
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: fqn, in: query, schema: { type: string } }
+        - { name: asset_id, in: query, schema: { type: string, format: uuid } }
+        - { name: service, in: query, schema: { type: string } }
+        - { name: dimension, in: query, schema: { type: string } }
+        - { name: severity, in: query, schema: { type: string } }
+        - { name: blocking, in: query, schema: { type: string, enum: [true, false] } }
+        - { name: level, in: query, schema: { type: string, enum: [column, model] } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QualitySummary'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /quality/scores:
+    get:
+      tags: [Quality]
+      summary: Materialized current data quality scores (DQ_CURRENT_SCORE)
+      parameters:
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: service, in: query, schema: { type: string } }
+        - { name: asset_id, in: query, schema: { type: string, format: uuid } }
+        - { name: fqn, in: query, schema: { type: string } }
+        - { name: data_product_code, in: query, schema: { type: string } }
+        - { name: dimension, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [pass, warn, fail, error, not_run] } }
+        - { name: source_system, in: query, schema: { type: string, enum: [dbt, manual, snowflake_dq_table] } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 200, default: 25 } }
+      responses:
+        '200':
+          description: Paginated DQ current scores
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DqScoreListResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /catalog/assets/{id}/quality-summary:
+    get:
+      tags: [Quality]
+      summary: Quality summary for one asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/QualitySummary'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /catalog/assets/{id}/dq-score:
+    get:
+      tags: [Quality]
+      summary: Materialized DQ_CURRENT_SCORE detail for one asset (overall + by dimension)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Asset DQ score
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetDqScoreResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /marketplace/products:
+    get:
+      tags: [Marketplace]
+      summary: List Snowflake Internal Marketplace data products (read-only storefront)
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: state, in: query, schema: { type: string } }
+        - { name: visibility, in: query, schema: { type: string, enum: [public, internal, restricted] } }
+        - { name: category, in: query, schema: { type: string } }
+        - { name: dq_status, in: query, schema: { type: string, enum: [pass, warn, fail, error, not_run] } }
+        - { name: source_system, in: query, schema: { type: string, enum: [snowflake_marketplace, snowflake_tag_fallback] } }
+        - { name: include_stale, in: query, schema: { type: boolean } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1, default: 1 } }
+        - { name: page_size, in: query, schema: { type: integer, minimum: 1, maximum: 100, default: 24 } }
+      responses:
+        '200':
+          description: Paginated marketplace product cards
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketplaceProductListResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /marketplace/products/{slug}:
+    get:
+      tags: [Marketplace]
+      summary: Consumer-safe Data Product detail with all 6 curated components
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Product detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketplaceProductDetail'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /marketplace/products/{slug}/lineage:
+    get:
+      tags: [Marketplace]
+      summary: Consumer-safe lineage graph for a Data Product
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Product lineage graph
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketplaceProductLineageResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /marketplace/products/{slug}/sample-data:
+    get:
+      tags: [Marketplace]
+      summary: PII-redacted sample data previews for primary assets of a Data Product
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Redacted product sample data
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MarketplaceProductSampleDataResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /catalog/assets/{id}/documentation:
+    get:
+      tags: [Catalog]
+      summary: List documentation items attached to a catalog asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Documentation items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationListResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    post:
+      tags: [Catalog]
+      summary: Create documentation item (markdown JSON or multipart pdf / hackolade_erd)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '201':
+          description: Created documentation item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationItem'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /marketplace/products/{slug}/documentation:
+    get:
+      tags: [Marketplace]
+      summary: List documentation items attached to a Marketplace Data Product
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Documentation items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationListResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    post:
+      tags: [Marketplace]
+      summary: Create documentation item on a Marketplace Data Product
+      parameters:
+        - { name: slug, in: path, required: true, schema: { type: string } }
+      responses:
+        '201':
+          description: Created documentation item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationItem'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /documentation/{doc_id}:
+    get:
+      tags: [Catalog]
+      summary: Get a single documentation item
+      parameters:
+        - { name: doc_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Documentation item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationItem'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    patch:
+      tags: [Catalog]
+      summary: Update a documentation item (JSON metadata/markdown or multipart file replacement)
+      parameters:
+        - { name: doc_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Updated documentation item
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DocumentationItem'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    delete:
+      tags: [Catalog]
+      summary: Delete a documentation item
+      parameters:
+        - { name: doc_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /documentation/{doc_id}/file:
+    get:
+      tags: [Catalog]
+      summary: Stream uploaded PDF file for inline preview or download
+      parameters:
+        - { name: doc_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: download, in: query, required: false, schema: { type: boolean } }
+      responses:
+        '200':
+          description: Binary file stream (application/pdf)
+          content:
+            application/pdf:
+              schema:
+                type: string
+                format: binary
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /catalog/assets/{id}/profile:
+    get:
+      tags: [Catalog]
+      summary: Asset profile (row count, size, column stats) — empty state when not profiled
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Profile
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetProfile'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /catalog/assets/{id}/security:
+    get:
+      tags: [Catalog]
+      summary: Asset security information — policies applied and grants/privileges
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Security detail
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSecurityDetail'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /catalog/assets/{id}/sample-data:
+    get:
+      tags: [Catalog]
+      summary: Redacted sample data rows for an asset (writes audit log)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Sample data preview
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSampleData'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+
+  /catalog/assets/{id}/sample-queries:
+    get:
+      tags: [Catalog]
+      summary: List sample queries for an asset (manual, query_history, auto_template)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Sample queries
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [queries]
+                properties:
+                  queries:
+                    type: array
+                    items: { $ref: '#/components/schemas/AssetSampleQuery' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Catalog]
+      summary: Create a manual curated sample query on an asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SampleQueryCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSampleQuery'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /catalog/assets/{id}/sample-queries/{qid}:
+    patch:
+      tags: [Catalog]
+      summary: Update a sample query on an asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: qid, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SampleQueryPatch'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSampleQuery'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    delete:
+      tags: [Catalog]
+      summary: Delete a sample query on an asset
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: qid, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /admin/domains:
+    get:
+      tags: [Admin]
+      summary: List all domains with defaults and counts
+      responses:
+        '200':
+          description: Domains
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [domains]
+                properties:
+                  domains:
+                    type: array
+                    items: { $ref: '#/components/schemas/AdminDomain' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Admin]
+      summary: Create a domain
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DomainCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminDomain' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Validation error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/domains/{id}:
+    patch:
+      tags: [Admin]
+      summary: Update a domain (name, description, default owner/steward, is_active)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DomainPatch' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AdminDomain' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { description: Validation error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    delete:
+      tags: [Admin]
+      summary: Delete an unused non-default domain
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /admin/users/{id}/bindings:
+    post:
+      tags: [Admin]
+      summary: Assign a role binding to a user
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [role_name]
+              properties:
+                role_name: { type: string }
+                domain_id: { type: string, format: uuid, nullable: true }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id: { type: string, format: uuid }
+                  user_id: { type: string, format: uuid }
+                  role: { type: string }
+                  domain_id: { type: string, format: uuid, nullable: true }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { description: Validation error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /admin/users/{id}/bindings/{binding_id}:
+    delete:
+      tags: [Admin]
+      summary: Revoke a role binding (anti-lockout guard for last global admin)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: binding_id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Revoked }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /ingestion/dbt/upload:
+    post:
+      tags: [Ingestion]
+      summary: Upload dbt artifacts (manifest.json + optional catalog.json / run_results.json)
+      description: Requires `ingestion:run` (or `admin:manage`). Enqueues a River `dbt_upload_ingest` job.
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              required: [manifest]
+              properties:
+                manifest: { type: string, format: binary }
+                catalog: { type: string, format: binary }
+                run_results: { type: string, format: binary }
+                platform: { type: string, enum: ['', snowflake, postgres, bigquery, duckdb, spark] }
+                service_name: { type: string, description: FQN prefix (lowercase) for ingested assets }
+                service_id: { type: string, format: uuid, description: Optional dbt service; FQN prefix resolves to its target warehouse service }
+      responses:
+        '202':
+          description: Accepted (queued)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IngestionUploadAccepted'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '413': { description: Payload too large, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { description: Validation error, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /ingestion/runs:
+    get:
+      tags: [Ingestion]
+      summary: List ingestion runs (upload history)
+      parameters:
+        - { name: limit, in: query, schema: { type: integer, default: 25, maximum: 100 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+        - { name: source_type, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string } }
+        - { name: service_id, in: query, schema: { type: string, format: uuid } }
+        - { name: platform, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Ingestion runs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [runs, total, limit, offset]
+                properties:
+                  runs:
+                    type: array
+                    items: { $ref: '#/components/schemas/IngestionRun' }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+
+  /ingestion/runs/{run_id}/logs:
+    get:
+      tags: [Ingestion]
+      summary: List debug log entries for an ingestion run (query trace, phases, job/API steps)
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 500, maximum: 2000 } }
+        - { name: after_id, in: query, schema: { type: integer, format: int64 } }
+        - { name: tail, in: query, description: "When true, return the latest `limit` entries (oldest of the latest first) instead of the earliest entries after `after_id`. Ignores `after_id`. Default false.", schema: { type: boolean, default: false } }
+      responses:
+        '200':
+          description: Run logs
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [run_id, logs, total]
+                properties:
+                  run_id: { type: string }
+                  logs:
+                    type: array
+                    items: { $ref: '#/components/schemas/IngestionRunLog' }
+                  total: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Ingestion]
+      summary: Append debug log entries for an ingestion run (service token, called by the ingestion worker)
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [entries]
+              properties:
+                entries:
+                  type: array
+                  items: { $ref: '#/components/schemas/IngestionRunLogEntry' }
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  accepted: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+
+  /services:
+    get:
+      tags: [Services]
+      summary: List ingestion services (connectors)
+      description: Requires `metadata:read` (or `ingestion:run` / `admin:manage`). Secrets are never returned — only env var names.
+      parameters:
+        - { name: platform, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 100, maximum: 200 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Services
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [services, total, limit, offset]
+                properties:
+                  services: { type: array, items: { $ref: '#/components/schemas/Service' } }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Services]
+      summary: Create a service (connector)
+      description: Requires `ingestion:run` or `admin:manage`. `connection_config` stores only non-secret settings and env var names.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServiceCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /services/{id}:
+    get:
+      tags: [Services]
+      summary: Get service detail including env-var configured booleans
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Service detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    patch:
+      tags: [Services]
+      summary: Update a service
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServicePatch' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Service' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Services]
+      summary: Delete a service (409 when referenced as target_service_id)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200': { description: Deleted, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean }, message: { type: string } } } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /services/test:
+    post:
+      tags: [Services]
+      summary: Test a Snowflake connection with the submitted config without saving anything (requires ingestion:run or admin:manage)
+      description: Runs the connection test against the posted `connection_config` only. Does not create/update a service, does not update `last_test_*`, and writes no audit log.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ServiceTestConfigRequest' }
+      responses:
+        '200':
+          description: Test result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message, capabilities]
+                properties:
+                  ok: { type: boolean }
+                  message: { type: string }
+                  capabilities: { type: object, additionalProperties: true }
+                  logs:
+                    type: array
+                    items: { $ref: '#/components/schemas/IngestionRunLogEntry' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /services/{id}/test:
+    post:
+      tags: [Services]
+      summary: Test connection to a Snowflake service (requires ingestion:run or admin:manage)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Test result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ok, message, capabilities]
+                properties:
+                  ok: { type: boolean }
+                  message: { type: string }
+                  capabilities: { type: object, additionalProperties: true }
+                  logs:
+                    type: array
+                    items: { $ref: '#/components/schemas/IngestionRunLogEntry' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /services/{id}/run:
+    post:
+      tags: [Services]
+      summary: Trigger a Snowflake ingestion run (requires ingestion:run or admin:manage)
+      description: "Starts an async, checkpointed Snowflake ingestion run. Returns 409 while another run for the same service is queued or running. Body {resume:true} continues the most recent failed/partial run from its checkpoint."
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                resume: { type: boolean, default: false }
+      responses:
+        '202':
+          description: Accepted
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceRunAccepted' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /ingestion/runs/{run_id}/progress:
+    get:
+      tags: [Ingestion]
+      summary: Get stateful progress for one ingestion run
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '200':
+          description: Run progress
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionRunProgress' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    post:
+      tags: [Ingestion]
+      summary: Report stateful progress from the ingestion worker (service token)
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                progress: { type: object, additionalProperties: true }
+                status: { type: string }
+                checkpoint_path: { type: string }
+                warnings: { type: array, items: { type: string } }
+      responses:
+        '202': { description: Accepted }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+  /ingestion/runs/{run_id}/retry:
+    post:
+      tags: [Ingestion]
+      summary: Resume a failed/partial Snowflake run from its checkpoint
+      parameters:
+        - { name: run_id, in: path, required: true, schema: { type: string } }
+      responses:
+        '202':
+          description: Resumed
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceRunAccepted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /ingestion/schedules:
+    get:
+      tags: [Ingestion]
+      summary: List ingestion schedules
+      parameters:
+        - { name: service_id, in: query, schema: { type: string, format: uuid } }
+        - { name: is_enabled, in: query, schema: { type: boolean } }
+        - { name: limit, in: query, schema: { type: integer, default: 100 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Schedules list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [schedules, total, limit, offset]
+                properties:
+                  schedules:
+                    type: array
+                    items: { $ref: '#/components/schemas/IngestionSchedule' }
+                  total: { type: integer }
+                  limit: { type: integer }
+                  offset: { type: integer }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Ingestion]
+      summary: Create an ingestion schedule for a Snowflake service
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IngestionScheduleCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionSchedule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /ingestion/schedules/preview:
+    post:
+      tags: [Ingestion]
+      summary: Validate a cron expression and timezone and preview upcoming run times
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IngestionSchedulePreviewRequest' }
+      responses:
+        '200':
+          description: Preview result
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionSchedulePreviewResponse' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /ingestion/schedules/{id}:
+    get:
+      tags: [Ingestion]
+      summary: Get an ingestion schedule by ID
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Schedule detail
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionSchedule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+    patch:
+      tags: [Ingestion]
+      summary: Update or enable/pause an ingestion schedule
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/IngestionSchedulePatch' }
+      responses:
+        '200':
+          description: Updated schedule
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/IngestionSchedule' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Ingestion]
+      summary: Delete an ingestion schedule
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [deleted]
+                properties:
+                  deleted: { type: boolean }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /ingestion/schedules/{id}/trigger:
+    post:
+      tags: [Ingestion]
+      summary: Manually trigger a run for a schedule immediately
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '202':
+          description: Run queued
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ServiceRunAccepted' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /tag-groups:
+    get:
+      tags: [Tags]
+      summary: List tag groups with tags and usage counts (requires metadata:read)
+      responses:
+        '200':
+          description: Tag groups
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups]
+                properties:
+                  groups:
+                    type: array
+                    items: { $ref: '#/components/schemas/TagGroup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Tags]
+      summary: Create a tag group (requires metadata:write or admin:manage)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TagGroupCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TagGroup' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /tag-groups/{id}:
+    patch:
+      tags: [Tags]
+      summary: Update a tag group
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TagGroupPatch' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/TagGroup' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Tags]
+      summary: Delete a tag group (system groups blocked with 409)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+        '409': { $ref: '#/components/responses/Conflict' }
+  /tags:
+    get:
+      tags: [Tags]
+      summary: List tags (optional group_id / group_slug / q filters)
+      parameters:
+        - { name: group_id, in: query, schema: { type: string, format: uuid } }
+        - { name: group_slug, in: query, schema: { type: string } }
+        - { name: q, in: query, schema: { type: string } }
+      responses:
+        '200':
+          description: Tags
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [tags]
+                properties:
+                  tags:
+                    type: array
+                    items: { $ref: '#/components/schemas/Tag' }
+    post:
+      tags: [Tags]
+      summary: Create a tag in a group (fqn = group_slug.tag_slug)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TagCreate' }
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tag' }
+        '409': { $ref: '#/components/responses/Conflict' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /tags/{id}:
+    patch:
+      tags: [Tags]
+      summary: Update a tag
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/TagPatch' }
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Tag' }
+        '422': { $ref: '#/components/responses/ValidationError' }
+    delete:
+      tags: [Tags]
+      summary: Delete a tag (cascades assignments)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204': { description: Deleted }
+  /catalog/assets/{id}/tags:
+    post:
+      tags: [Tags]
+      summary: Assign a tag to an asset or column (mutually_exclusive enforced)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AssetTagAssignRequest' }
+      responses:
+        '200':
+          description: Assigned
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  asset_id: { type: string, format: uuid }
+                  column_name: { type: string }
+                  tag: { $ref: '#/components/schemas/Tag' }
+        '409': { description: Mutually exclusive conflict, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+        '422': { $ref: '#/components/responses/ValidationError' }
+  /catalog/assets/{id}/tags/{tag_id}:
+    delete:
+      tags: [Tags]
+      summary: Unassign a tag from an asset or column (?column_name=)
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: tag_id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: column_name, in: query, schema: { type: string } }
+      responses:
+        '204': { description: Unassigned }
+components:
+  securitySchemes:
+    cookieAuth:
+      type: apiKey
+      in: cookie
+      name: lensadata_session
+    serviceToken:
+      type: http
+      scheme: bearer
+  responses:
+    Unauthorized:
+      description: No valid session
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Forbidden:
+      description: Missing permission
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    Conflict:
+      description: Conflict (duplicate active request, stale version, closed ticket)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+    ValidationError:
+      description: Validation error (422)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorEnvelope'
+  parameters:
+    Id:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+  schemas:
+    ErrorEnvelope:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+            message:
+              type: string
+            request_id:
+              type: string
+            details:
+              type: array
+              items:
+                type: object
+                properties:
+                  path:
+                    type: string
+                  message:
+                    type: string
+    HealthResponse:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ok, ready, not_ready]
+        checks:
+          type: object
+          additionalProperties:
+            type: string
+    AuthProvidersResponse:
+      type: object
+      required: [dev_enabled, oidc_enabled, oidc_provider_name]
+      properties:
+        dev_enabled:
+          type: boolean
+        oidc_enabled:
+          type: boolean
+        oidc_provider_name:
+          type: string
+    LogoutResponse:
+      type: object
+      required: [ok]
+      properties:
+        ok:
+          type: boolean
+        logout_url:
+          type: string
+    DevLoginRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+    DevLoginUser:
+      type: object
+      required: [id, email, display_name]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        display_name:
+          type: string
+        roles:
+          type: array
+          items:
+            type: string
+    DevLoginUsersResponse:
+      type: object
+      required: [users]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/DevLoginUser'
+    RoleBinding:
+      type: object
+      required: [role, domain_id, domain_slug]
+      properties:
+        id:
+          type: string
+          format: uuid
+        role:
+          type: string
+        domain_id:
+          type: string
+          format: uuid
+          nullable: true
+        domain_slug:
+          type: string
+          nullable: true
+        domain_name:
+          type: string
+          nullable: true
+    DomainPermission:
+      type: object
+      required: [domain_id, domain_slug, domain_name, permissions]
+      properties:
+        domain_id:
+          type: string
+          format: uuid
+        domain_slug:
+          type: string
+        domain_name:
+          type: string
+        permissions:
+          type: array
+          items:
+            type: string
+    MeResponse:
+      type: object
+      required: [user, roles, permissions, role_bindings, domain_permissions, is_dev]
+      properties:
+        is_dev:
+          type: boolean
+        user:
+          type: object
+          required: [id, email, display_name]
+          properties:
+            id:
+              type: string
+              format: uuid
+            email:
+              type: string
+            display_name:
+              type: string
+            is_active:
+              type: boolean
+            auth_provider:
+              type: string
+        roles:
+          type: array
+          items:
+            type: string
+        permissions:
+          type: array
+          items:
+            type: string
+        role_bindings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleBinding'
+        domain_permissions:
+          type: array
+          description: |
+            Effective permission set per domain, computed server-side using the
+            same semantics as authz.Can (union of global + domain-scoped
+            bindings), for cross-domain UI navigation checks.
+          items:
+            $ref: '#/components/schemas/DomainPermission'
+    AuditLog:
+      type: object
+      required: [id, action, resource_type, created_at]
+      properties:
+        id:
+          type: string
+          format: uuid
+        actor_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        action:
+          type: string
+        resource_type:
+          type: string
+        resource_id:
+          type: string
+          nullable: true
+        metadata:
+          type: object
+          additionalProperties: true
+        created_at:
+          type: string
+          format: date-time
+    AdminOverview:
+      type: object
+      required: [environment, users_count, roles_count, domains_count, permissions_count, recent_audit_logs]
+      properties:
+        environment:
+          type: string
+        users_count:
+          type: integer
+        roles_count:
+          type: integer
+        domains_count:
+          type: integer
+        permissions_count:
+          type: integer
+        recent_audit_logs:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLog'
+    AdminUserBindingInput:
+      type: object
+      required: [role_name]
+      properties:
+        role_name:
+          type: string
+        domain_id:
+          type: string
+          format: uuid
+          nullable: true
+    AdminUserCreate:
+      type: object
+      required: [email, display_name]
+      properties:
+        email:
+          type: string
+        display_name:
+          type: string
+        is_active:
+          type: boolean
+        bindings:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUserBindingInput'
+    AdminUserPatch:
+      type: object
+      properties:
+        email:
+          type: string
+        display_name:
+          type: string
+        is_active:
+          type: boolean
+        bindings:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUserBindingInput'
+    AdminUser:
+      type: object
+      required: [id, email, display_name, is_active, bindings]
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+        display_name:
+          type: string
+        is_active:
+          type: boolean
+        bindings:
+          type: array
+          items:
+            $ref: '#/components/schemas/RoleBinding'
+    AdminUsersResponse:
+      type: object
+      required: [users]
+      properties:
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminUser'
+    AdminRole:
+      type: object
+      required: [id, name, description, is_system, is_default, binding_count, permissions]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        description:
+          type: string
+        is_system:
+          type: boolean
+        is_default:
+          type: boolean
+        binding_count:
+          type: integer
+        permissions:
+          type: array
+          items:
+            type: string
+    AdminRolesResponse:
+      type: object
+      required: [roles]
+      properties:
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminRole'
+    AdminPermission:
+      type: object
+      required: [id, code, description]
+      properties:
+        id:
+          type: string
+          format: uuid
+        code:
+          type: string
+        description:
+          type: string
+    AdminPermissionsResponse:
+      type: object
+      required: [permissions]
+      properties:
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminPermission'
+    PingJobResponse:
+      type: object
+      required: [job_id, status, enqueued_at]
+      properties:
+        job_id:
+          type: integer
+          format: int64
+        status:
+          type: string
+          enum: [inserted, scheduled, available]
+        enqueued_at:
+          type: string
+          format: date-time
+    IngestionEvent:
+      type: object
+      required: [event_type, event_time, producer, job]
+      properties:
+        event_type:
+          type: string
+          enum: [START, RUNNING, COMPLETE, FAIL, ABORT, OTHER]
+        event_time:
+          type: string
+          format: date-time
+        producer:
+          type: string
+        run_id:
+          type: string
+        job:
+          type: object
+          required: [namespace, name]
+          properties:
+            namespace:
+              type: string
+            name:
+              type: string
+        inputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/DatasetRef'
+        outputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/DatasetRef'
+        metadata:
+          type: object
+          additionalProperties: true
+    DatasetRef:
+      type: object
+      required: [namespace, name]
+      properties:
+        namespace:
+          type: string
+        name:
+          type: string
+        facets:
+          type: object
+          additionalProperties: true
+    IngestionEventAccepted:
+      type: object
+      required: [accepted, audit_log_id, assets_upserted, edges_upserted]
+      properties:
+        accepted:
+          type: boolean
+        audit_log_id:
+          type: string
+          format: uuid
+        assets_upserted:
+          type: integer
+        edges_upserted:
+          type: integer
+        column_edges_upserted:
+          type: integer
+        assets_stale:
+          type: integer
+    CatalogAssetListItem:
+      type: object
+      required: [id, asset_key, name, platform, asset_type, source_origin, column_count]
+      properties:
+        id:
+          type: string
+          format: uuid
+        asset_key:
+          type: string
+        fqn:
+          type: string
+        service_name:
+          type: string
+        name:
+          type: string
+        platform:
+          type: string
+        database_name:
+          type: string
+        schema_name:
+          type: string
+        asset_type:
+          type: string
+        domain_id:
+          type: string
+          format: uuid
+          nullable: true
+        domain_slug:
+          type: string
+          nullable: true
+        domain_name:
+          type: string
+          nullable: true
+        description:
+          type: string
+        source_origin:
+          type: array
+          items:
+            type: string
+        tags:
+          type: array
+          items:
+            type: string
+        materialization:
+          type: string
+          nullable: true
+        latest_run_status:
+          type: string
+          nullable: true
+        latest_run_duration_ms:
+          type: number
+          nullable: true
+        latest_run_at:
+          type: string
+          format: date-time
+          nullable: true
+        column_count:
+          type: integer
+        certification_status:
+          type: string
+        tier:
+          type: string
+          nullable: true
+        has_pii:
+          type: boolean
+        owner_name:
+          type: string
+          nullable: true
+        owner_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        owner_source:
+          type: string
+          enum: [asset, domain, none]
+        steward_name:
+          type: string
+          nullable: true
+        steward_user_id:
+          type: string
+          format: uuid
+          nullable: true
+        steward_source:
+          type: string
+          enum: [asset, domain, none]
+        is_secure:
+          type: boolean
+        policy_count:
+          type: integer
+    CatalogAssetListResponse:
+      type: object
+      required: [assets, total, limit, offset]
+      properties:
+        assets:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogAssetListItem'
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    CatalogColumn:
+      type: object
+      required: [id, name, description, tags]
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        ordinal_position:
+          type: integer
+          nullable: true
+        data_type:
+          type: string
+          nullable: true
+        description:
+          type: string
+        tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/TagItem'
+        meta:
+          type: object
+          additionalProperties: true
+        is_nullable:
+          type: boolean
+          nullable: true
+        default_value:
+          type: string
+          nullable: true
+        is_primary_key:
+          type: boolean
+        is_foreign_key:
+          type: boolean
+        foreign_key_ref:
+          type: object
+          nullable: true
+          additionalProperties: true
+        is_masked:
+          type: boolean
+        masking_policies:
+          type: array
+          items:
+            type: string
+    LineageNode:
+      type: object
+      required: [asset_id, asset_key, name, asset_type, level]
+      properties:
+        asset_id:
+          type: string
+          format: uuid
+        asset_key:
+          type: string
+        name:
+          type: string
+        asset_type:
+          type: string
+        domain_id:
+          type: string
+          format: uuid
+          nullable: true
+        domain_slug:
+          type: string
+          nullable: true
+        domain_name:
+          type: string
+          nullable: true
+        level:
+          type: integer
+    CatalogAssetDetail:
+      type: object
+      required: [asset, columns, upstream, downstream, graph, classifications, glossary_terms, asset_tags, depth]
+      properties:
+        asset:
+          type: object
+          required: [id, asset_key, name, platform, asset_type, source_origin, tags, meta, created_at, updated_at]
+          properties:
+            id:
+              type: string
+              format: uuid
+            asset_key:
+              type: string
+            fqn:
+              type: string
+            service_name:
+              type: string
+            platform:
+              type: string
+            database_name:
+              type: string
+            schema_name:
+              type: string
+            name:
+              type: string
+            asset_type:
+              type: string
+            domain_id:
+              type: string
+              format: uuid
+              nullable: true
+            domain_slug:
+              type: string
+              nullable: true
+            domain_name:
+              type: string
+              nullable: true
+            description:
+              type: string
+            source_origin:
+              type: array
+              items:
+                type: string
+            dbt_unique_id:
+              type: string
+              nullable: true
+            materialization:
+              type: string
+              nullable: true
+            package_name:
+              type: string
+              nullable: true
+            tags:
+              type: array
+              items:
+                type: string
+            meta:
+              type: object
+              additionalProperties: true
+            owner_hint:
+              type: string
+              nullable: true
+            latest_run_status:
+              type: string
+              nullable: true
+            latest_run_duration_ms:
+              type: number
+              nullable: true
+            latest_run_at:
+              type: string
+              format: date-time
+              nullable: true
+            created_at:
+              type: string
+              format: date-time
+            updated_at:
+              type: string
+              format: date-time
+            certification_status:
+              type: string
+            tier:
+              type: string
+              nullable: true
+            owner_user_id:
+              type: string
+              format: uuid
+              nullable: true
+            owner_name:
+              type: string
+              nullable: true
+            steward_user_id:
+              type: string
+              format: uuid
+              nullable: true
+            steward_name:
+              type: string
+              nullable: true
+            owner_source:
+              type: string
+              enum: [asset, domain, none]
+            steward_source:
+              type: string
+              enum: [asset, domain, none]
+            explicit_owner_user_id:
+              type: string
+              format: uuid
+              nullable: true
+            explicit_steward_user_id:
+              type: string
+              format: uuid
+              nullable: true
+            edit_version:
+              type: integer
+            can_direct_save:
+              type: boolean
+            table_type:
+              type: string
+              nullable: true
+            ddl:
+              type: string
+              nullable: true
+            last_altered_at:
+              type: string
+              format: date-time
+              nullable: true
+            deleted_in_source_at:
+              type: string
+              format: date-time
+              nullable: true
+            manual_overrides:
+              type: array
+              items:
+                type: string
+            service_id:
+              type: string
+              format: uuid
+              nullable: true
+            is_secure:
+              type: boolean
+            snowflake_owner_role:
+              type: string
+              nullable: true
+        columns:
+          type: array
+          items:
+            $ref: '#/components/schemas/CatalogColumn'
+        classifications:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetClassification'
+        glossary_terms:
+          type: array
+          items:
+            $ref: '#/components/schemas/AssetGlossaryTerm'
+        asset_tags:
+          type: array
+          items:
+            $ref: '#/components/schemas/TagItem'
+        security:
+          $ref: '#/components/schemas/AssetSecuritySummary'
+        semantic_view:
+          $ref: '#/components/schemas/SemanticViewMetadata'
+          nullable: true
+        upstream:
+          type: array
+          items:
+            $ref: '#/components/schemas/LineageNode'
+        downstream:
+          type: array
+          items:
+            $ref: '#/components/schemas/LineageNode'
+        graph:
+          $ref: '#/components/schemas/LineageGraph'
+        depth:
+          type: integer
+    LineageGraph:
+      type: object
+      required: [nodes, edges, column_edges, truncated]
+      properties:
+        nodes:
+          type: array
+          items:
+            $ref: '#/components/schemas/GraphNode'
+        edges:
+          type: array
+          items:
+            type: object
+            required: [from, to]
+            properties:
+              from:
+                type: string
+                format: uuid
+              to:
+                type: string
+                format: uuid
+              edge_source:
+                type: string
+                description: Winning edge source after dedupe (dbt > snowflake_ddl / snowflake_semantic_view > snowflake_dependency > query_history / snowflake_access_history > snowflake_get_lineage)
+              edge_sources:
+                type: array
+                items:
+                  type: string
+                description: All distinct provenance sources supporting this edge, ordered by priority
+        column_edges:
+          type: array
+          items:
+            type: object
+            required: [from, from_column, to, to_column, transform]
+            properties:
+              from:
+                type: string
+                format: uuid
+              from_column:
+                type: string
+              to:
+                type: string
+                format: uuid
+              to_column:
+                type: string
+              transform:
+                type: string
+              edge_source:
+                type: string
+              edge_sources:
+                type: array
+                items:
+                  type: string
+        truncated:
+          type: boolean
+        lineage_meta:
+          type: object
+          properties:
+            sources_available:
+              type: array
+              items:
+                type: string
+            account_usage_latency_note:
+              type: string
+    GraphNode:
+      type: object
+      required: [id, asset_key, name, asset_type, level, columns]
+      properties:
+        id:
+          type: string
+          format: uuid
+        asset_key:
+          type: string
+        name:
+          type: string
+        asset_type:
+          type: string
+        platform:
+          type: string
+        source_origin:
+          type: array
+          items:
+            type: string
+        service_name:
+          type: string
+        database_name:
+          type: string
+        schema_name:
+          type: string
+        is_stub:
+          type: boolean
+        domain_id:
+          type: string
+          format: uuid
+          nullable: true
+        domain_slug:
+          type: string
+          nullable: true
+        domain_name:
+          type: string
+          nullable: true
+        level:
+          type: integer
+        columns:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name:
+                type: string
+              data_type:
+                type: string
+                nullable: true
+        certification_status:
+          type: string
+        tier:
+          type: string
+          nullable: true
+        has_pii:
+          type: boolean
+    CatalogSummary:
+      type: object
+      required: [assets_total, by_type, by_domain, last_ingestion]
+      properties:
+        assets_total:
+          type: integer
+        by_type:
+          type: array
+          items:
+            type: object
+            required: [asset_type, count]
+            properties:
+              asset_type:
+                type: string
+              count:
+                type: integer
+        by_domain:
+          type: array
+          items:
+            type: object
+            required: [domain_id, domain_slug, count]
+            properties:
+              domain_id:
+                type: string
+                format: uuid
+              domain_slug:
+                type: string
+              domain_name:
+                type: string
+              count:
+                type: integer
+        last_ingestion:
+          type: object
+          nullable: true
+          properties:
+            run_id:
+              type: string
+            status:
+              type: string
+            finished_at:
+              type: string
+              format: date-time
+              nullable: true
+            assets_upserted:
+              type: integer
+            edges_upserted:
+              type: integer
+
+    AssetClassification:
+      type: object
+      required: [id, classification_code, classification_name, severity, source]
+      properties:
+        id: { type: string, format: uuid }
+        column_name: { type: string, nullable: true }
+        classification_code: { type: string }
+        classification_name: { type: string }
+        severity: { type: integer }
+        color_key: { type: string }
+        source: { type: string }
+        propagated_from_asset_id: { type: string, format: uuid, nullable: true }
+        propagated_from_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+    AssetGlossaryTerm:
+      type: object
+      required: [link_id, term_id, slug, name, status]
+      properties:
+        link_id: { type: string, format: uuid }
+        column_name: { type: string, nullable: true }
+        term_id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        status: { type: string }
+        domain_slug: { type: string }
+    Classification:
+      type: object
+      required: [id, code, name, description, severity, color_key]
+      properties:
+        id: { type: string, format: uuid }
+        code: { type: string }
+        name: { type: string }
+        description: { type: string }
+        severity: { type: integer }
+        color_key: { type: string }
+    GlossaryTerm:
+      type: object
+      required: [id, slug, name, definition, synonyms, domain_id, domain_slug, domain_name, status, version, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        definition: { type: string }
+        synonyms: { type: array, items: { type: string } }
+        domain_id: { type: string, format: uuid }
+        domain_slug: { type: string }
+        domain_name: { type: string }
+        status: { type: string }
+        owner_user_id: { type: string, format: uuid, nullable: true }
+        owner_name: { type: string, nullable: true }
+        steward_user_id: { type: string, format: uuid, nullable: true }
+        steward_name: { type: string, nullable: true }
+        version: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    GlossaryTermList:
+      type: object
+      required: [terms, total, limit, offset]
+      properties:
+        terms: { type: array, items: { $ref: '#/components/schemas/GlossaryTerm' } }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+    GlossaryTermCreate:
+      type: object
+      required: [name, definition, domain]
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        definition: { type: string }
+        synonyms: { type: array, items: { type: string } }
+        domain: { type: string }
+        owner_user_id: { type: string, format: uuid, nullable: true }
+        steward_user_id: { type: string, format: uuid, nullable: true }
+    GlossaryTermUpdateProposal:
+      type: object
+      required: [base_version]
+      properties:
+        name: { type: string }
+        definition: { type: string }
+        synonyms: { type: array, items: { type: string } }
+        owner_user_id: { type: string, format: uuid, nullable: true }
+        steward_user_id: { type: string, format: uuid, nullable: true }
+        base_version: { type: integer }
+    GlossaryLink:
+      type: object
+      required: [id, term_id, asset_id, column_name]
+      properties:
+        id: { type: string, format: uuid }
+        term_id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        column_name: { type: string }
+    GlossaryTermLink:
+      type: object
+      required: [id, term_id, asset_id, asset_key, asset_name, asset_type]
+      properties:
+        id: { type: string, format: uuid }
+        term_id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        asset_key: { type: string }
+        asset_name: { type: string }
+        asset_type: { type: string }
+        domain_slug: { type: string, nullable: true }
+        column_name: { type: string, nullable: true }
+    GlossaryTermDetail:
+      type: object
+      required: [term, links, pending_approvals]
+      properties:
+        term: { $ref: '#/components/schemas/GlossaryTerm' }
+        links: { type: array, items: { $ref: '#/components/schemas/GlossaryTermLink' } }
+        pending_approvals:
+          type: array
+          items:
+            type: object
+            properties:
+              id: { type: string, format: uuid }
+              request_type: { type: string }
+              status: { type: string }
+              requested_by_name: { type: string }
+              created_at: { type: string, format: date-time }
+    ApprovalCreated:
+      type: object
+      required: [request_id, status]
+      properties:
+        request_id: { type: string, format: uuid }
+        term_id: { type: string, format: uuid }
+        status: { type: string }
+    AssetGovernanceRequest:
+      type: object
+      required: [action]
+      properties:
+        action: { type: string, enum: [certification, ownership, classification] }
+        certification_status: { type: string, enum: [none, verified, deprecated] }
+        tier: { type: string, enum: [tier_1, tier_2, tier_3] }
+        owner_user_id: { type: string, format: uuid, nullable: true }
+        steward_user_id: { type: string, format: uuid, nullable: true }
+        operation: { type: string, enum: [add, remove] }
+        column_name: { type: string, nullable: true }
+        classification_code: { type: string }
+    ApprovalTarget:
+      type: object
+      properties:
+        target_type: { type: string }
+        target_id: { type: string, format: uuid, nullable: true }
+        target_name: { type: string }
+        asset_key: { type: string }
+        asset_type: { type: string }
+        domain_slug: { type: string, nullable: true }
+        slug: { type: string }
+        status: { type: string }
+        certification_status: { type: string }
+        tier: { type: string, nullable: true }
+    ApprovalStep:
+      type: object
+      required: [id, step_order, required_role, status]
+      properties:
+        id: { type: string, format: uuid }
+        step_order: { type: integer }
+        required_role: { type: string }
+        status: { type: string }
+        decided_by: { type: string, format: uuid, nullable: true }
+        decided_by_name: { type: string, nullable: true }
+        comment: { type: string, nullable: true }
+        decided_at: { type: string, format: date-time, nullable: true }
+    ApprovalRequestItem:
+      type: object
+      required: [id, request_type, target_type, domain_id, domain_slug, status, payload, requested_by, requested_by_name, created_at]
+      properties:
+        id: { type: string, format: uuid }
+        request_type: { type: string }
+        target_type: { type: string }
+        target_id: { type: string, format: uuid, nullable: true }
+        domain_id: { type: string, format: uuid }
+        domain_slug: { type: string }
+        domain_name: { type: string, nullable: true }
+        status: { type: string }
+        base_version: { type: integer, nullable: true }
+        payload: { type: object, additionalProperties: true }
+        requested_by: { type: string, format: uuid }
+        requested_by_name: { type: string }
+        decided_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        current_step: { type: integer }
+        required_role: { type: string }
+        target_name: { type: string }
+    ApprovalList:
+      type: object
+      required: [requests, total, limit, offset]
+      properties:
+        requests: { type: array, items: { $ref: '#/components/schemas/ApprovalRequestItem' } }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+    ApprovalDiffEntry:
+      type: object
+      required: [field, from, to]
+      properties:
+        field: { type: string }
+        from: { nullable: true }
+        to: { nullable: true }
+    ApprovalDetail:
+      type: object
+      required: [request, steps, current, proposed, diff]
+      properties:
+        target:
+          $ref: '#/components/schemas/ApprovalTarget'
+        request:
+          type: object
+          additionalProperties: true
+          properties:
+            id: { type: string, format: uuid }
+            request_type: { type: string }
+            target_type: { type: string }
+            target_id: { type: string, format: uuid, nullable: true }
+            domain_id: { type: string, format: uuid }
+            domain_slug: { type: string }
+            status: { type: string }
+            payload: { type: object, additionalProperties: true }
+            requested_by_name: { type: string }
+            requested_by_email: { type: string }
+            created_at: { type: string, format: date-time }
+        steps: { type: array, items: { $ref: '#/components/schemas/ApprovalStep' } }
+        current: { type: object, additionalProperties: true }
+        proposed: { type: object, additionalProperties: true }
+        diff: { type: array, items: { $ref: '#/components/schemas/ApprovalDiffEntry' } }
+    GovernanceScorecard:
+      type: object
+      description: "with_owner_pct and with_steward_pct count effective ownership: asset override OR the owning domain's default_owner_user_id / default_steward_user_id."
+      required: [assets_total, with_description_pct, with_owner_pct, with_steward_pct, verified_pct, pii_assets_count, approved_terms_count, pending_approvals_count]
+      properties:
+        assets_total: { type: integer }
+        with_description_pct: { type: number }
+        with_owner_pct: { type: number }
+        with_steward_pct: { type: number }
+        verified_pct: { type: number }
+        pii_assets_count: { type: integer }
+        approved_terms_count: { type: integer }
+        pending_approvals_count: { type: integer }
+
+    ImpactSummary:
+      type: object
+      required: [source_asset_id, source_asset_key, depth, total_downstream_assets, by_domain, by_asset_type, pii_impacted_count, verified_impacted_count, max_depth, impacted_assets]
+      properties:
+        source_asset_id: { type: string, format: uuid }
+        source_asset_key: { type: string }
+        column: { type: string, nullable: true }
+        depth: { type: integer }
+        total_downstream_assets: { type: integer }
+        by_domain:
+          type: array
+          items:
+            type: object
+            required: [domain_slug, count]
+            properties:
+              domain_slug: { type: string }
+              count: { type: integer }
+        by_asset_type:
+          type: array
+          items:
+            type: object
+            required: [asset_type, count]
+            properties:
+              asset_type: { type: string }
+              count: { type: integer }
+        pii_impacted_count: { type: integer }
+        verified_impacted_count: { type: integer }
+        max_depth: { type: integer }
+        impacted_assets:
+          type: array
+          items:
+            type: object
+            required: [asset_id, asset_key, name, asset_type, level, certification_status, has_pii, matched_columns]
+            properties:
+              asset_id: { type: string, format: uuid }
+              asset_key: { type: string }
+              name: { type: string }
+              asset_type: { type: string }
+              domain_id: { type: string, format: uuid, nullable: true }
+              domain_slug: { type: string, nullable: true }
+              level: { type: integer }
+              certification_status: { type: string }
+              has_pii: { type: boolean }
+              matched_columns:
+                type: array
+                items: { type: string }
+    AssetEditRequest:
+      type: object
+      required: [base_edit_version]
+      properties:
+        base_edit_version: { type: integer }
+        base_updated_at: { type: string }
+        description: { type: string }
+        tags: { type: array, items: { type: string } }
+        tier: { type: string, nullable: true, enum: [tier_1, tier_2, tier_3, ''] }
+        certification_status: { type: string, enum: [none, verified, deprecated] }
+        owner_user_id: { type: string, format: uuid, nullable: true }
+        steward_user_id: { type: string, format: uuid, nullable: true }
+        classifications_add:
+          type: array
+          items:
+            type: object
+            required: [code]
+            properties:
+              code: { type: string }
+              column_name: { type: string }
+        classifications_remove:
+          type: array
+          items:
+            type: object
+            required: [code]
+            properties:
+              code: { type: string }
+              column_name: { type: string }
+        columns:
+          type: array
+          items:
+            type: object
+            required: [name]
+            properties:
+              name: { type: string }
+              description: { type: string, nullable: true }
+              tags: { type: array, items: { type: string } }
+        glossary_add:
+          type: array
+          items:
+            type: object
+            required: [term_id]
+            properties:
+              term_id: { type: string, format: uuid }
+              column_name: { type: string }
+        glossary_remove:
+          type: array
+          items: { type: string, format: uuid }
+        reason: { type: string }
+    QualityAssertion:
+      type: object
+      required: [id, asset_id, asset_key, assertion_type, name, status]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        asset_key: { type: string }
+        asset_name: { type: string }
+        domain_slug: { type: string, nullable: true }
+        column_name: { type: string, nullable: true }
+        assertion_type: { type: string }
+        name: { type: string }
+        config: { type: object, additionalProperties: true }
+        status: { type: string }
+        last_result: { type: object, additionalProperties: true }
+        last_run_at: { type: string, format: date-time, nullable: true }
+        created_at: { type: string, format: date-time }
+        dimension: { type: string, nullable: true }
+        severity: { type: string, nullable: true }
+        blocking: { type: boolean, nullable: true }
+        threshold_pct: { type: number, nullable: true }
+        level: { type: string, nullable: true }
+        dbt_unique_id: { type: string, nullable: true }
+        attached_node: { type: string, nullable: true }
+        alias: { type: string, nullable: true }
+        original_file_path: { type: string, nullable: true }
+        fail_calc: { type: string, nullable: true }
+        warn_if: { type: string, nullable: true }
+        error_if: { type: string, nullable: true }
+        filter: { type: string, nullable: true }
+        where: { type: string, nullable: true }
+        raw_code: { type: string, nullable: true }
+        compiled_code: { type: string, nullable: true }
+        tags: { type: array, items: { type: string } }
+        failures: { type: integer, nullable: true }
+        execution_time: { type: number, nullable: true }
+        message: { type: string, nullable: true }
+        source: { type: string }
+        kwargs: { type: object, additionalProperties: true }
+        test_metadata: { type: object, additionalProperties: true }
+        meta: { type: object, additionalProperties: true }
+        timing: { type: array, items: { type: object, additionalProperties: true } }
+    QualityAssertionList:
+      type: object
+      required: [assertions, total, limit, offset]
+      properties:
+        assertions: { type: array, items: { $ref: '#/components/schemas/QualityAssertion' } }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
+    QualityAssertionCreate:
+      type: object
+      required: [asset_id, assertion_type, name]
+      properties:
+        asset_id: { type: string, format: uuid }
+        column_name: { type: string }
+        assertion_type: { type: string, enum: [freshness, row_count_min, not_null, unique, schema_drift, custom] }
+        name: { type: string }
+        config: { type: object, additionalProperties: true }
+        status: { type: string, enum: [pass, fail, warn, error, skipped, not_run, unknown] }
+        last_result: { type: object, additionalProperties: true }
+        dimension: { type: string }
+        severity: { type: string }
+        blocking: { type: boolean }
+        threshold_pct: { type: number }
+        level: { type: string, enum: [column, model] }
+    QualitySummary:
+      type: object
+      required: [total, pass, fail, warn, unknown]
+      properties:
+        total: { type: integer }
+        pass: { type: integer }
+        fail: { type: integer }
+        warn: { type: integer }
+        error: { type: integer }
+        skipped: { type: integer }
+        not_run: { type: integer }
+        unknown: { type: integer }
+        pass_rate_pct: { type: number }
+        blocking_total: { type: integer }
+        dq_score_avg_pct: { type: number, nullable: true }
+        scored_assets_total: { type: integer }
+        by_dimension:
+          type: array
+          items:
+            type: object
+            properties:
+              dimension: { type: string }
+              count: { type: integer }
+    DqCurrentScore:
+      type: object
+      required: [id, asset_id, asset_fqn, dimension, status, tests_total, tests_passed, tests_failed, tests_warned, tests_error, tests_skipped, tests_not_run, source_system, computed_at, synced_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        asset_fqn: { type: string }
+        asset_name: { type: string }
+        service_name: { type: string }
+        domain_slug: { type: string, nullable: true }
+        domain_name: { type: string, nullable: true }
+        data_product_code: { type: string, nullable: true }
+        dimension: { type: string }
+        score_pct: { type: number, nullable: true }
+        status: { type: string, enum: [pass, warn, fail, error, not_run] }
+        tests_total: { type: integer }
+        tests_passed: { type: integer }
+        tests_failed: { type: integer }
+        tests_warned: { type: integer }
+        tests_error: { type: integer }
+        tests_skipped: { type: integer }
+        tests_not_run: { type: integer }
+        run_id: { type: string, nullable: true }
+        source_system: { type: string, enum: [dbt, manual, snowflake_dq_table] }
+        computed_at: { type: string, format: date-time }
+        synced_at: { type: string, format: date-time }
+    DqScoreListResponse:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DqCurrentScore'
+        total: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
+    AssetDqScoreResponse:
+      type: object
+      required: [asset_id, fqn, by_dimension, source_system_priority]
+      properties:
+        asset_id: { type: string, format: uuid }
+        fqn: { type: string }
+        overall:
+          $ref: '#/components/schemas/DqCurrentScore'
+          nullable: true
+        by_dimension:
+          type: array
+          items:
+            $ref: '#/components/schemas/DqCurrentScore'
+        source_system_priority: { type: string }
+
+    AssetProfile:
+      type: object
+      required: [asset_id, has_profile]
+      properties:
+        asset_id: { type: string, format: uuid }
+        has_profile: { type: boolean }
+        has_stats: { type: boolean }
+        row_count: { type: integer, nullable: true }
+        size_bytes: { type: integer, nullable: true }
+        column_stats: { type: object, additionalProperties: true }
+        catalog_stats: { type: object, additionalProperties: true }
+        last_modified: { type: string, nullable: true }
+        profiled_at: { type: string, format: date-time, nullable: true }
+        columns:
+          type: array
+          items:
+            type: object
+            properties:
+              name: { type: string }
+              data_type: { type: string }
+              ordinal_position: { type: integer }
+              description: { type: string }
+              meta: { type: object, additionalProperties: true }
+
+    AdminDomain:
+      type: object
+      required: [id, slug, name, is_active, assets_count, bindings_count]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        is_active: { type: boolean }
+        default_owner_user_id: { type: string, format: uuid, nullable: true }
+        default_owner_name: { type: string, nullable: true }
+        default_steward_user_id: { type: string, format: uuid, nullable: true }
+        default_steward_name: { type: string, nullable: true }
+        assets_count: { type: integer }
+        bindings_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    DomainCreate:
+      type: object
+      required: [slug, name]
+      properties:
+        slug: { type: string, pattern: '^[a-z0-9][a-z0-9_-]*$' }
+        name: { type: string }
+        description: { type: string }
+        default_owner_user_id: { type: string, format: uuid, nullable: true }
+        default_steward_user_id: { type: string, format: uuid, nullable: true }
+    DomainPatch:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        default_owner_user_id: { type: string, format: uuid, nullable: true }
+        default_steward_user_id: { type: string, format: uuid, nullable: true }
+        clear_owner: { type: boolean }
+        clear_steward: { type: boolean }
+        is_active: { type: boolean }
+    IngestionUploadAccepted:
+      type: object
+      required: [run_id, job_id, status]
+      properties:
+        run_id: { type: string }
+        job_id: { type: integer, format: int64 }
+        status: { type: string }
+    IngestionRunLog:
+      type: object
+      required: [id, ts, level, logger, message]
+      properties:
+        id: { type: integer, format: int64 }
+        ts: { type: string, format: date-time }
+        level: { type: string, enum: [debug, info, warning, error] }
+        logger: { type: string }
+        message: { type: string }
+        extra: { type: object, additionalProperties: true }
+    IngestionRunLogEntry:
+      type: object
+      required: [level, message]
+      properties:
+        level: { type: string }
+        logger: { type: string }
+        message: { type: string }
+        extra: { type: object, additionalProperties: true }
+    IngestionRunProgress:
+      type: object
+      required: [run_id, status]
+      properties:
+        run_id: { type: string }
+        status: { type: string }
+        service_id: { type: string, format: uuid, nullable: true }
+        progress: { type: object, additionalProperties: true }
+        checkpoint_path: { type: string, nullable: true }
+        error_message: { type: string, nullable: true }
+        finished_at: { type: string, format: date-time, nullable: true }
+    IngestionRun:
+      type: object
+      required: [id, source_type, run_id, status, assets_upserted, edges_upserted, started_at]
+      properties:
+        id: { type: string, format: uuid }
+        source_type: { type: string }
+        run_id: { type: string }
+        producer: { type: string }
+        status: { type: string, enum: [queued, running, completed, partial, failed] }
+        service_id: { type: string, format: uuid, nullable: true }
+        service_name: { type: string, nullable: true }
+        service_platform: { type: string, nullable: true }
+        schedule_id: { type: string, format: uuid, nullable: true }
+        schedule_name: { type: string, nullable: true }
+        uploaded_by: { type: string, format: uuid, nullable: true }
+        uploaded_by_name: { type: string, nullable: true }
+        triggered_by: { type: string, format: uuid, nullable: true }
+        triggered_by_name: { type: string, nullable: true }
+        assets_upserted: { type: integer }
+        assets_enriched: { type: integer }
+        assets_stale: { type: integer }
+        edges_upserted: { type: integer }
+        column_edges_upserted: { type: integer }
+        warnings:
+          type: array
+          items: { type: string }
+        summary: { type: object, additionalProperties: true }
+        progress: { type: object, additionalProperties: true }
+        started_at: { type: string, format: date-time }
+        finished_at: { type: string, format: date-time, nullable: true }
+        error_message: { type: string, nullable: true }
+    Service:
+      type: object
+      required: [id, name, display_name, platform, description, connection_config, is_enabled, asset_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        name: { type: string }
+        display_name: { type: string }
+        platform: { type: string, enum: [snowflake, dbt, postgres, bigquery, duckdb, spark] }
+        description: { type: string }
+        target_service_id: { type: string, format: uuid, nullable: true }
+        target_service_name: { type: string, nullable: true }
+        connection_config: { type: object, additionalProperties: true }
+        is_enabled: { type: boolean }
+        last_tested_at: { type: string, format: date-time, nullable: true }
+        last_test_status: { type: string, nullable: true }
+        last_test_message: { type: string, nullable: true }
+        last_test_result: { type: object, additionalProperties: true, nullable: true }
+        last_run_at: { type: string, format: date-time, nullable: true }
+        last_run_status: { type: string, nullable: true }
+        asset_count: { type: integer }
+        active_schedule_count: { type: integer }
+        next_scheduled_run_at: { type: string, format: date-time, nullable: true }
+        credentials_configured:
+          type: object
+          additionalProperties: { type: boolean }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    ServiceCreate:
+      type: object
+      required: [name, platform]
+      properties:
+        name: { type: string }
+        display_name: { type: string }
+        platform: { type: string, enum: [snowflake, dbt, postgres, bigquery, duckdb, spark] }
+        description: { type: string }
+        target_service_id: { type: string, format: uuid, nullable: true }
+        connection_config: { type: object, additionalProperties: true }
+        credentials: { $ref: '#/components/schemas/ServiceCredentials' }
+        is_enabled: { type: boolean }
+    ServiceCredentials:
+      type: object
+      description: Plaintext credentials typed in the UI. Stored AES-256-GCM encrypted in services.secrets_enc and never returned.
+      properties:
+        password: { type: string }
+        private_key: { type: string, description: "PEM or base64-encoded PEM" }
+        private_key_passphrase: { type: string }
+    IngestionSchedule:
+      type: object
+      required:
+        - id
+        - service_id
+        - service_name
+        - service_display_name
+        - service_platform
+        - service_is_enabled
+        - name
+        - description
+        - cron_expr
+        - timezone
+        - is_enabled
+        - created_at
+        - updated_at
+      properties:
+        id: { type: string, format: uuid }
+        service_id: { type: string, format: uuid }
+        service_name: { type: string }
+        service_display_name: { type: string }
+        service_platform: { type: string }
+        service_is_enabled: { type: boolean }
+        name: { type: string }
+        description: { type: string }
+        cron_expr: { type: string }
+        timezone: { type: string }
+        is_enabled: { type: boolean }
+        next_run_at: { type: string, format: date-time, nullable: true }
+        last_run_at: { type: string, format: date-time, nullable: true }
+        last_run_id: { type: string, nullable: true }
+        last_run_status: { type: string, nullable: true }
+        last_skip_reason: { type: string, nullable: true }
+        last_skipped_at: { type: string, format: date-time, nullable: true }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        updated_by: { type: string, format: uuid, nullable: true }
+        updated_by_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    IngestionScheduleCreate:
+      type: object
+      required: [service_id, name, cron_expr]
+      properties:
+        service_id: { type: string, format: uuid }
+        name: { type: string }
+        description: { type: string }
+        cron_expr: { type: string }
+        timezone: { type: string, default: Asia/Jakarta }
+        is_enabled: { type: boolean, default: true }
+    IngestionSchedulePatch:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        cron_expr: { type: string }
+        timezone: { type: string }
+        is_enabled: { type: boolean }
+    IngestionSchedulePreviewRequest:
+      type: object
+      required: [cron_expr]
+      properties:
+        cron_expr: { type: string }
+        timezone: { type: string, default: Asia/Jakarta }
+        count: { type: integer, default: 5 }
+    IngestionSchedulePreviewResponse:
+      type: object
+      required: [valid, normalized_cron, timezone, next_runs, next_runs_local]
+      properties:
+        valid: { type: boolean }
+        normalized_cron: { type: string }
+        timezone: { type: string }
+        next_runs:
+          type: array
+          items: { type: string, format: date-time }
+        next_runs_local:
+          type: array
+          items: { type: string }
+    ServiceTestConfigRequest:
+      type: object
+      required: [connection_config]
+      properties:
+        name: { type: string }
+        platform: { type: string, enum: [snowflake] }
+        connection_config: { type: object, additionalProperties: true }
+        credentials: { $ref: '#/components/schemas/ServiceCredentials' }
+        service_id: { type: string, format: uuid, description: "Optional: use stored encrypted credentials when credentials are omitted" }
+    ServicePatch:
+      type: object
+      properties:
+        display_name: { type: string }
+        platform: { type: string }
+        description: { type: string }
+        target_service_id: { type: string, format: uuid, nullable: true }
+        clear_target_service_id: { type: boolean }
+        connection_config: { type: object, additionalProperties: true }
+        credentials: { $ref: '#/components/schemas/ServiceCredentials' }
+        is_enabled: { type: boolean }
+    ServiceRunAccepted:
+      type: object
+      required: [run_id, job_id, status]
+      properties:
+        run_id: { type: string }
+        job_id: { type: integer, format: int64 }
+        status: { type: string }
+
+    TagItem:
+      type: object
+      required: [id, fqn, name, slug, group_id, group_slug, group_name, color_key, mutually_exclusive, source]
+      properties:
+        id: { type: string }
+        tag_id: { type: string }
+        fqn: { type: string }
+        name: { type: string }
+        slug: { type: string }
+        group_id: { type: string }
+        group_slug: { type: string }
+        group_name: { type: string }
+        color_key: { type: string }
+        mutually_exclusive: { type: boolean }
+        source: { type: string }
+        column_name: { type: string, nullable: true }
+        description: { type: string }
+        propagated_from_asset_id: { type: string, nullable: true }
+        propagated_from_name: { type: string, nullable: true }
+    Tag:
+      type: object
+      required: [id, group_id, group_slug, slug, fqn, name]
+      properties:
+        id: { type: string, format: uuid }
+        group_id: { type: string, format: uuid }
+        group_slug: { type: string }
+        group_name: { type: string }
+        mutually_exclusive: { type: boolean }
+        sort_order: { type: integer }
+        slug: { type: string }
+        fqn: { type: string }
+        name: { type: string }
+        description: { type: string }
+        color_key: { type: string }
+        source: { type: string }
+        usage_count: { type: integer }
+        created_at: { type: string }
+        updated_at: { type: string }
+    TagGroup:
+      type: object
+      required: [id, slug, name, mutually_exclusive, is_system]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        mutually_exclusive: { type: boolean }
+        is_system: { type: boolean }
+        sort_order: { type: integer }
+        tag_count: { type: integer }
+        usage_count: { type: integer }
+        tags:
+          type: array
+          items: { $ref: '#/components/schemas/Tag' }
+        created_at: { type: string }
+        updated_at: { type: string }
+    TagGroupCreate:
+      type: object
+      required: [name]
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        mutually_exclusive: { type: boolean }
+        sort_order: { type: integer }
+    TagGroupPatch:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        mutually_exclusive: { type: boolean }
+        sort_order: { type: integer }
+    TagCreate:
+      type: object
+      required: [group_id, name]
+      properties:
+        group_id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        color_key: { type: string }
+    TagPatch:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        color_key: { type: string }
+    AssetTagAssignRequest:
+      type: object
+      required: [tag_id]
+      properties:
+        tag_id: { type: string, format: uuid }
+        column_name: { type: string, nullable: true }
+        replace_in_group: { type: boolean }
+    AssetPolicy:
+      type: object
+      required: [id, policy_name, policy_fqn, policy_kind, policy_status, ref_arg_column_names, source, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        policy_name: { type: string }
+        policy_db: { type: string }
+        policy_schema: { type: string }
+        policy_fqn: { type: string }
+        policy_kind: { type: string }
+        ref_column_name: { type: string, nullable: true }
+        ref_arg_column_names:
+          type: array
+          items: { type: string }
+        tag_db: { type: string, nullable: true }
+        tag_schema: { type: string, nullable: true }
+        tag_name: { type: string, nullable: true }
+        tag_value: { type: string, nullable: true }
+        policy_status: { type: string }
+        body_excerpt: { type: string, nullable: true }
+        source: { type: string }
+        updated_at: { type: string, format: date-time }
+    AssetGrant:
+      type: object
+      required: [id, grantee_name, grantee_type, privilege, grant_option, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        grantee_name: { type: string }
+        grantee_type: { type: string }
+        privilege: { type: string }
+        grant_option: { type: boolean }
+        granted_by: { type: string, nullable: true }
+        updated_at: { type: string, format: date-time }
+    AssetSecuritySummary:
+      type: object
+      required: [is_secure, policy_count, masking_policy_count, row_access_policy_count, aggregation_policy_count, projection_policy_count, grant_count, policies]
+      properties:
+        is_secure: { type: boolean }
+        snowflake_owner_role: { type: string, nullable: true }
+        policy_count: { type: integer }
+        masking_policy_count: { type: integer }
+        row_access_policy_count: { type: integer }
+        aggregation_policy_count: { type: integer }
+        projection_policy_count: { type: integer }
+        privacy_policy_count: { type: integer }
+        grant_count: { type: integer }
+        policies:
+          type: array
+          items: { $ref: '#/components/schemas/AssetPolicy' }
+    AssetSecurityDetail:
+      type: object
+      required: [asset_id, fqn, is_secure, counts, policies, grants]
+      properties:
+        asset_id: { type: string, format: uuid }
+        fqn: { type: string }
+        is_secure: { type: boolean }
+        snowflake_owner_role: { type: string, nullable: true }
+        counts:
+          type: object
+          required: [policy_count, masking_policy_count, row_access_policy_count, aggregation_policy_count, projection_policy_count, grant_count]
+          properties:
+            policy_count: { type: integer }
+            masking_policy_count: { type: integer }
+            row_access_policy_count: { type: integer }
+            aggregation_policy_count: { type: integer }
+            projection_policy_count: { type: integer }
+            privacy_policy_count: { type: integer }
+            other_policy_count: { type: integer }
+            grant_count: { type: integer }
+        policies:
+          type: array
+          items: { $ref: '#/components/schemas/AssetPolicy' }
+        grants:
+          type: array
+          items: { $ref: '#/components/schemas/AssetGrant' }
+    SemanticViewMetadata:
+      type: object
+      additionalProperties: true
+      properties:
+        logical_tables:
+          type: array
+          items: { type: object, additionalProperties: true }
+        dimensions:
+          type: array
+          items: { type: object, additionalProperties: true }
+        facts:
+          type: array
+          items: { type: object, additionalProperties: true }
+        metrics:
+          type: array
+          items: { type: object, additionalProperties: true }
+        relationships:
+          type: array
+          items: { type: object, additionalProperties: true }
+        source_tables:
+          type: array
+          items: { type: string }
+    SampleDataColumn:
+      type: object
+      required: [name, data_type, is_masked, redacted]
+      properties:
+        name: { type: string }
+        data_type: { type: string }
+        is_masked: { type: boolean }
+        redacted: { type: boolean }
+        redact_reason: { type: string }
+    AssetSampleData:
+      type: object
+      required: [has_sample_data, asset_id, columns, rows, row_limit, row_count_sampled, redacted_columns, warnings]
+      properties:
+        has_sample_data: { type: boolean }
+        asset_id: { type: string, format: uuid }
+        columns:
+          type: array
+          items: { $ref: '#/components/schemas/SampleDataColumn' }
+        rows:
+          type: array
+          items: { type: object, additionalProperties: true }
+        row_limit: { type: integer }
+        row_count_sampled: { type: integer }
+        redacted_columns:
+          type: array
+          items: { type: string }
+        warnings:
+          type: array
+          items: { type: string }
+        sampled_at: { type: string, format: date-time, nullable: true }
+    AssetSampleQuery:
+      type: object
+      required: [id, asset_id, title, description, sql_text, language, source, execution_count, is_public, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        title: { type: string }
+        description: { type: string }
+        sql_text: { type: string }
+        language: { type: string }
+        source: { type: string, enum: [manual, query_history, auto_template] }
+        execution_count: { type: integer }
+        avg_duration_ms: { type: integer, nullable: true }
+        last_executed_at: { type: string, format: date-time, nullable: true }
+        is_public: { type: boolean }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    SampleQueryCreate:
+      type: object
+      required: [title, sql_text]
+      properties:
+        title: { type: string }
+        description: { type: string }
+        sql_text: { type: string }
+        is_public: { type: boolean }
+    SampleQueryPatch:
+      type: object
+      properties:
+        title: { type: string }
+        description: { type: string }
+        sql_text: { type: string }
+        is_public: { type: boolean }
+    MarketplaceProductCard:
+      type: object
+      required: [id, slug, global_name, listing_name, title, subtitle, state, distribution, visibility, source_system, categories, asset_count, dq_status, updated_at, is_stale]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        global_name: { type: string }
+        listing_name: { type: string }
+        title: { type: string }
+        subtitle: { type: string }
+        state: { type: string }
+        distribution: { type: string }
+        visibility: { type: string, enum: [public, internal, restricted] }
+        source_system: { type: string, enum: [snowflake_marketplace, snowflake_tag_fallback] }
+        domain_slug: { type: string, nullable: true }
+        domain_name: { type: string, nullable: true }
+        owner_name: { type: string, nullable: true }
+        categories:
+          type: array
+          items: { type: string }
+        asset_count: { type: integer }
+        dq_overall_score_pct: { type: number, nullable: true }
+        dq_status: { type: string }
+        published_on: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time }
+        is_stale: { type: boolean }
+    MarketplaceProductListResponse:
+      type: object
+      required: [items, total, page, page_size]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/MarketplaceProductCard' }
+        total: { type: integer }
+        page: { type: integer }
+        page_size: { type: integer }
+        last_synced_at: { type: string, format: date-time, nullable: true }
+    MarketplaceProductDetail:
+      type: object
+      required: [id, slug, global_name, listing_name, source_system, state, distribution, visibility, updated_at, is_stale, definition, dq_metrics, lineage_summary, sample_queries, dictionary, assets]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        global_name: { type: string }
+        listing_name: { type: string }
+        source_system: { type: string, enum: [snowflake_marketplace, snowflake_tag_fallback] }
+        state: { type: string }
+        distribution: { type: string }
+        visibility: { type: string, enum: [public, internal, restricted] }
+        domain_slug: { type: string, nullable: true }
+        domain_name: { type: string, nullable: true }
+        published_on: { type: string, format: date-time, nullable: true }
+        source_updated_at: { type: string, format: date-time, nullable: true }
+        updated_at: { type: string, format: date-time }
+        is_stale: { type: boolean }
+        definition:
+          type: object
+          required: [title, subtitle, description, categories, business_needs, data_attributes]
+          properties:
+            title: { type: string }
+            subtitle: { type: string }
+            description: { type: string }
+            owner_name: { type: string, nullable: true }
+            approver_contact: { type: string, nullable: true }
+            support_contact: { type: string, nullable: true }
+            categories:
+              type: array
+              items: { type: string }
+            business_needs:
+              type: array
+              items: { type: string }
+            data_attributes: { type: object, additionalProperties: true }
+            published_on: { type: string, format: date-time, nullable: true }
+        dq_metrics:
+          type: object
+          required: [status, by_dimension, by_asset]
+          properties:
+            overall_score_pct: { type: number, nullable: true }
+            status: { type: string }
+            computed_at: { type: string, format: date-time, nullable: true }
+            by_dimension:
+              type: array
+              items:
+                type: object
+                required: [dimension, status, tests_total, tests_passed, tests_failed, tests_warned, tests_error]
+                properties:
+                  dimension: { type: string }
+                  score_pct: { type: number, nullable: true }
+                  status: { type: string }
+                  tests_total: { type: integer }
+                  tests_passed: { type: integer }
+                  tests_failed: { type: integer }
+                  tests_warned: { type: integer }
+                  tests_error: { type: integer }
+            by_asset:
+              type: array
+              items:
+                type: object
+                required: [asset_id, asset_fqn, asset_name, status, tests_total, tests_passed, tests_failed, source_system, computed_at]
+                properties:
+                  asset_id: { type: string, format: uuid }
+                  asset_fqn: { type: string }
+                  asset_name: { type: string }
+                  score_pct: { type: number, nullable: true }
+                  status: { type: string }
+                  tests_total: { type: integer }
+                  tests_passed: { type: integer }
+                  tests_failed: { type: integer }
+                  source_system: { type: string }
+                  computed_at: { type: string, format: date-time }
+        lineage_summary:
+          type: object
+          required: [node_count, edge_count, relations]
+          properties:
+            node_count: { type: integer }
+            edge_count: { type: integer }
+            relations:
+              type: array
+              items:
+                type: object
+                required: [from_asset_id, from_name, to_asset_id, to_name]
+                properties:
+                  from_asset_id: { type: string, format: uuid }
+                  from_name: { type: string }
+                  to_asset_id: { type: string, format: uuid }
+                  to_name: { type: string }
+                  edge_source: { type: string }
+                  edge_sources:
+                    type: array
+                    items: { type: string }
+        sample_queries:
+          type: array
+          items:
+            type: object
+            required: [id, asset_fqn, title, description, sql_text, source, execution_count]
+            properties:
+              id: { type: string, format: uuid }
+              asset_id: { type: string, format: uuid, nullable: true }
+              asset_fqn: { type: string }
+              title: { type: string }
+              description: { type: string }
+              sql_text: { type: string }
+              source: { type: string }
+              execution_count: { type: integer }
+        dictionary:
+          type: array
+          items:
+            type: object
+            required: [asset_id, asset_fqn, asset_name, columns]
+            properties:
+              asset_id: { type: string, format: uuid }
+              asset_fqn: { type: string }
+              asset_name: { type: string }
+              columns:
+                type: array
+                items:
+                  type: object
+                  required: [name, description, is_primary_key, is_masked, glossary_terms]
+                  properties:
+                    name: { type: string }
+                    data_type: { type: string, nullable: true }
+                    description: { type: string }
+                    is_primary_key: { type: boolean }
+                    is_masked: { type: boolean }
+                    glossary_terms:
+                      type: array
+                      items:
+                        type: object
+                        required: [id, slug, name]
+                        properties:
+                          id: { type: string, format: uuid }
+                          slug: { type: string }
+                          name: { type: string }
+        assets:
+          type: array
+          items:
+            type: object
+            required: [id, fqn, name, asset_type, platform, role, description, dq_status]
+            properties:
+              id: { type: string, format: uuid }
+              fqn: { type: string }
+              name: { type: string }
+              asset_type: { type: string }
+              platform: { type: string }
+              domain_slug: { type: string, nullable: true }
+              domain_name: { type: string, nullable: true }
+              role: { type: string }
+              row_count: { type: integer, nullable: true }
+              description: { type: string }
+              dq_score_pct: { type: number, nullable: true }
+              dq_status: { type: string }
+    MarketplaceProductLineageResponse:
+      type: object
+      required: [product_slug, focus_asset_id, graph]
+      properties:
+        product_slug: { type: string }
+        focus_asset_id: { type: string }
+        graph:
+          $ref: '#/components/schemas/LineageGraph'
+    MarketplaceProductSampleDataResponse:
+      type: object
+      required: [product_slug, assets]
+      properties:
+        product_slug: { type: string }
+        assets:
+          type: array
+          items:
+            type: object
+            required: [asset_id, fqn, name, role, sample_data]
+            properties:
+              asset_id: { type: string, format: uuid }
+              fqn: { type: string }
+              name: { type: string }
+              role: { type: string }
+              sample_data:
+                $ref: '#/components/schemas/AssetSampleData'
+    DocumentationItem:
+      type: object
+      required: [id, target_type, target_id, doc_type, title, description, sort_order, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        target_type: { type: string, enum: [asset, data_product] }
+        target_id: { type: string, format: uuid }
+        doc_type: { type: string, enum: [markdown, pdf, hackolade_erd] }
+        title: { type: string }
+        description: { type: string }
+        content_text: { type: string, nullable: true }
+        content_json: { type: object, additionalProperties: true, nullable: true }
+        file_name: { type: string, nullable: true }
+        file_size_bytes: { type: integer, nullable: true }
+        mime_type: { type: string, nullable: true }
+        file_url: { type: string, nullable: true }
+        sort_order: { type: integer }
+        created_by: { type: string, format: uuid, nullable: true }
+        created_by_name: { type: string, nullable: true }
+        updated_by: { type: string, format: uuid, nullable: true }
+        updated_by_name: { type: string, nullable: true }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    DocumentationListResponse:
+      type: object
+      required: [items, total]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/DocumentationItem'
+        total: { type: integer }

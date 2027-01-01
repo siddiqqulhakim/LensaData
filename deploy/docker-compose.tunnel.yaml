@@ -1,0 +1,19 @@
+# Optional Docker Compose override to expose LensaData over HTTPS via Cloudflare Tunnel.
+# Usage:
+#   docker compose -f deploy/docker-compose.yaml -f deploy/docker-compose.tunnel.yaml --env-file .env up -d --build
+#
+# In Cloudflare Zero Trust -> Networks -> Tunnels -> Public Hostname, point your domain to:
+#   Service Type: HTTP
+#   URL:          frontend:8080
+
+services:
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: lensadata-cloudflared
+    restart: unless-stopped
+    depends_on:
+      frontend:
+        condition: service_started
+    environment:
+      TUNNEL_TOKEN: ${CLOUDFLARE_TUNNEL_TOKEN:?CLOUDFLARE_TUNNEL_TOKEN is required}
+    command: ["tunnel", "--no-autoupdate", "run"]

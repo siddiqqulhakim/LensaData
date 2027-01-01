@@ -1,0 +1,98 @@
+{
+  "metadata": {
+    "dbt_schema_version": "https://schemas.getdbt.com/dbt/run-results/v6.json",
+    "dbt_version": "1.9.11",
+    "generated_at": "2026-12-28T00:01:00.000000Z",
+    "invocation_id": "fixture-invocation-1a",
+    "env": {}
+  },
+  "results": [
+    {
+      "status": "success",
+      "timing": [
+        {
+          "name": "compile",
+          "started_at": "2026-12-28T00:00:50.000000Z",
+          "completed_at": "2026-12-28T00:00:50.100000Z"
+        },
+        {
+          "name": "execute",
+          "started_at": "2026-12-28T00:00:50.100000Z",
+          "completed_at": "2026-12-28T00:00:51.350000Z"
+        }
+      ],
+      "execution_time": 1.25,
+      "unique_id": "model.lensa_fixture.fct_orders",
+      "message": "CREATE TABLE (3 rows, 3 columns)",
+      "failures": 0
+    },
+    {
+      "status": "error",
+      "timing": [
+        {
+          "name": "compile",
+          "started_at": "2026-12-28T00:00:40.000000Z",
+          "completed_at": "2026-12-28T00:00:40.050000Z"
+        },
+        {
+          "name": "execute",
+          "started_at": "2026-12-28T00:00:40.050000Z",
+          "completed_at": "2026-12-28T00:00:40.300000Z"
+        }
+      ],
+      "execution_time": 0.25,
+      "unique_id": "model.lensa_fixture.stg_orders",
+      "message": "Database Error: column ORDER_DATE does not exist",
+      "failures": 0
+    },
+    {
+      "status": "success",
+      "timing": [
+        {
+          "name": "compile",
+          "started_at": "2026-12-28T00:00:30.000000Z",
+          "completed_at": "2026-12-28T00:00:30.050000Z"
+        },
+        {
+          "name": "execute",
+          "started_at": "2026-12-28T00:00:30.050000Z",
+          "completed_at": "2026-12-28T00:00:30.400000Z"
+        }
+      ],
+      "execution_time": 0.35,
+      "unique_id": "seed.lensa_fixture.country_codes",
+      "message": "OK",
+      "failures": 0
+    },
+    {
+      "status": "pass",
+      "timing": [
+        {
+          "name": "execute",
+          "started_at": "2026-12-28T00:00:55Z",
+          "completed_at": "2026-12-28T00:00:55.500Z"
+        }
+      ],
+      "execution_time": 0.5,
+      "unique_id": "test.lensa_fixture.unique_fct_orders_order_id",
+      "message": "PASS",
+      "failures": 0
+    },
+    {
+      "status": "fail",
+      "timing": [
+        {
+          "name": "execute",
+          "started_at": "2026-12-28T00:00:56Z",
+          "completed_at": "2026-12-28T00:00:56.500Z"
+        }
+      ],
+      "execution_time": 0.5,
+      "unique_id": "test.lensa_fixture.not_null_stg_orders_order_id",
+      "message": "FAIL 2 rows",
+      "failures": 2
+    }
+  ],
+  "elapsed_time": 3.5,
+  "args": {}
+}

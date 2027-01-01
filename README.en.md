@@ -1,0 +1,173 @@
+# LensaData
+
+[![Release](https://img.shields.io/github/v/release/siddiqqulhakim/LensaData?style=flat-square&color=38BDF8&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/releases)
+[![License](https://img.shields.io/badge/License-Apache--2.0-34D399?style=flat-square&labelColor=0F172A)](LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/siddiqqulhakim/LensaData?style=flat-square&color=FBBF24&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/stargazers)
+[![CI](https://img.shields.io/github/actions/workflow/status/siddiqqulhakim/LensaData/ci.yml?branch=master&label=CI&style=flat-square&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/actions/workflows/ci.yml)
+[![Security](https://img.shields.io/github/actions/workflow/status/siddiqqulhakim/LensaData/security.yml?branch=master&label=Security&style=flat-square&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/actions/workflows/security.yml)
+
+[Bahasa Indonesia](README.md) | **English**
+
+**LensaData** is an internal **Metadata Management & Data Governance** platform that helps data and business teams discover data assets, trace data lineage, monitor data quality, and manage governance workflows in one place.
+
+---
+
+## Key Capabilities
+
+| Area | Overview |
+|---|---|
+| **Data Catalog & Search** | Search tables, views, semantic views, and columns with fast full-text search, rich filters (domain, tags, status, security), and inline metadata editing. |
+| **Data Lineage & Impact** | Explore interactive table- and column-level lineage across dbt and Snowflake, complete with downstream impact analysis. |
+| **Data Quality** | Track data quality test assertions and current quality scores (*DQ Current Score*) per asset and quality dimension. |
+| **Governance & Approvals** | Manage Business Glossary terms, Unified Tags, sensitivity/PII classifications (with automatic lineage propagation), domain ownership, and 2-stage approvals (*Data Steward → Data Owner*). |
+| **Ingestion (dbt & Snowflake)** | Connect Snowflake using encrypted credentials in the UI or upload dbt artifacts (`manifest.json`, `catalog.json`, `run_results.json`) with live progress tracking and structured logs. |
+| **Security & Sample Data** | Inspect Snowflake security policies (*masking / row access policies*, *grants*) and preview sample data & queries with automatic sensitive/PII column redaction. |
+| **Internal Marketplace** | Browse read-only *Data Products* synced from Snowflake Internal Marketplace with documentation, data dictionaries, sample queries, quality metrics, and lineage. |
+
+---
+
+## Comparison: LensaData vs DataHub vs OpenMetadata
+
+All three are open-source Metadata Management & Data Governance platforms, but each makes different architectural trade-offs:
+
+| Dimension | **LensaData** | **DataHub** | **OpenMetadata** |
+|---|---|---|---|
+| **Infrastructure** | **Single-DB** (PostgreSQL 17 / ParadeDB handles storage, BM25 search, vector, and job queue) | Multi-component: **Kafka + Elasticsearch/OpenSearch + MySQL/Postgres + GMS** | Multi-component: **MySQL/Postgres + Elasticsearch/OpenSearch + orchestrator** |
+| **Resource Footprint** | **Very light (~1–2 GB RAM, 1–2 vCPU)** — runs smoothly on a single small VM or dev laptop | **Heavy (~8–16+ GB RAM, 4+ vCPU)** — multi-node cluster recommended for production | **Medium–heavy (~6–8+ GB RAM, 4 vCPU)** — JVM server + ES/OpenSearch + DB |
+| **Speed (Startup & Runtime)** | **< 1 min startup**; Go API + lean UI (~45 kB entry) + local Postgres BM25 (no ES hop); Snowflake `ACCESS_HISTORY` uses SQL pushdown & resumable checkpoints | Slower cold boot (Kafka + ES + JVM); excels at high-throughput real-time streaming once running | Moderate startup (JVM + ES + orchestrator); fast search & UI with dedicated resources |
+| **Estimated Cost (Self-Hosted)** | **Very low (~$15–$50/mo)** — 1 VM + 1 Postgres, minimal DevOps overhead | **High (~$300–$1,000+/mo)** — managed Kafka + OpenSearch + RDS + compute (or DataHub Cloud) | **Medium–high (~$150–$500+/mo)** — OpenSearch + RDS + compute + orchestrator (or Collate Cloud) |
+| **Tech Stack** | Go (`chi`, `River`), Python (`sqlglot`), React 19 + TS | Java (Spring/GMS), Python ingestion, React | Java (Dropwizard), Python ingestion, React |
+| **Connector Ecosystem** | **Deep focus on dbt & Snowflake** (additional connectors planned) | **Broad (70+ connectors)** across warehouses, BI, streaming, ML | **Broad (80+ connectors)** across warehouses, BI, pipelines, ML |
+| **Governance & Approvals** | **Built-in 2-stage approvals** (*Steward → Owner*), inline editing, **manual override locks** (re-ingest never overwrites curated fields), automatic PII propagation | Strong metadata graph & real-time streaming; advanced approval workflows often require customization or Cloud edition | Strong collaboration UX (tasks/threads, glossary, built-in DQ profiler) |
+| **Deep Snowflake Support** | Native: **Semantic Views**, masking/row access policies, grants, multi-layer redacted sample data, `ACCESS_HISTORY` SQL pushdown, `GET_LINEAGE`, & Internal Marketplace | Mature broad Snowflake support (some advanced governance in commercial edition) | Mature broad Snowflake & DQ support with JSON-first schemas |
+| **RBAC & Auth** | Domain-scoped *default-deny* RBAC, AES-256-GCM encrypted credentials; **OIDC/SSO on roadmap** | Mature enterprise OIDC/SAML & RBAC | Mature policy-based RBAC & OIDC/SAML |
+| **Community & Maturity** | Young & lean — easy to understand, customize, and self-host | Very mature, large enterprise adoption & ecosystem | Very mature, active community & rich all-in-one UI |
+
+### Which One Should You Choose?
+- **Choose LensaData** if you want a **lightweight, single-Postgres open-source platform (no Kafka or Elasticsearch)** that starts in minutes with Docker Compose, is easy for a small/mid-sized team to own and customize, offers deep **Snowflake + dbt** support, and includes **2-stage approvals + manual override locks** out of the box.
+- **Choose DataHub** if you operate at large scale with Kafka-based real-time metadata streaming and need dozens of connectors across BI, streaming, and ML stacks.
+- **Choose OpenMetadata** if you want the broadest out-of-the-box connector catalog and a mature all-in-one collaboration suite, and are comfortable running Elasticsearch/OpenSearch plus an orchestrator.
+
+---
+
+## Quick Start
+
+### Prerequisites
+- **Docker Desktop / Docker Engine** + **Docker Compose v2**
+- No local Go, Node.js, or Python installation is required to run the stack.
+
+### 1. Create your environment file
+```bash
+cp .env.example .env
+```
+
+### 2. Start all services
+```bash
+docker compose -f deploy/docker-compose.yaml --env-file .env up -d --build
+```
+*(On Linux/macOS/WSL, you can also run `make env && make up`.)*
+
+### 3. Open the app & sign in
+Visit **http://localhost:3000** in your browser. In `development` mode, the login screen offers seeded demo accounts to explore each role:
+
+| Demo Email | Role | Access Scope |
+|---|---|---|
+| `admin@lensadata.local` | Admin | Full access (user/domain management, ingestion, approvals) |
+| `engineer@lensadata.local` | Data Engineer | Read/write metadata & run ingestion (global) |
+| `steward@lensadata.local` | Data Steward | Stage 1 approvals & metadata curation (`mining` domain) |
+| `owner@lensadata.local` | Data Owner | Stage 2 approvals & direct edits (`mining` domain) |
+| `viewer@lensadata.local` | Viewer | Read-only catalog & marketplace access (global) |
+| `norole@lensadata.local` | No Role | Demonstrates *default-deny* (basic profile & public marketplace only) |
+
+> **Local endpoints:** Frontend `http://localhost:3000` · API `http://127.0.0.1:8080` · PostgreSQL `127.0.0.1:5432`
+
+---
+
+## Architecture Overview
+
+```
+Browser
+   │
+   ▼
+Frontend (React + Nginx :3000) ──▶ API (Go :8080)
+                                       │
+           ┌───────────────────────────┼───────────────────────┐
+           ▼                           ▼                       ▼
+  PostgreSQL 17 (ParadeDB) ◀── Job Worker (Go)         Ingestion Worker (Python)
+  Full-text Search · Vector    Background Queue        dbt & Snowflake Extractor
+```
+
+| Service | Stack | Role |
+|---|---|---|
+| `frontend` | React 19, TypeScript, Tailwind CSS v4, Nginx | Web UI and reverse proxy to the API |
+| `api` | Go (`chi`), REST API v1 | Auth, RBAC, catalog, governance, marketplace, job orchestration |
+| `job-worker` | Go (`River`) | Runs async background jobs (dbt uploads & Snowflake sync) |
+| `ingestion-worker` | Python 3.12 (`sqlglot`, Snowflake connector) | Extracts metadata, lineage, quality, security, and marketplace listings |
+| `postgres` | ParadeDB (PostgreSQL 17) | Primary database, BM25 full-text search, and job queue |
+| `migrate` | Go (`goose` + `River`) | Idempotent schema migrations and initial seed on startup |
+
+---
+
+## Common Commands & Testing
+
+### Using `Makefile` (optional)
+```bash
+make up          # Build and start all services
+make ps          # Check container status
+make logs        # Follow logs across services
+make down        # Stop services (preserves database volume)
+make reset-db    # Wipe database volume and re-run migrations
+make test        # Run all tests (backend, worker, frontend) in Docker
+```
+
+### Local Development Checks
+```bash
+# Go backend
+cd backend && go vet ./... && go test -count=1 ./internal/auth ./internal/authz ./internal/config ./internal/jobs ./internal/secrets
+
+# Python worker
+cd worker && uv sync --extra dev && uv run pytest -q
+
+# React frontend
+cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
+```
+
+---
+
+## Production Readiness Checklist
+
+- [ ] Replace all default secrets in `.env` (`POSTGRES_PASSWORD`, `SESSION_SECRET` ≥ 32 random chars, `INGESTION_SERVICE_TOKEN`).
+- [ ] Set `APP_ENV=production` so dev login automatically fails closed (`404`).
+- [ ] Configure real **OIDC/SSO** authentication (`AUTH_MODE=oidc`), ensure your SSO admin account has the global `admin` role, configure a *Default Role* if needed, and disable/remove seeded demo users before going live.
+- [ ] Set `COOKIE_SECURE=true`, `INGESTION_DEBUG_SQL=0`, `DBT_AUTO_INGEST=false` (to avoid re-ingesting bundled demo fixtures), and serve behind HTTPS/TLS.
+- [ ] Keep `postgres` and `api` ports internal-only and manage secrets through a secret manager.
+
+### Optional: Go Live via Cloudflare Tunnel (No Port Forwarding)
+
+To expose LensaData securely over HTTPS through a Cloudflare domain (e.g., from an internal VM or local host without a public IP), use the [deploy/docker-compose.tunnel.yaml](deploy/docker-compose.tunnel.yaml) override:
+
+1. Create a tunnel in **Cloudflare Zero Trust → Networks → Tunnels** and point its **Public Hostname** to service `HTTP` with URL `frontend:8080`.
+2. Set `CLOUDFLARE_TUNNEL_TOKEN` in `.env` (along with `COOKIE_SECURE=true` and `OIDC_REDIRECT_URI=https://<your-domain>/api/v1/auth/callback`).
+3. Start the stack with the `cloudflared` container:
+   ```bash
+   docker compose -f deploy/docker-compose.yaml -f deploy/docker-compose.tunnel.yaml --env-file .env up -d --build
+   ```
+
+> **Security tip:** Enable **Cloudflare Access** in front of the domain to restrict access to authorized corporate emails. Note that Cloudflare's Free plan enforces a 100 MB per-request upload limit.
+
+---
+
+## Technical Documentation & Contracts
+
+- **REST API Spec (OpenAPI 3.1):** [api/openapi.yaml](api/openapi.yaml)
+- **Ingestion Event Contract (JSON Schema):** [api/ingestion-schema.json](api/ingestion-schema.json)
+- **Deep Technical Reference (Architecture, Migrations, RBAC & Lineage Invariants):** [MEMORY.md](MEMORY.md)
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+- **Contributing Guidelines:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Security Policy:** [SECURITY.md](SECURITY.md)
+
+---
+
+## License
+
+This project is licensed under the **Apache License 2.0** — see the [LICENSE](LICENSE) file for details.

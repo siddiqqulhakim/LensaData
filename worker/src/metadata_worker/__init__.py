@@ -1,0 +1,1 @@
+"""LensaData metadata ingestion worker."""

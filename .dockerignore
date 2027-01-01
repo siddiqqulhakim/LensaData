@@ -1,0 +1,38 @@
+# Build context ignores (worker image builds from repo root).
+
+# Git & IDE
+.git
+.gitignore
+.gitattributes
+.idea
+.vscode
+*.iml
+.DS_Store
+Thumbs.db
+
+# Secrets / local env
+.env
+.env.*
+!.env.example
+
+# Other services have their own build contexts
+frontend
+backend
+
+# Docs, scratch & deploy
+deploy
+test
+.playwright-mcp
+*.md
+Makefile
+.github
+
+# Python artifacts
+worker/.venv
+worker/__pycache__
+**/__pycache__
+**/*.pyc
+worker/.pytest_cache
+
+# Node artifacts (defensive)
+**/node_modules
