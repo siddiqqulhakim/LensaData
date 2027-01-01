@@ -18,6 +18,20 @@ import (
 	sqlcdb "lensadata/backend/internal/db"
 )
 
+type glossaryGroupDTO struct {
+	ID          string `json:"id"`
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ColorKey    string `json:"color_key"`
+	IsSystem    bool   `json:"is_system"`
+	SortOrder   int    `json:"sort_order"`
+	TermCount   int    `json:"term_count"`
+	UsageCount  int    `json:"usage_count"`
+	CreatedAt   string `json:"created_at"`
+	UpdatedAt   string `json:"updated_at"`
+}
+
 type glossaryTermDTO struct {
 	ID            string   `json:"id"`
 	Slug          string   `json:"slug"`
@@ -27,17 +41,22 @@ type glossaryTermDTO struct {
 	DomainID      string   `json:"domain_id"`
 	DomainSlug    string   `json:"domain_slug"`
 	DomainName    string   `json:"domain_name"`
+	GroupID       *string  `json:"group_id"`
+	GroupSlug     *string  `json:"group_slug"`
+	GroupName     *string  `json:"group_name"`
+	GroupColorKey *string  `json:"group_color_key"`
 	Status        string   `json:"status"`
 	OwnerUserID   *string  `json:"owner_user_id"`
 	OwnerName     *string  `json:"owner_name"`
 	StewardUserID *string  `json:"steward_user_id"`
 	StewardName   *string  `json:"steward_name"`
+	UsageCount    int      `json:"usage_count"`
 	Version       int      `json:"version"`
 	CreatedAt     string   `json:"created_at"`
 	UpdatedAt     string   `json:"updated_at"`
 }
 
-func toGlossaryDTO(t sqlcdb.GetGlossaryTermRow) glossaryTermDTO {
+func toGlossaryDTO(t sqlcdb.GetGlossaryTermRow, usageCount int) glossaryTermDTO {
 	return glossaryTermDTO{
 		ID:            uuid.UUID(t.ID.Bytes).String(),
 		Slug:          t.Slug,
@@ -47,15 +66,302 @@ func toGlossaryDTO(t sqlcdb.GetGlossaryTermRow) glossaryTermDTO {
 		DomainID:      uuid.UUID(t.DomainID.Bytes).String(),
 		DomainSlug:    t.DomainSlug,
 		DomainName:    t.DomainName,
+		GroupID:       uuidPtrFromPg(t.GroupID),
+		GroupSlug:     nullableText(t.GroupSlug),
+		GroupName:     nullableText(t.GroupName),
+		GroupColorKey: nullableText(t.GroupColorKey),
 		Status:        t.Status,
 		OwnerUserID:   uuidPtrFromPg(t.OwnerUserID),
 		OwnerName:     nullableText(t.OwnerName),
 		StewardUserID: uuidPtrFromPg(t.StewardUserID),
 		StewardName:   nullableText(t.StewardName),
+		UsageCount:    usageCount,
 		Version:       int(t.Version),
 		CreatedAt:     t.CreatedAt.Time.UTC().Format(time.RFC3339),
 		UpdatedAt:     t.UpdatedAt.Time.UTC().Format(time.RFC3339),
 	}
+}
+
+func (s *Server) requireGlossaryGroupWrite(w http.ResponseWriter, r *http.Request) (*auth.DBUser, bool) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
+		return nil, false
+	}
+	if !authzCanAny(user, nil, "glossary:manage", "metadata:write", "admin:manage") && !isGlobalAdmin(user) {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: glossary:manage or metadata:write")
+		return nil, false
+	}
+	return user, true
+}
+
+func (s *Server) resolveGlossaryGroupID(ctx context.Context, raw *string) (pgtype.UUID, error) {
+	if raw != nil && strings.TrimSpace(*raw) != "" {
+		val := strings.TrimSpace(*raw)
+		if id, err := uuid.Parse(val); err == nil {
+			if g, gerr := s.pool.Queries.GetGlossaryGroup(ctx, pgUUID(id)); gerr == nil {
+				return g.ID, nil
+			}
+			return pgtype.UUID{}, pgx.ErrNoRows
+		}
+		if g, gerr := s.pool.Queries.GetGlossaryGroupBySlug(ctx, strings.ToLower(val)); gerr == nil {
+			return g.ID, nil
+		}
+		return pgtype.UUID{}, pgx.ErrNoRows
+	}
+	if g, err := s.pool.Queries.GetGlossaryGroupBySlug(ctx, "general"); err == nil {
+		return g.ID, nil
+	}
+	return pgtype.UUID{}, nil
+}
+
+// ---------- Glossary Groups ----------
+
+func (s *Server) handleGlossaryGroupList(w http.ResponseWriter, r *http.Request) {
+	_, _, ok := s.requireDomainScope(w, r, "glossary:read", "metadata:read")
+	if !ok {
+		return
+	}
+	rows, err := s.pool.Queries.ListGlossaryGroups(r.Context())
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to list glossary groups")
+		return
+	}
+	out := make([]glossaryGroupDTO, 0, len(rows))
+	for _, g := range rows {
+		out = append(out, glossaryGroupDTO{
+			ID:          uuid.UUID(g.ID.Bytes).String(),
+			Slug:        g.Slug,
+			Name:        g.Name,
+			Description: g.Description,
+			ColorKey:    g.ColorKey,
+			IsSystem:    g.IsSystem,
+			SortOrder:   int(g.SortOrder),
+			TermCount:   int(g.TermCount),
+			UsageCount:  int(g.UsageCount),
+			CreatedAt:   g.CreatedAt.Time.UTC().Format(time.RFC3339),
+			UpdatedAt:   g.UpdatedAt.Time.UTC().Format(time.RFC3339),
+		})
+	}
+	WriteJSON(w, http.StatusOK, map[string]any{"groups": out})
+}
+
+type glossaryGroupCreateReq struct {
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	ColorKey    string `json:"color_key"`
+	SortOrder   int    `json:"sort_order"`
+}
+
+func (s *Server) handleGlossaryGroupCreate(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireGlossaryGroupWrite(w, r)
+	if !ok {
+		return
+	}
+	var req glossaryGroupCreateReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid JSON body")
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	req.Slug = strings.ToLower(strings.TrimSpace(req.Slug))
+	if req.Slug == "" && req.Name != "" {
+		req.Slug = slugify(req.Name)
+	}
+	if req.Name == "" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "name is required", ErrorDetail{Path: "/name", Message: "required"})
+		return
+	}
+	if req.Slug == "" || !domainSlugRe.MatchString(req.Slug) {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "slug must match ^[a-z0-9][a-z0-9_-]*$", ErrorDetail{Path: "/slug", Message: "invalid slug"})
+		return
+	}
+	colorKey := strings.ToLower(strings.TrimSpace(req.ColorKey))
+	if colorKey == "" {
+		colorKey = "blue"
+	}
+	if !allowedTagColors[colorKey] {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Unsupported color_key")
+		return
+	}
+	sortOrder := req.SortOrder
+	if sortOrder == 0 {
+		sortOrder = 100
+	}
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to start transaction")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := sqlcdb.New(tx)
+	if _, err := q.GetGlossaryGroupBySlug(ctx, req.Slug); err == nil {
+		WriteError(w, r, http.StatusConflict, "conflict", "Glossary group slug already exists")
+		return
+	}
+	created, err := q.CreateGlossaryGroup(ctx, sqlcdb.CreateGlossaryGroupParams{
+		Slug:        req.Slug,
+		Name:        req.Name,
+		Description: strings.TrimSpace(req.Description),
+		ColorKey:    colorKey,
+		SortOrder:   int32(sortOrder),
+		CreatedBy:   pgUUID(user.ID),
+	})
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create glossary group")
+		return
+	}
+	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary_group.created", "glossary_group", uuidString(created.ID), map[string]any{"slug": req.Slug}))
+	if err := tx.Commit(ctx); err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
+		return
+	}
+	WriteJSON(w, http.StatusCreated, glossaryGroupDTO{
+		ID:          uuid.UUID(created.ID.Bytes).String(),
+		Slug:        created.Slug,
+		Name:        created.Name,
+		Description: created.Description,
+		ColorKey:    created.ColorKey,
+		IsSystem:    created.IsSystem,
+		SortOrder:   int(created.SortOrder),
+		TermCount:   0,
+		UsageCount:  0,
+		CreatedAt:   created.CreatedAt.Time.UTC().Format(time.RFC3339),
+		UpdatedAt:   created.UpdatedAt.Time.UTC().Format(time.RFC3339),
+	})
+}
+
+type glossaryGroupPatchReq struct {
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
+	ColorKey    *string `json:"color_key"`
+	SortOrder   *int    `json:"sort_order"`
+}
+
+func (s *Server) handleGlossaryGroupPatch(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireGlossaryGroupWrite(w, r)
+	if !ok {
+		return
+	}
+	groupID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid glossary group id")
+		return
+	}
+	var req glossaryGroupPatchReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid JSON body")
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to start transaction")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := sqlcdb.New(tx)
+	cur, err := q.GetGlossaryGroup(ctx, pgUUID(groupID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			WriteError(w, r, http.StatusNotFound, "not_found", "Glossary group not found")
+			return
+		}
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load glossary group")
+		return
+	}
+	name := cur.Name
+	if req.Name != nil {
+		name = strings.TrimSpace(*req.Name)
+		if name == "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "name must not be empty")
+			return
+		}
+	}
+	desc := cur.Description
+	if req.Description != nil {
+		desc = strings.TrimSpace(*req.Description)
+	}
+	colorKey := cur.ColorKey
+	if req.ColorKey != nil {
+		colorKey = strings.ToLower(strings.TrimSpace(*req.ColorKey))
+		if !allowedTagColors[colorKey] {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Unsupported color_key")
+			return
+		}
+	}
+	sortOrder := cur.SortOrder
+	if req.SortOrder != nil {
+		sortOrder = int32(*req.SortOrder)
+	}
+	updated, err := q.UpdateGlossaryGroup(ctx, sqlcdb.UpdateGlossaryGroupParams{
+		Name: name, Description: desc, ColorKey: colorKey, SortOrder: sortOrder, ID: cur.ID,
+	})
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update glossary group")
+		return
+	}
+	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary_group.updated", "glossary_group", groupID.String(), map[string]any{"slug": cur.Slug}))
+	if err := tx.Commit(ctx); err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
+		return
+	}
+	WriteJSON(w, http.StatusOK, glossaryGroupDTO{
+		ID:          uuid.UUID(updated.ID.Bytes).String(),
+		Slug:        updated.Slug,
+		Name:        updated.Name,
+		Description: updated.Description,
+		ColorKey:    updated.ColorKey,
+		IsSystem:    updated.IsSystem,
+		SortOrder:   int(updated.SortOrder),
+		CreatedAt:   updated.CreatedAt.Time.UTC().Format(time.RFC3339),
+		UpdatedAt:   updated.UpdatedAt.Time.UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) handleGlossaryGroupDelete(w http.ResponseWriter, r *http.Request) {
+	user, ok := s.requireGlossaryGroupWrite(w, r)
+	if !ok {
+		return
+	}
+	groupID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid glossary group id")
+		return
+	}
+	ctx := r.Context()
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to start transaction")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := sqlcdb.New(tx)
+	cur, err := q.GetGlossaryGroup(ctx, pgUUID(groupID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			WriteError(w, r, http.StatusNotFound, "not_found", "Glossary group not found")
+			return
+		}
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load glossary group")
+		return
+	}
+	if cur.IsSystem {
+		WriteError(w, r, http.StatusConflict, "conflict", "System glossary groups cannot be deleted")
+		return
+	}
+	if _, err := q.DeleteGlossaryGroup(ctx, pgUUID(groupID)); err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete glossary group")
+		return
+	}
+	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary_group.deleted", "glossary_group", groupID.String(), map[string]any{"slug": cur.Slug}))
+	if err := tx.Commit(ctx); err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func slugify(name string) string {
@@ -96,13 +402,14 @@ func (s *Server) handleGlossaryList(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	base := sqlcdb.ListGlossaryTermsParams{
-		IncludeAll: scope.includeAll,
-		DomainIds:  scope.domainIDs,
-		Q:          textOrNull(q.Get("q")),
-		DomainSlug: textOrNull(q.Get("domain")),
-		Status:     textOrNull(q.Get("status")),
-		Lim:        int32(lim),
-		Off:        int32(off),
+		IncludeAll:  scope.includeAll,
+		DomainIds:   scope.domainIDs,
+		Q:           textOrNull(q.Get("q")),
+		DomainSlug:  textOrNull(q.Get("domain")),
+		Status:      textOrNull(q.Get("status")),
+		GroupFilter: textOrNull(q.Get("group")),
+		Lim:         int32(lim),
+		Off:         int32(off),
 	}
 	ctx := r.Context()
 	items, total, err := s.glossaTermsList(ctx, base)
@@ -123,7 +430,7 @@ func (s *Server) glossaTermsList(ctx context.Context, p sqlcdb.ListGlossaryTerms
 	rows, err := s.pool.Queries.ListGlossaryTerms(ctx, p)
 	if err == nil {
 		total, cerr := s.pool.Queries.CountGlossaryTerms(ctx, sqlcdb.CountGlossaryTermsParams{
-			IncludeAll: p.IncludeAll, DomainIds: p.DomainIds, Q: p.Q, DomainSlug: p.DomainSlug, Status: p.Status,
+			IncludeAll: p.IncludeAll, DomainIds: p.DomainIds, Q: p.Q, DomainSlug: p.DomainSlug, Status: p.Status, GroupFilter: p.GroupFilter,
 		})
 		if cerr != nil {
 			return nil, 0, cerr
@@ -133,9 +440,13 @@ func (s *Server) glossaTermsList(ctx context.Context, p sqlcdb.ListGlossaryTerms
 			out = append(out, glossaryTermDTO{
 				ID: uuid.UUID(r.ID.Bytes).String(), Slug: r.Slug, Name: r.Name, Definition: r.Definition,
 				Synonyms: nonNilStrings(r.Synonyms), DomainID: uuid.UUID(r.DomainID.Bytes).String(),
-				DomainSlug: r.DomainSlug, DomainName: r.DomainName, Status: r.Status,
+				DomainSlug: r.DomainSlug, DomainName: r.DomainName,
+				GroupID: uuidPtrFromPg(r.GroupID), GroupSlug: nullableText(r.GroupSlug),
+				GroupName: nullableText(r.GroupName), GroupColorKey: nullableText(r.GroupColorKey),
+				Status: r.Status,
 				OwnerUserID: uuidPtrFromPg(r.OwnerUserID), OwnerName: nullableText(r.OwnerName),
 				StewardUserID: uuidPtrFromPg(r.StewardUserID), StewardName: nullableText(r.StewardName),
+				UsageCount: int(r.UsageCount),
 				Version: int(r.Version), CreatedAt: r.CreatedAt.Time.UTC().Format(time.RFC3339),
 				UpdatedAt: r.UpdatedAt.Time.UTC().Format(time.RFC3339),
 			})
@@ -148,7 +459,7 @@ func (s *Server) glossaTermsList(ctx context.Context, p sqlcdb.ListGlossaryTerms
 		return nil, 0, err
 	}
 	total, err := s.pool.Queries.CountGlossaryTermsILike(ctx, sqlcdb.CountGlossaryTermsILikeParams{
-		IncludeAll: p.IncludeAll, DomainIds: p.DomainIds, Q: p.Q, DomainSlug: p.DomainSlug, Status: p.Status,
+		IncludeAll: p.IncludeAll, DomainIds: p.DomainIds, Q: p.Q, DomainSlug: p.DomainSlug, Status: p.Status, GroupFilter: p.GroupFilter,
 	})
 	if err != nil {
 		return nil, 0, err
@@ -158,9 +469,13 @@ func (s *Server) glossaTermsList(ctx context.Context, p sqlcdb.ListGlossaryTerms
 		out = append(out, glossaryTermDTO{
 			ID: uuid.UUID(r.ID.Bytes).String(), Slug: r.Slug, Name: r.Name, Definition: r.Definition,
 			Synonyms: nonNilStrings(r.Synonyms), DomainID: uuid.UUID(r.DomainID.Bytes).String(),
-			DomainSlug: r.DomainSlug, DomainName: r.DomainName, Status: r.Status,
+			DomainSlug: r.DomainSlug, DomainName: r.DomainName,
+			GroupID: uuidPtrFromPg(r.GroupID), GroupSlug: nullableText(r.GroupSlug),
+			GroupName: nullableText(r.GroupName), GroupColorKey: nullableText(r.GroupColorKey),
+			Status: r.Status,
 			OwnerUserID: uuidPtrFromPg(r.OwnerUserID), OwnerName: nullableText(r.OwnerName),
 			StewardUserID: uuidPtrFromPg(r.StewardUserID), StewardName: nullableText(r.StewardName),
+			UsageCount: int(r.UsageCount),
 			Version: int(r.Version), CreatedAt: r.CreatedAt.Time.UTC().Format(time.RFC3339),
 			UpdatedAt: r.UpdatedAt.Time.UTC().Format(time.RFC3339),
 		})
@@ -223,7 +538,7 @@ func (s *Server) handleGlossaryGet(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"term":              toGlossaryDTO(term),
+		"term":              toGlossaryDTO(term, len(linksOut)),
 		"links":             linksOut,
 		"pending_approvals": pendingOut,
 	})
@@ -235,6 +550,9 @@ type glossaryCreateReq struct {
 	Definition    string   `json:"definition"`
 	Synonyms      []string `json:"synonyms"`
 	Domain        string   `json:"domain"`
+	GroupID       *string  `json:"group_id"`
+	Status        string   `json:"status"`
+	Direct        bool     `json:"direct"`
 	OwnerUserID   *string  `json:"owner_user_id"`
 	StewardUserID *string  `json:"steward_user_id"`
 }
@@ -282,12 +600,18 @@ func (s *Server) handleGlossaryCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	domID := uuid.UUID(dom.Bytes)
-	if !s.canInDomain(user, "metadata:write", domID) {
+	if !s.canInDomain(user, "metadata:write", domID) && !authzCanAny(user, &domID, "glossary:manage", "admin:manage") {
 		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing metadata:write in target domain")
 		return
 	}
 	if _, err := s.pool.Queries.GetGlossaryTermBySlug(r.Context(), req.Slug); err == nil {
 		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Slug already exists", ErrorDetail{Path: "/slug", Message: "slug must be unique"})
+		return
+	}
+
+	groupPg, err := s.resolveGlossaryGroupID(r.Context(), req.GroupID)
+	if err != nil {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Unknown glossary group", ErrorDetail{Path: "/group_id", Message: "unknown glossary group"})
 		return
 	}
 
@@ -311,12 +635,52 @@ func (s *Server) handleGlossaryCreate(w http.ResponseWriter, r *http.Request) {
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := sqlcdb.New(tx)
 
+	if req.Direct {
+		initialStatus := strings.ToLower(strings.TrimSpace(req.Status))
+		if initialStatus == "" {
+			initialStatus = "approved"
+		}
+		if initialStatus != "approved" && initialStatus != "draft" && initialStatus != "deprecated" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "status must be approved, draft, or deprecated")
+			return
+		}
+		term, err := q.CreateGlossaryTerm(ctx, sqlcdb.CreateGlossaryTermParams{
+			Slug:          req.Slug,
+			Name:          req.Name,
+			Definition:    req.Definition,
+			Synonyms:      nonNilStrings(req.Synonyms),
+			DomainID:      dom,
+			GroupID:       groupPg,
+			Status:        initialStatus,
+			OwnerUserID:   ownerPg,
+			StewardUserID: stewardPg,
+			CreatedBy:     pgUUID(user.ID),
+		})
+		if err != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create term")
+			return
+		}
+		_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.created.direct", "glossary_term", uuid.UUID(term.ID.Bytes).String(), map[string]any{"slug": term.Slug, "status": initialStatus}))
+		if err := tx.Commit(ctx); err != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
+			return
+		}
+		full, _ := s.pool.Queries.GetGlossaryTerm(ctx, term.ID)
+		WriteJSON(w, http.StatusCreated, map[string]any{
+			"term_id": uuid.UUID(term.ID.Bytes).String(),
+			"status":  initialStatus,
+			"term":    toGlossaryDTO(full, 0),
+		})
+		return
+	}
+
 	term, err := q.CreateGlossaryTerm(ctx, sqlcdb.CreateGlossaryTermParams{
 		Slug:          req.Slug,
 		Name:          req.Name,
 		Definition:    req.Definition,
 		Synonyms:      nonNilStrings(req.Synonyms),
 		DomainID:      dom,
+		GroupID:       groupPg,
 		Status:        "pending_approval",
 		OwnerUserID:   ownerPg,
 		StewardUserID: stewardPg,
@@ -330,6 +694,7 @@ func (s *Server) handleGlossaryCreate(w http.ResponseWriter, r *http.Request) {
 	payload, _ := json.Marshal(map[string]any{
 		"slug": term.Slug, "name": term.Name, "definition": term.Definition,
 		"synonyms": req.Synonyms, "domain_slug": req.Domain,
+		"group_id":      uuidPtrFromPg(groupPg),
 		"owner_user_id": req.OwnerUserID, "steward_user_id": req.StewardUserID,
 	})
 	reqRow, err := createApprovalWithSteps(ctx, q, createApprovalInput{
@@ -350,6 +715,201 @@ func (s *Server) handleGlossaryCreate(w http.ResponseWriter, r *http.Request) {
 		"request_id": uuid.UUID(reqRow.ID.Bytes).String(),
 		"status":     "pending_steward",
 	})
+}
+
+type glossaryTermDirectPatchReq struct {
+	Name          *string  `json:"name"`
+	Definition    *string  `json:"definition"`
+	Synonyms      []string `json:"synonyms"`
+	Domain        *string  `json:"domain"`
+	GroupID       *string  `json:"group_id"`
+	Status        *string  `json:"status"`
+	OwnerUserID   *string  `json:"owner_user_id"`
+	StewardUserID *string  `json:"steward_user_id"`
+}
+
+func (s *Server) handleGlossaryTermPatch(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
+		return
+	}
+	termID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid term id")
+		return
+	}
+	var req glossaryTermDirectPatchReq
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid JSON body")
+		return
+	}
+	ctx := r.Context()
+	cur, err := s.pool.Queries.GetGlossaryTerm(ctx, pgUUID(termID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			WriteError(w, r, http.StatusNotFound, "not_found", "Term not found")
+			return
+		}
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load term")
+		return
+	}
+	domUUID := uuid.UUID(cur.DomainID.Bytes)
+	if !s.canInDomain(user, "metadata:write", domUUID) && !authzCanAny(user, &domUUID, "glossary:manage", "admin:manage") {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing metadata:write in term domain")
+		return
+	}
+
+	name := cur.Name
+	if req.Name != nil {
+		name = strings.TrimSpace(*req.Name)
+		if name == "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "name must not be empty")
+			return
+		}
+	}
+	def := cur.Definition
+	if req.Definition != nil {
+		def = strings.TrimSpace(*req.Definition)
+		if def == "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "definition must not be empty")
+			return
+		}
+	}
+	synonyms := nonNilStrings(cur.Synonyms)
+	if req.Synonyms != nil {
+		synonyms = nonNilStrings(req.Synonyms)
+	}
+	domPg := cur.DomainID
+	if req.Domain != nil && strings.TrimSpace(*req.Domain) != "" {
+		nextDom, derr := s.domainBySlug(ctx, strings.ToLower(strings.TrimSpace(*req.Domain)))
+		if derr != nil {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Unknown domain")
+			return
+		}
+		nextDomUUID := uuid.UUID(nextDom.Bytes)
+		if !s.canInDomain(user, "metadata:write", nextDomUUID) && !authzCanAny(user, &nextDomUUID, "glossary:manage", "admin:manage") {
+			WriteError(w, r, http.StatusForbidden, "forbidden", "Missing metadata:write in target domain")
+			return
+		}
+		domPg = nextDom
+	}
+	groupPg := cur.GroupID
+	if req.GroupID != nil {
+		if strings.TrimSpace(*req.GroupID) == "" {
+			groupPg = pgtype.UUID{}
+		} else {
+			resolved, gerr := s.resolveGlossaryGroupID(ctx, req.GroupID)
+			if gerr != nil {
+				WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Unknown glossary group")
+				return
+			}
+			groupPg = resolved
+		}
+	}
+	status := cur.Status
+	if req.Status != nil && strings.TrimSpace(*req.Status) != "" {
+		st := strings.ToLower(strings.TrimSpace(*req.Status))
+		if st != "approved" && st != "draft" && st != "deprecated" && st != "pending_approval" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Invalid status")
+			return
+		}
+		status = st
+	}
+	ownerPg := cur.OwnerUserID
+	if req.OwnerUserID != nil {
+		if ownerPg, err = pgFromUUIDPtr(req.OwnerUserID); err != nil {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Invalid owner_user_id")
+			return
+		}
+	}
+	stewardPg := cur.StewardUserID
+	if req.StewardUserID != nil {
+		if stewardPg, err = pgFromUUIDPtr(req.StewardUserID); err != nil {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Invalid steward_user_id")
+			return
+		}
+	}
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to start transaction")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := sqlcdb.New(tx)
+	if _, err := q.UpdateGlossaryTermDirect(ctx, sqlcdb.UpdateGlossaryTermDirectParams{
+		Name:          name,
+		Definition:    def,
+		Synonyms:      synonyms,
+		DomainID:      domPg,
+		GroupID:       groupPg,
+		Status:        status,
+		OwnerUserID:   ownerPg,
+		StewardUserID: stewardPg,
+		ID:            pgUUID(termID),
+	}); err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update term")
+		return
+	}
+	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.updated.direct", "glossary_term", termID.String(), map[string]any{"slug": cur.Slug, "status": status}))
+	if err := tx.Commit(ctx); err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
+		return
+	}
+	updated, _ := s.pool.Queries.GetGlossaryTerm(ctx, pgUUID(termID))
+	links, _ := s.pool.Queries.ListLinksForTerm(ctx, pgUUID(termID))
+	WriteJSON(w, http.StatusOK, toGlossaryDTO(updated, len(links)))
+}
+
+func (s *Server) handleGlossaryTermDelete(w http.ResponseWriter, r *http.Request) {
+	user, ok := auth.UserFromContext(r.Context())
+	if !ok {
+		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
+		return
+	}
+	termID, err := uuid.Parse(chi.URLParam(r, "id"))
+	if err != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid term id")
+		return
+	}
+	ctx := r.Context()
+	cur, err := s.pool.Queries.GetGlossaryTerm(ctx, pgUUID(termID))
+	if err != nil {
+		if errors.Is(err, pgx.ErrNoRows) {
+			WriteError(w, r, http.StatusNotFound, "not_found", "Term not found")
+			return
+		}
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load term")
+		return
+	}
+	domUUID := uuid.UUID(cur.DomainID.Bytes)
+	if !s.canInDomain(user, "metadata:write", domUUID) && !authzCanAny(user, &domUUID, "glossary:manage", "admin:manage") {
+		WriteError(w, r, http.StatusForbidden, "forbidden", "Missing metadata:write in term domain")
+		return
+	}
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to start transaction")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := sqlcdb.New(tx)
+	rows, err := q.DeleteGlossaryTerm(ctx, pgUUID(termID))
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete term")
+		return
+	}
+	if rows == 0 {
+		WriteError(w, r, http.StatusNotFound, "not_found", "Term not found")
+		return
+	}
+	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.deleted", "glossary_term", termID.String(), map[string]any{"slug": cur.Slug}))
+	if err := tx.Commit(ctx); err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
 
 type glossaryUpdateReq struct {

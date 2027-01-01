@@ -163,6 +163,7 @@ type BusinessGlossaryTerm struct {
 	CreatedBy     pgtype.UUID        `json:"created_by"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+	GroupID       pgtype.UUID        `json:"group_id"`
 }
 
 type CatalogAsset struct {
@@ -338,6 +339,19 @@ type DqCurrentScore struct {
 	SourceSystem    string             `json:"source_system"`
 	ComputedAt      pgtype.Timestamptz `json:"computed_at"`
 	SyncedAt        pgtype.Timestamptz `json:"synced_at"`
+}
+
+type GlossaryGroup struct {
+	ID          pgtype.UUID        `json:"id"`
+	Slug        string             `json:"slug"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	ColorKey    string             `json:"color_key"`
+	IsSystem    bool               `json:"is_system"`
+	SortOrder   int32              `json:"sort_order"`
+	CreatedBy   pgtype.UUID        `json:"created_by"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
 }
 
 type IngestionRun struct {

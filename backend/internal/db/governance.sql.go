@@ -17,7 +17,7 @@ SET name = $1, definition = $2, synonyms = $3,
     owner_user_id = $4, steward_user_id = $5,
     version = version + 1, updated_at = now()
 WHERE id = $6
-RETURNING id, slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
+RETURNING id, slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
 `
 
 type ApplyGlossaryUpdateParams struct {
@@ -29,7 +29,24 @@ type ApplyGlossaryUpdateParams struct {
 	ID            pgtype.UUID `json:"id"`
 }
 
-func (q *Queries) ApplyGlossaryUpdate(ctx context.Context, arg ApplyGlossaryUpdateParams) (BusinessGlossaryTerm, error) {
+type ApplyGlossaryUpdateRow struct {
+	ID            pgtype.UUID        `json:"id"`
+	Slug          string             `json:"slug"`
+	Name          string             `json:"name"`
+	Definition    string             `json:"definition"`
+	Synonyms      []string           `json:"synonyms"`
+	DomainID      pgtype.UUID        `json:"domain_id"`
+	GroupID       pgtype.UUID        `json:"group_id"`
+	Status        string             `json:"status"`
+	OwnerUserID   pgtype.UUID        `json:"owner_user_id"`
+	StewardUserID pgtype.UUID        `json:"steward_user_id"`
+	Version       int32              `json:"version"`
+	CreatedBy     pgtype.UUID        `json:"created_by"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) ApplyGlossaryUpdate(ctx context.Context, arg ApplyGlossaryUpdateParams) (ApplyGlossaryUpdateRow, error) {
 	row := q.db.QueryRow(ctx, applyGlossaryUpdate,
 		arg.Name,
 		arg.Definition,
@@ -38,7 +55,7 @@ func (q *Queries) ApplyGlossaryUpdate(ctx context.Context, arg ApplyGlossaryUpda
 		arg.StewardUserID,
 		arg.ID,
 	)
-	var i BusinessGlossaryTerm
+	var i ApplyGlossaryUpdateRow
 	err := row.Scan(
 		&i.ID,
 		&i.Slug,
@@ -46,6 +63,7 @@ func (q *Queries) ApplyGlossaryUpdate(ctx context.Context, arg ApplyGlossaryUpda
 		&i.Definition,
 		&i.Synonyms,
 		&i.DomainID,
+		&i.GroupID,
 		&i.Status,
 		&i.OwnerUserID,
 		&i.StewardUserID,
@@ -77,18 +95,21 @@ const countGlossaryTerms = `-- name: CountGlossaryTerms :one
 SELECT count(*)::int AS total
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 WHERE ($1::bool OR t.domain_id = ANY($2::uuid[]))
   AND ($3::text IS NULL OR t.name ||| $3::text OR t.definition ||| $3::text OR t.slug ||| $3::text OR t.name ILIKE '%' || $3::text || '%' OR t.slug ILIKE '%' || $3::text || '%')
   AND ($4::text IS NULL OR d.slug = $4::text)
   AND ($5::text IS NULL OR t.status = $5::text)
+  AND ($6::text IS NULL OR lower(COALESCE(g.slug, '')) = lower($6::text) OR g.id::text = $6::text)
 `
 
 type CountGlossaryTermsParams struct {
-	IncludeAll bool          `json:"include_all"`
-	DomainIds  []pgtype.UUID `json:"domain_ids"`
-	Q          pgtype.Text   `json:"q"`
-	DomainSlug pgtype.Text   `json:"domain_slug"`
-	Status     pgtype.Text   `json:"status"`
+	IncludeAll  bool          `json:"include_all"`
+	DomainIds   []pgtype.UUID `json:"domain_ids"`
+	Q           pgtype.Text   `json:"q"`
+	DomainSlug  pgtype.Text   `json:"domain_slug"`
+	Status      pgtype.Text   `json:"status"`
+	GroupFilter pgtype.Text   `json:"group_filter"`
 }
 
 func (q *Queries) CountGlossaryTerms(ctx context.Context, arg CountGlossaryTermsParams) (int32, error) {
@@ -98,6 +119,7 @@ func (q *Queries) CountGlossaryTerms(ctx context.Context, arg CountGlossaryTerms
 		arg.Q,
 		arg.DomainSlug,
 		arg.Status,
+		arg.GroupFilter,
 	)
 	var total int32
 	err := row.Scan(&total)
@@ -108,18 +130,21 @@ const countGlossaryTermsILike = `-- name: CountGlossaryTermsILike :one
 SELECT count(*)::int AS total
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 WHERE ($1::bool OR t.domain_id = ANY($2::uuid[]))
   AND ($3::text IS NULL OR t.name ILIKE '%' || $3::text || '%' OR t.definition ILIKE '%' || $3::text || '%' OR t.slug ILIKE '%' || $3::text || '%')
   AND ($4::text IS NULL OR d.slug = $4::text)
   AND ($5::text IS NULL OR t.status = $5::text)
+  AND ($6::text IS NULL OR lower(COALESCE(g.slug, '')) = lower($6::text) OR g.id::text = $6::text)
 `
 
 type CountGlossaryTermsILikeParams struct {
-	IncludeAll bool          `json:"include_all"`
-	DomainIds  []pgtype.UUID `json:"domain_ids"`
-	Q          pgtype.Text   `json:"q"`
-	DomainSlug pgtype.Text   `json:"domain_slug"`
-	Status     pgtype.Text   `json:"status"`
+	IncludeAll  bool          `json:"include_all"`
+	DomainIds   []pgtype.UUID `json:"domain_ids"`
+	Q           pgtype.Text   `json:"q"`
+	DomainSlug  pgtype.Text   `json:"domain_slug"`
+	Status      pgtype.Text   `json:"status"`
+	GroupFilter pgtype.Text   `json:"group_filter"`
 }
 
 func (q *Queries) CountGlossaryTermsILike(ctx context.Context, arg CountGlossaryTermsILikeParams) (int32, error) {
@@ -129,6 +154,7 @@ func (q *Queries) CountGlossaryTermsILike(ctx context.Context, arg CountGlossary
 		arg.Q,
 		arg.DomainSlug,
 		arg.Status,
+		arg.GroupFilter,
 	)
 	var total int32
 	err := row.Scan(&total)
@@ -219,12 +245,62 @@ func (q *Queries) CreateApprovalStep(ctx context.Context, arg CreateApprovalStep
 	return i, err
 }
 
+const createGlossaryGroup = `-- name: CreateGlossaryGroup :one
+INSERT INTO glossary_groups (slug, name, description, color_key, is_system, sort_order, created_by)
+VALUES ($1, $2, $3, $4, false, $5, $6)
+RETURNING id, slug, name, description, color_key, is_system, sort_order, created_at, updated_at
+`
+
+type CreateGlossaryGroupParams struct {
+	Slug        string      `json:"slug"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	ColorKey    string      `json:"color_key"`
+	SortOrder   int32       `json:"sort_order"`
+	CreatedBy   pgtype.UUID `json:"created_by"`
+}
+
+type CreateGlossaryGroupRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	Slug        string             `json:"slug"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	ColorKey    string             `json:"color_key"`
+	IsSystem    bool               `json:"is_system"`
+	SortOrder   int32              `json:"sort_order"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) CreateGlossaryGroup(ctx context.Context, arg CreateGlossaryGroupParams) (CreateGlossaryGroupRow, error) {
+	row := q.db.QueryRow(ctx, createGlossaryGroup,
+		arg.Slug,
+		arg.Name,
+		arg.Description,
+		arg.ColorKey,
+		arg.SortOrder,
+		arg.CreatedBy,
+	)
+	var i CreateGlossaryGroupRow
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Description,
+		&i.ColorKey,
+		&i.IsSystem,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const createGlossaryTerm = `-- name: CreateGlossaryTerm :one
 
-
-INSERT INTO business_glossary_terms (slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, created_by)
-VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-RETURNING id, slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
+INSERT INTO business_glossary_terms (slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, created_by)
+VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)
+RETURNING id, slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
 `
 
 type CreateGlossaryTermParams struct {
@@ -233,29 +309,47 @@ type CreateGlossaryTermParams struct {
 	Definition    string      `json:"definition"`
 	Synonyms      []string    `json:"synonyms"`
 	DomainID      pgtype.UUID `json:"domain_id"`
+	GroupID       pgtype.UUID `json:"group_id"`
 	Status        string      `json:"status"`
 	OwnerUserID   pgtype.UUID `json:"owner_user_id"`
 	StewardUserID pgtype.UUID `json:"steward_user_id"`
 	CreatedBy     pgtype.UUID `json:"created_by"`
 }
 
-// Fase 2 — Governance: glossary terms, links, classifications, approvals, scorecard.
+type CreateGlossaryTermRow struct {
+	ID            pgtype.UUID        `json:"id"`
+	Slug          string             `json:"slug"`
+	Name          string             `json:"name"`
+	Definition    string             `json:"definition"`
+	Synonyms      []string           `json:"synonyms"`
+	DomainID      pgtype.UUID        `json:"domain_id"`
+	GroupID       pgtype.UUID        `json:"group_id"`
+	Status        string             `json:"status"`
+	OwnerUserID   pgtype.UUID        `json:"owner_user_id"`
+	StewardUserID pgtype.UUID        `json:"steward_user_id"`
+	Version       int32              `json:"version"`
+	CreatedBy     pgtype.UUID        `json:"created_by"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
 // ============================================================
 // Glossary terms
 // ============================================================
-func (q *Queries) CreateGlossaryTerm(ctx context.Context, arg CreateGlossaryTermParams) (BusinessGlossaryTerm, error) {
+func (q *Queries) CreateGlossaryTerm(ctx context.Context, arg CreateGlossaryTermParams) (CreateGlossaryTermRow, error) {
 	row := q.db.QueryRow(ctx, createGlossaryTerm,
 		arg.Slug,
 		arg.Name,
 		arg.Definition,
 		arg.Synonyms,
 		arg.DomainID,
+		arg.GroupID,
 		arg.Status,
 		arg.OwnerUserID,
 		arg.StewardUserID,
 		arg.CreatedBy,
 	)
-	var i BusinessGlossaryTerm
+	var i CreateGlossaryTermRow
 	err := row.Scan(
 		&i.ID,
 		&i.Slug,
@@ -263,6 +357,7 @@ func (q *Queries) CreateGlossaryTerm(ctx context.Context, arg CreateGlossaryTerm
 		&i.Definition,
 		&i.Synonyms,
 		&i.DomainID,
+		&i.GroupID,
 		&i.Status,
 		&i.OwnerUserID,
 		&i.StewardUserID,
@@ -322,6 +417,30 @@ type DeleteAssetGlossaryLinkParams struct {
 
 func (q *Queries) DeleteAssetGlossaryLink(ctx context.Context, arg DeleteAssetGlossaryLinkParams) (int64, error) {
 	result, err := q.db.Exec(ctx, deleteAssetGlossaryLink, arg.ID, arg.TermID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteGlossaryGroup = `-- name: DeleteGlossaryGroup :execrows
+DELETE FROM glossary_groups WHERE id = $1 AND is_system = false
+`
+
+func (q *Queries) DeleteGlossaryGroup(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteGlossaryGroup, id)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
+const deleteGlossaryTerm = `-- name: DeleteGlossaryTerm :execrows
+DELETE FROM business_glossary_terms WHERE id = $1
+`
+
+func (q *Queries) DeleteGlossaryTerm(ctx context.Context, id pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deleteGlossaryTerm, id)
 	if err != nil {
 		return 0, err
 	}
@@ -624,12 +743,82 @@ func (q *Queries) GetClassificationByCode(ctx context.Context, code string) (Cla
 	return i, err
 }
 
+const getGlossaryGroup = `-- name: GetGlossaryGroup :one
+SELECT id, slug, name, description, color_key, is_system, sort_order, created_at, updated_at
+FROM glossary_groups WHERE id = $1
+`
+
+type GetGlossaryGroupRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	Slug        string             `json:"slug"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	ColorKey    string             `json:"color_key"`
+	IsSystem    bool               `json:"is_system"`
+	SortOrder   int32              `json:"sort_order"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetGlossaryGroup(ctx context.Context, id pgtype.UUID) (GetGlossaryGroupRow, error) {
+	row := q.db.QueryRow(ctx, getGlossaryGroup, id)
+	var i GetGlossaryGroupRow
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Description,
+		&i.ColorKey,
+		&i.IsSystem,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const getGlossaryGroupBySlug = `-- name: GetGlossaryGroupBySlug :one
+SELECT id, slug, name, description, color_key, is_system, sort_order, created_at, updated_at
+FROM glossary_groups WHERE slug = $1
+`
+
+type GetGlossaryGroupBySlugRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	Slug        string             `json:"slug"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	ColorKey    string             `json:"color_key"`
+	IsSystem    bool               `json:"is_system"`
+	SortOrder   int32              `json:"sort_order"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetGlossaryGroupBySlug(ctx context.Context, slug string) (GetGlossaryGroupBySlugRow, error) {
+	row := q.db.QueryRow(ctx, getGlossaryGroupBySlug, slug)
+	var i GetGlossaryGroupBySlugRow
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Description,
+		&i.ColorKey,
+		&i.IsSystem,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
 const getGlossaryTerm = `-- name: GetGlossaryTerm :one
 SELECT t.id, t.slug, t.name, t.definition, t.synonyms, t.domain_id, d.slug AS domain_slug, d.name AS domain_name,
+       t.group_id, g.slug AS group_slug, g.name AS group_name, g.color_key AS group_color_key,
        t.status, t.owner_user_id, ou.display_name AS owner_name, t.steward_user_id, su.display_name AS steward_name,
        t.version, t.created_by, t.created_at, t.updated_at
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 LEFT JOIN users ou ON ou.id = t.owner_user_id
 LEFT JOIN users su ON su.id = t.steward_user_id
 WHERE t.id = $1
@@ -644,6 +833,10 @@ type GetGlossaryTermRow struct {
 	DomainID      pgtype.UUID        `json:"domain_id"`
 	DomainSlug    string             `json:"domain_slug"`
 	DomainName    string             `json:"domain_name"`
+	GroupID       pgtype.UUID        `json:"group_id"`
+	GroupSlug     pgtype.Text        `json:"group_slug"`
+	GroupName     pgtype.Text        `json:"group_name"`
+	GroupColorKey pgtype.Text        `json:"group_color_key"`
 	Status        string             `json:"status"`
 	OwnerUserID   pgtype.UUID        `json:"owner_user_id"`
 	OwnerName     pgtype.Text        `json:"owner_name"`
@@ -667,6 +860,10 @@ func (q *Queries) GetGlossaryTerm(ctx context.Context, id pgtype.UUID) (GetGloss
 		&i.DomainID,
 		&i.DomainSlug,
 		&i.DomainName,
+		&i.GroupID,
+		&i.GroupSlug,
+		&i.GroupName,
+		&i.GroupColorKey,
 		&i.Status,
 		&i.OwnerUserID,
 		&i.OwnerName,
@@ -692,13 +889,30 @@ func (q *Queries) GetGlossaryTermBySlug(ctx context.Context, slug string) (pgtyp
 }
 
 const getGlossaryTermForUpdate = `-- name: GetGlossaryTermForUpdate :one
-SELECT id, slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
+SELECT id, slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
 FROM business_glossary_terms WHERE id = $1 FOR UPDATE
 `
 
-func (q *Queries) GetGlossaryTermForUpdate(ctx context.Context, id pgtype.UUID) (BusinessGlossaryTerm, error) {
+type GetGlossaryTermForUpdateRow struct {
+	ID            pgtype.UUID        `json:"id"`
+	Slug          string             `json:"slug"`
+	Name          string             `json:"name"`
+	Definition    string             `json:"definition"`
+	Synonyms      []string           `json:"synonyms"`
+	DomainID      pgtype.UUID        `json:"domain_id"`
+	GroupID       pgtype.UUID        `json:"group_id"`
+	Status        string             `json:"status"`
+	OwnerUserID   pgtype.UUID        `json:"owner_user_id"`
+	StewardUserID pgtype.UUID        `json:"steward_user_id"`
+	Version       int32              `json:"version"`
+	CreatedBy     pgtype.UUID        `json:"created_by"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) GetGlossaryTermForUpdate(ctx context.Context, id pgtype.UUID) (GetGlossaryTermForUpdateRow, error) {
 	row := q.db.QueryRow(ctx, getGlossaryTermForUpdate, id)
-	var i BusinessGlossaryTerm
+	var i GetGlossaryTermForUpdateRow
 	err := row.Scan(
 		&i.ID,
 		&i.Slug,
@@ -706,6 +920,7 @@ func (q *Queries) GetGlossaryTermForUpdate(ctx context.Context, id pgtype.UUID) 
 		&i.Definition,
 		&i.Synonyms,
 		&i.DomainID,
+		&i.GroupID,
 		&i.Status,
 		&i.OwnerUserID,
 		&i.StewardUserID,
@@ -1212,30 +1427,96 @@ func (q *Queries) ListAssetClassifications(ctx context.Context, assetID pgtype.U
 	return items, nil
 }
 
+const listGlossaryGroups = `-- name: ListGlossaryGroups :many
+
+
+SELECT g.id, g.slug, g.name, g.description, g.color_key, g.is_system, g.sort_order,
+       g.created_at, g.updated_at,
+       (SELECT count(*) FROM business_glossary_terms t WHERE t.group_id = g.id)::int AS term_count,
+       (SELECT count(*) FROM asset_glossary_links l JOIN business_glossary_terms t ON t.id = l.term_id WHERE t.group_id = g.id)::int AS usage_count
+FROM glossary_groups g
+ORDER BY g.sort_order ASC, g.name ASC
+`
+
+type ListGlossaryGroupsRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	Slug        string             `json:"slug"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	ColorKey    string             `json:"color_key"`
+	IsSystem    bool               `json:"is_system"`
+	SortOrder   int32              `json:"sort_order"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	TermCount   int32              `json:"term_count"`
+	UsageCount  int32              `json:"usage_count"`
+}
+
+// Fase 2 — Governance: glossary terms, links, classifications, approvals, scorecard.
+// ============================================================
+// Glossary groups
+// ============================================================
+func (q *Queries) ListGlossaryGroups(ctx context.Context) ([]ListGlossaryGroupsRow, error) {
+	rows, err := q.db.Query(ctx, listGlossaryGroups)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []ListGlossaryGroupsRow{}
+	for rows.Next() {
+		var i ListGlossaryGroupsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.Slug,
+			&i.Name,
+			&i.Description,
+			&i.ColorKey,
+			&i.IsSystem,
+			&i.SortOrder,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.TermCount,
+			&i.UsageCount,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listGlossaryTerms = `-- name: ListGlossaryTerms :many
 SELECT t.id, t.slug, t.name, t.definition, t.synonyms, t.domain_id, d.slug AS domain_slug, d.name AS domain_name,
+       t.group_id, g.slug AS group_slug, g.name AS group_name, g.color_key AS group_color_key,
        t.status, t.owner_user_id, ou.display_name AS owner_name, t.steward_user_id, su.display_name AS steward_name,
+       (SELECT count(*) FROM asset_glossary_links l WHERE l.term_id = t.id)::int AS usage_count,
        t.version, t.created_at, t.updated_at
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 LEFT JOIN users ou ON ou.id = t.owner_user_id
 LEFT JOIN users su ON su.id = t.steward_user_id
 WHERE ($1::bool OR t.domain_id = ANY($2::uuid[]))
   AND ($3::text IS NULL OR t.name ||| $3::text OR t.definition ||| $3::text OR t.slug ||| $3::text OR t.name ILIKE '%' || $3::text || '%' OR t.slug ILIKE '%' || $3::text || '%')
   AND ($4::text IS NULL OR d.slug = $4::text)
   AND ($5::text IS NULL OR t.status = $5::text)
+  AND ($6::text IS NULL OR lower(COALESCE(g.slug, '')) = lower($6::text) OR g.id::text = $6::text)
 ORDER BY t.name ASC
-LIMIT $7::int OFFSET $6::int
+LIMIT $8::int OFFSET $7::int
 `
 
 type ListGlossaryTermsParams struct {
-	IncludeAll bool          `json:"include_all"`
-	DomainIds  []pgtype.UUID `json:"domain_ids"`
-	Q          pgtype.Text   `json:"q"`
-	DomainSlug pgtype.Text   `json:"domain_slug"`
-	Status     pgtype.Text   `json:"status"`
-	Off        int32         `json:"off"`
-	Lim        int32         `json:"lim"`
+	IncludeAll  bool          `json:"include_all"`
+	DomainIds   []pgtype.UUID `json:"domain_ids"`
+	Q           pgtype.Text   `json:"q"`
+	DomainSlug  pgtype.Text   `json:"domain_slug"`
+	Status      pgtype.Text   `json:"status"`
+	GroupFilter pgtype.Text   `json:"group_filter"`
+	Off         int32         `json:"off"`
+	Lim         int32         `json:"lim"`
 }
 
 type ListGlossaryTermsRow struct {
@@ -1247,11 +1528,16 @@ type ListGlossaryTermsRow struct {
 	DomainID      pgtype.UUID        `json:"domain_id"`
 	DomainSlug    string             `json:"domain_slug"`
 	DomainName    string             `json:"domain_name"`
+	GroupID       pgtype.UUID        `json:"group_id"`
+	GroupSlug     pgtype.Text        `json:"group_slug"`
+	GroupName     pgtype.Text        `json:"group_name"`
+	GroupColorKey pgtype.Text        `json:"group_color_key"`
 	Status        string             `json:"status"`
 	OwnerUserID   pgtype.UUID        `json:"owner_user_id"`
 	OwnerName     pgtype.Text        `json:"owner_name"`
 	StewardUserID pgtype.UUID        `json:"steward_user_id"`
 	StewardName   pgtype.Text        `json:"steward_name"`
+	UsageCount    int32              `json:"usage_count"`
 	Version       int32              `json:"version"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
@@ -1264,6 +1550,7 @@ func (q *Queries) ListGlossaryTerms(ctx context.Context, arg ListGlossaryTermsPa
 		arg.Q,
 		arg.DomainSlug,
 		arg.Status,
+		arg.GroupFilter,
 		arg.Off,
 		arg.Lim,
 	)
@@ -1283,11 +1570,16 @@ func (q *Queries) ListGlossaryTerms(ctx context.Context, arg ListGlossaryTermsPa
 			&i.DomainID,
 			&i.DomainSlug,
 			&i.DomainName,
+			&i.GroupID,
+			&i.GroupSlug,
+			&i.GroupName,
+			&i.GroupColorKey,
 			&i.Status,
 			&i.OwnerUserID,
 			&i.OwnerName,
 			&i.StewardUserID,
 			&i.StewardName,
+			&i.UsageCount,
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1353,28 +1645,33 @@ func (q *Queries) ListGlossaryTermsForAsset(ctx context.Context, assetID pgtype.
 
 const listGlossaryTermsILike = `-- name: ListGlossaryTermsILike :many
 SELECT t.id, t.slug, t.name, t.definition, t.synonyms, t.domain_id, d.slug AS domain_slug, d.name AS domain_name,
+       t.group_id, g.slug AS group_slug, g.name AS group_name, g.color_key AS group_color_key,
        t.status, t.owner_user_id, ou.display_name AS owner_name, t.steward_user_id, su.display_name AS steward_name,
+       (SELECT count(*) FROM asset_glossary_links l WHERE l.term_id = t.id)::int AS usage_count,
        t.version, t.created_at, t.updated_at
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 LEFT JOIN users ou ON ou.id = t.owner_user_id
 LEFT JOIN users su ON su.id = t.steward_user_id
 WHERE ($1::bool OR t.domain_id = ANY($2::uuid[]))
   AND ($3::text IS NULL OR t.name ILIKE '%' || $3::text || '%' OR t.definition ILIKE '%' || $3::text || '%' OR t.slug ILIKE '%' || $3::text || '%')
   AND ($4::text IS NULL OR d.slug = $4::text)
   AND ($5::text IS NULL OR t.status = $5::text)
+  AND ($6::text IS NULL OR lower(COALESCE(g.slug, '')) = lower($6::text) OR g.id::text = $6::text)
 ORDER BY t.name ASC
-LIMIT $7::int OFFSET $6::int
+LIMIT $8::int OFFSET $7::int
 `
 
 type ListGlossaryTermsILikeParams struct {
-	IncludeAll bool          `json:"include_all"`
-	DomainIds  []pgtype.UUID `json:"domain_ids"`
-	Q          pgtype.Text   `json:"q"`
-	DomainSlug pgtype.Text   `json:"domain_slug"`
-	Status     pgtype.Text   `json:"status"`
-	Off        int32         `json:"off"`
-	Lim        int32         `json:"lim"`
+	IncludeAll  bool          `json:"include_all"`
+	DomainIds   []pgtype.UUID `json:"domain_ids"`
+	Q           pgtype.Text   `json:"q"`
+	DomainSlug  pgtype.Text   `json:"domain_slug"`
+	Status      pgtype.Text   `json:"status"`
+	GroupFilter pgtype.Text   `json:"group_filter"`
+	Off         int32         `json:"off"`
+	Lim         int32         `json:"lim"`
 }
 
 type ListGlossaryTermsILikeRow struct {
@@ -1386,11 +1683,16 @@ type ListGlossaryTermsILikeRow struct {
 	DomainID      pgtype.UUID        `json:"domain_id"`
 	DomainSlug    string             `json:"domain_slug"`
 	DomainName    string             `json:"domain_name"`
+	GroupID       pgtype.UUID        `json:"group_id"`
+	GroupSlug     pgtype.Text        `json:"group_slug"`
+	GroupName     pgtype.Text        `json:"group_name"`
+	GroupColorKey pgtype.Text        `json:"group_color_key"`
 	Status        string             `json:"status"`
 	OwnerUserID   pgtype.UUID        `json:"owner_user_id"`
 	OwnerName     pgtype.Text        `json:"owner_name"`
 	StewardUserID pgtype.UUID        `json:"steward_user_id"`
 	StewardName   pgtype.Text        `json:"steward_name"`
+	UsageCount    int32              `json:"usage_count"`
 	Version       int32              `json:"version"`
 	CreatedAt     pgtype.Timestamptz `json:"created_at"`
 	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
@@ -1403,6 +1705,7 @@ func (q *Queries) ListGlossaryTermsILike(ctx context.Context, arg ListGlossaryTe
 		arg.Q,
 		arg.DomainSlug,
 		arg.Status,
+		arg.GroupFilter,
 		arg.Off,
 		arg.Lim,
 	)
@@ -1422,11 +1725,16 @@ func (q *Queries) ListGlossaryTermsILike(ctx context.Context, arg ListGlossaryTe
 			&i.DomainID,
 			&i.DomainSlug,
 			&i.DomainName,
+			&i.GroupID,
+			&i.GroupSlug,
+			&i.GroupName,
+			&i.GroupColorKey,
 			&i.Status,
 			&i.OwnerUserID,
 			&i.OwnerName,
 			&i.StewardUserID,
 			&i.StewardName,
+			&i.UsageCount,
 			&i.Version,
 			&i.CreatedAt,
 			&i.UpdatedAt,
@@ -1575,7 +1883,7 @@ const setGlossaryTermStatus = `-- name: SetGlossaryTermStatus :one
 UPDATE business_glossary_terms
 SET status = $1, updated_at = now()
 WHERE id = $2
-RETURNING id, slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
+RETURNING id, slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
 `
 
 type SetGlossaryTermStatusParams struct {
@@ -1583,9 +1891,26 @@ type SetGlossaryTermStatusParams struct {
 	ID     pgtype.UUID `json:"id"`
 }
 
-func (q *Queries) SetGlossaryTermStatus(ctx context.Context, arg SetGlossaryTermStatusParams) (BusinessGlossaryTerm, error) {
+type SetGlossaryTermStatusRow struct {
+	ID            pgtype.UUID        `json:"id"`
+	Slug          string             `json:"slug"`
+	Name          string             `json:"name"`
+	Definition    string             `json:"definition"`
+	Synonyms      []string           `json:"synonyms"`
+	DomainID      pgtype.UUID        `json:"domain_id"`
+	GroupID       pgtype.UUID        `json:"group_id"`
+	Status        string             `json:"status"`
+	OwnerUserID   pgtype.UUID        `json:"owner_user_id"`
+	StewardUserID pgtype.UUID        `json:"steward_user_id"`
+	Version       int32              `json:"version"`
+	CreatedBy     pgtype.UUID        `json:"created_by"`
+	CreatedAt     pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) SetGlossaryTermStatus(ctx context.Context, arg SetGlossaryTermStatusParams) (SetGlossaryTermStatusRow, error) {
 	row := q.db.QueryRow(ctx, setGlossaryTermStatus, arg.Status, arg.ID)
-	var i BusinessGlossaryTerm
+	var i SetGlossaryTermStatusRow
 	err := row.Scan(
 		&i.ID,
 		&i.Slug,
@@ -1593,6 +1918,7 @@ func (q *Queries) SetGlossaryTermStatus(ctx context.Context, arg SetGlossaryTerm
 		&i.Definition,
 		&i.Synonyms,
 		&i.DomainID,
+		&i.GroupID,
 		&i.Status,
 		&i.OwnerUserID,
 		&i.StewardUserID,
@@ -1699,4 +2025,103 @@ func (q *Queries) UpdateAssetGovernance(ctx context.Context, arg UpdateAssetGove
 		&i.StewardUserID,
 	)
 	return i, err
+}
+
+const updateGlossaryGroup = `-- name: UpdateGlossaryGroup :one
+UPDATE glossary_groups
+SET name = $1,
+    description = $2,
+    color_key = $3,
+    sort_order = $4,
+    updated_at = now()
+WHERE id = $5
+RETURNING id, slug, name, description, color_key, is_system, sort_order, created_at, updated_at
+`
+
+type UpdateGlossaryGroupParams struct {
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	ColorKey    string      `json:"color_key"`
+	SortOrder   int32       `json:"sort_order"`
+	ID          pgtype.UUID `json:"id"`
+}
+
+type UpdateGlossaryGroupRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	Slug        string             `json:"slug"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	ColorKey    string             `json:"color_key"`
+	IsSystem    bool               `json:"is_system"`
+	SortOrder   int32              `json:"sort_order"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) UpdateGlossaryGroup(ctx context.Context, arg UpdateGlossaryGroupParams) (UpdateGlossaryGroupRow, error) {
+	row := q.db.QueryRow(ctx, updateGlossaryGroup,
+		arg.Name,
+		arg.Description,
+		arg.ColorKey,
+		arg.SortOrder,
+		arg.ID,
+	)
+	var i UpdateGlossaryGroupRow
+	err := row.Scan(
+		&i.ID,
+		&i.Slug,
+		&i.Name,
+		&i.Description,
+		&i.ColorKey,
+		&i.IsSystem,
+		&i.SortOrder,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const updateGlossaryTermDirect = `-- name: UpdateGlossaryTermDirect :one
+UPDATE business_glossary_terms
+SET name = $1,
+    definition = $2,
+    synonyms = $3,
+    domain_id = $4,
+    group_id = $5,
+    status = $6,
+    owner_user_id = $7,
+    steward_user_id = $8,
+    version = version + 1,
+    updated_at = now()
+WHERE id = $9
+RETURNING id
+`
+
+type UpdateGlossaryTermDirectParams struct {
+	Name          string      `json:"name"`
+	Definition    string      `json:"definition"`
+	Synonyms      []string    `json:"synonyms"`
+	DomainID      pgtype.UUID `json:"domain_id"`
+	GroupID       pgtype.UUID `json:"group_id"`
+	Status        string      `json:"status"`
+	OwnerUserID   pgtype.UUID `json:"owner_user_id"`
+	StewardUserID pgtype.UUID `json:"steward_user_id"`
+	ID            pgtype.UUID `json:"id"`
+}
+
+func (q *Queries) UpdateGlossaryTermDirect(ctx context.Context, arg UpdateGlossaryTermDirectParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, updateGlossaryTermDirect,
+		arg.Name,
+		arg.Definition,
+		arg.Synonyms,
+		arg.DomainID,
+		arg.GroupID,
+		arg.Status,
+		arg.OwnerUserID,
+		arg.StewardUserID,
+		arg.ID,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
 }

@@ -1,26 +1,66 @@
 -- Fase 2 — Governance: glossary terms, links, classifications, approvals, scorecard.
 
 -- ============================================================
+-- Glossary groups
+-- ============================================================
+
+-- name: ListGlossaryGroups :many
+SELECT g.id, g.slug, g.name, g.description, g.color_key, g.is_system, g.sort_order,
+       g.created_at, g.updated_at,
+       (SELECT count(*) FROM business_glossary_terms t WHERE t.group_id = g.id)::int AS term_count,
+       (SELECT count(*) FROM asset_glossary_links l JOIN business_glossary_terms t ON t.id = l.term_id WHERE t.group_id = g.id)::int AS usage_count
+FROM glossary_groups g
+ORDER BY g.sort_order ASC, g.name ASC;
+
+-- name: GetGlossaryGroup :one
+SELECT id, slug, name, description, color_key, is_system, sort_order, created_at, updated_at
+FROM glossary_groups WHERE id = $1;
+
+-- name: GetGlossaryGroupBySlug :one
+SELECT id, slug, name, description, color_key, is_system, sort_order, created_at, updated_at
+FROM glossary_groups WHERE slug = $1;
+
+-- name: CreateGlossaryGroup :one
+INSERT INTO glossary_groups (slug, name, description, color_key, is_system, sort_order, created_by)
+VALUES (@slug, @name, @description, @color_key, false, @sort_order, @created_by)
+RETURNING id, slug, name, description, color_key, is_system, sort_order, created_at, updated_at;
+
+-- name: UpdateGlossaryGroup :one
+UPDATE glossary_groups
+SET name = @name,
+    description = @description,
+    color_key = @color_key,
+    sort_order = @sort_order,
+    updated_at = now()
+WHERE id = @id
+RETURNING id, slug, name, description, color_key, is_system, sort_order, created_at, updated_at;
+
+-- name: DeleteGlossaryGroup :execrows
+DELETE FROM glossary_groups WHERE id = $1 AND is_system = false;
+
+-- ============================================================
 -- Glossary terms
 -- ============================================================
 
 -- name: CreateGlossaryTerm :one
-INSERT INTO business_glossary_terms (slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, created_by)
-VALUES (@slug, @name, @definition, @synonyms, @domain_id, @status, @owner_user_id, @steward_user_id, @created_by)
-RETURNING id, slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at;
+INSERT INTO business_glossary_terms (slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, created_by)
+VALUES (@slug, @name, @definition, @synonyms, @domain_id, @group_id, @status, @owner_user_id, @steward_user_id, @created_by)
+RETURNING id, slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at;
 
 -- name: GetGlossaryTerm :one
 SELECT t.id, t.slug, t.name, t.definition, t.synonyms, t.domain_id, d.slug AS domain_slug, d.name AS domain_name,
+       t.group_id, g.slug AS group_slug, g.name AS group_name, g.color_key AS group_color_key,
        t.status, t.owner_user_id, ou.display_name AS owner_name, t.steward_user_id, su.display_name AS steward_name,
        t.version, t.created_by, t.created_at, t.updated_at
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 LEFT JOIN users ou ON ou.id = t.owner_user_id
 LEFT JOIN users su ON su.id = t.steward_user_id
 WHERE t.id = $1;
 
 -- name: GetGlossaryTermForUpdate :one
-SELECT id, slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
+SELECT id, slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at
 FROM business_glossary_terms WHERE id = $1 FOR UPDATE;
 
 -- name: GetGlossaryTermBySlug :one
@@ -32,26 +72,48 @@ SET name = @name, definition = @definition, synonyms = @synonyms,
     owner_user_id = @owner_user_id, steward_user_id = @steward_user_id,
     version = version + 1, updated_at = now()
 WHERE id = @id
-RETURNING id, slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at;
+RETURNING id, slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at;
+
+-- name: UpdateGlossaryTermDirect :one
+UPDATE business_glossary_terms
+SET name = @name,
+    definition = @definition,
+    synonyms = @synonyms,
+    domain_id = @domain_id,
+    group_id = @group_id,
+    status = @status,
+    owner_user_id = @owner_user_id,
+    steward_user_id = @steward_user_id,
+    version = version + 1,
+    updated_at = now()
+WHERE id = @id
+RETURNING id;
+
+-- name: DeleteGlossaryTerm :execrows
+DELETE FROM business_glossary_terms WHERE id = $1;
 
 -- name: SetGlossaryTermStatus :one
 UPDATE business_glossary_terms
 SET status = @status, updated_at = now()
 WHERE id = @id
-RETURNING id, slug, name, definition, synonyms, domain_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at;
+RETURNING id, slug, name, definition, synonyms, domain_id, group_id, status, owner_user_id, steward_user_id, version, created_by, created_at, updated_at;
 
 -- name: ListGlossaryTerms :many
 SELECT t.id, t.slug, t.name, t.definition, t.synonyms, t.domain_id, d.slug AS domain_slug, d.name AS domain_name,
+       t.group_id, g.slug AS group_slug, g.name AS group_name, g.color_key AS group_color_key,
        t.status, t.owner_user_id, ou.display_name AS owner_name, t.steward_user_id, su.display_name AS steward_name,
+       (SELECT count(*) FROM asset_glossary_links l WHERE l.term_id = t.id)::int AS usage_count,
        t.version, t.created_at, t.updated_at
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 LEFT JOIN users ou ON ou.id = t.owner_user_id
 LEFT JOIN users su ON su.id = t.steward_user_id
 WHERE (sqlc.arg(include_all)::bool OR t.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
   AND (sqlc.narg(q)::text IS NULL OR t.name ||| sqlc.narg(q)::text OR t.definition ||| sqlc.narg(q)::text OR t.slug ||| sqlc.narg(q)::text OR t.name ILIKE '%' || sqlc.narg(q)::text || '%' OR t.slug ILIKE '%' || sqlc.narg(q)::text || '%')
   AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
   AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(group_filter)::text IS NULL OR lower(COALESCE(g.slug, '')) = lower(sqlc.narg(group_filter)::text) OR g.id::text = sqlc.narg(group_filter)::text)
 ORDER BY t.name ASC
 LIMIT sqlc.arg(lim)::int OFFSET sqlc.arg(off)::int;
 
@@ -59,23 +121,29 @@ LIMIT sqlc.arg(lim)::int OFFSET sqlc.arg(off)::int;
 SELECT count(*)::int AS total
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 WHERE (sqlc.arg(include_all)::bool OR t.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
   AND (sqlc.narg(q)::text IS NULL OR t.name ||| sqlc.narg(q)::text OR t.definition ||| sqlc.narg(q)::text OR t.slug ||| sqlc.narg(q)::text OR t.name ILIKE '%' || sqlc.narg(q)::text || '%' OR t.slug ILIKE '%' || sqlc.narg(q)::text || '%')
   AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
-  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text);
+  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(group_filter)::text IS NULL OR lower(COALESCE(g.slug, '')) = lower(sqlc.narg(group_filter)::text) OR g.id::text = sqlc.narg(group_filter)::text);
 
 -- name: ListGlossaryTermsILike :many
 SELECT t.id, t.slug, t.name, t.definition, t.synonyms, t.domain_id, d.slug AS domain_slug, d.name AS domain_name,
+       t.group_id, g.slug AS group_slug, g.name AS group_name, g.color_key AS group_color_key,
        t.status, t.owner_user_id, ou.display_name AS owner_name, t.steward_user_id, su.display_name AS steward_name,
+       (SELECT count(*) FROM asset_glossary_links l WHERE l.term_id = t.id)::int AS usage_count,
        t.version, t.created_at, t.updated_at
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 LEFT JOIN users ou ON ou.id = t.owner_user_id
 LEFT JOIN users su ON su.id = t.steward_user_id
 WHERE (sqlc.arg(include_all)::bool OR t.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
   AND (sqlc.narg(q)::text IS NULL OR t.name ILIKE '%' || sqlc.narg(q)::text || '%' OR t.definition ILIKE '%' || sqlc.narg(q)::text || '%' OR t.slug ILIKE '%' || sqlc.narg(q)::text || '%')
   AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
   AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(group_filter)::text IS NULL OR lower(COALESCE(g.slug, '')) = lower(sqlc.narg(group_filter)::text) OR g.id::text = sqlc.narg(group_filter)::text)
 ORDER BY t.name ASC
 LIMIT sqlc.arg(lim)::int OFFSET sqlc.arg(off)::int;
 
@@ -83,10 +151,12 @@ LIMIT sqlc.arg(lim)::int OFFSET sqlc.arg(off)::int;
 SELECT count(*)::int AS total
 FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
+LEFT JOIN glossary_groups g ON g.id = t.group_id
 WHERE (sqlc.arg(include_all)::bool OR t.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
   AND (sqlc.narg(q)::text IS NULL OR t.name ILIKE '%' || sqlc.narg(q)::text || '%' OR t.definition ILIKE '%' || sqlc.narg(q)::text || '%' OR t.slug ILIKE '%' || sqlc.narg(q)::text || '%')
   AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
-  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text);
+  AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text)
+  AND (sqlc.narg(group_filter)::text IS NULL OR lower(COALESCE(g.slug, '')) = lower(sqlc.narg(group_filter)::text) OR g.id::text = sqlc.narg(group_filter)::text);
 
 -- ============================================================
 -- Asset glossary links

@@ -1,12 +1,19 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { ArrowLeft, Pencil, Plus, Trash2, TriangleAlert } from 'lucide-react'
+import { ArrowLeft, FileCheck2, Pencil, Plus, Trash2, TriangleAlert } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
-import { useHasPermissionAnywhere } from '@/hooks/auth'
+import { useHasPermissionAnywhere, usePermission } from '@/hooks/auth'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import { SearchableCombobox, SelectMenu } from '@/components/ui/pickers'
-import { domainBadgeClass, glossaryStatusBadgeClass, requestTypeLabel, typeBadgeClass } from '@/lib/badges'
+import {
+  domainBadgeClass,
+  glossaryStatusBadgeClass,
+  requestTypeLabel,
+  tagColorBadgeClass,
+  tagColorDotClass,
+  typeBadgeClass,
+} from '@/lib/badges'
 import { formatDateTime, relativeTime } from '@/lib/utils'
 import Modal from '@/components/modal'
 import { useToast } from '@/hooks/use-toast'
@@ -18,14 +25,27 @@ export default function GlossaryDetailPage() {
   const queryClient = useQueryClient()
   const toast = useToast()
   const canWrite = useHasPermissionAnywhere('metadata:write')
+  const canAdmin = usePermission('admin:manage')
+  const canManage = canWrite || canAdmin
 
   const [error, setError] = useState<string | null>(null)
-  const [editOpen, setEditOpen] = useState(false)
+  const [editMode, setEditMode] = useState<'direct' | 'propose' | null>(null)
+  const [deleteOpen, setDeleteOpen] = useState(false)
   const [linkOpen, setLinkOpen] = useState(false)
-  const [editForm, setEditForm] = useState<{ name: string; definition: string; synonyms: string; owner_user_id: string; steward_user_id: string }>({
+  const [editForm, setEditForm] = useState<{
+    name: string
+    definition: string
+    synonyms: string
+    group_id: string
+    status: string
+    owner_user_id: string
+    steward_user_id: string
+  }>({
     name: '',
     definition: '',
     synonyms: '',
+    group_id: '',
+    status: 'approved',
     owner_user_id: '',
     steward_user_id: '',
   })
@@ -37,24 +57,64 @@ export default function GlossaryDetailPage() {
     enabled: Boolean(id),
     retry: false,
   })
+  const groupsQuery = useQuery({
+    queryKey: ['glossary-groups'],
+    queryFn: api.glossaryGroups,
+    enabled: canManage,
+    staleTime: 2 * 60_000,
+    retry: false,
+  })
   const users = useQuery({
     queryKey: ['governance-users'],
     queryFn: api.governanceUsers,
-    enabled: canWrite,
+    enabled: canManage,
     staleTime: 5 * 60_000,
     retry: false,
   })
   const assets = useQuery({
     queryKey: ['catalog-assets-link-picker'],
     queryFn: () => api.catalogAssets({ limit: 100 }),
-    enabled: canWrite && linkOpen,
+    enabled: canManage && linkOpen,
     retry: false,
   })
 
   const refresh = async () => {
-    await queryClient.invalidateQueries({ queryKey: ['glossary-term', id] })
-    await queryClient.invalidateQueries({ queryKey: ['glossary-terms'] })
+    await Promise.all([
+      queryClient.invalidateQueries({ queryKey: ['glossary-term', id] }),
+      queryClient.invalidateQueries({ queryKey: ['glossary-terms'] }),
+      queryClient.invalidateQueries({ queryKey: ['glossary-groups'] }),
+    ])
   }
+
+  const directUpdate = useMutation({
+    mutationFn: () =>
+      api.glossaryTermPatch(id!, {
+        name: editForm.name.trim(),
+        definition: editForm.definition.trim(),
+        synonyms: editForm.synonyms.split(',').map((s) => s.trim()).filter(Boolean),
+        group_id: editForm.group_id || null,
+        status: editForm.status,
+        owner_user_id: editForm.owner_user_id || null,
+        steward_user_id: editForm.steward_user_id || null,
+      }),
+    onSuccess: async () => {
+      setEditMode(null)
+      setError(null)
+      toast.success('Glossary term updated.')
+      await refresh()
+    },
+    onError: (err) => setError(err instanceof ApiError ? `${err.status} ${err.message}` : String(err)),
+  })
+
+  const deleteTerm = useMutation({
+    mutationFn: () => api.glossaryTermDelete(id!),
+    onSuccess: async () => {
+      await refresh()
+      toast.success('Glossary term deleted.')
+      navigate('/glossary')
+    },
+    onError: (err) => setError(err instanceof ApiError ? `${err.status} ${err.message}` : String(err)),
+  })
 
   const proposeUpdate = useMutation({
     mutationFn: () => {
@@ -69,7 +129,7 @@ export default function GlossaryDetailPage() {
       return api.glossaryProposeUpdate(id!, body)
     },
     onSuccess: async (res) => {
-      setEditOpen(false)
+      setEditMode(null)
       await refresh()
       toast.info('Update submitted for approval.')
       navigate(`/approvals/${res.request_id}`)
@@ -101,32 +161,51 @@ export default function GlossaryDetailPage() {
 
   const removeLink = useMutation({
     mutationFn: (linkId: string) => api.glossaryRemoveLink(id!, linkId),
-    onSuccess: async () => { toast.success('Link removed.'); await refresh() },
+    onSuccess: async () => {
+      toast.success('Link removed.')
+      await refresh()
+    },
     onError: (err) => setError(err instanceof ApiError ? `${err.status} ${err.message}` : String(err)),
   })
 
   if (detail.isError && detail.error instanceof ApiError && detail.error.status === 403) return <ForbiddenPage />
-  if (detail.isLoading) return <div className="animate-pulse space-y-4"><div className="h-4 w-40 rounded bg-slate-200 dark:bg-slate-800" /><div className="h-48 rounded-xl bg-slate-100 dark:bg-slate-800/60" /><div className="h-32 rounded-xl bg-slate-100 dark:bg-slate-800/60" /></div>
+  if (detail.isLoading) {
+    return (
+      <div className="animate-pulse space-y-4">
+        <div className="h-4 w-40 rounded bg-slate-200 dark:bg-slate-800" />
+        <div className="h-48 rounded-xl bg-slate-100 dark:bg-slate-800/60" />
+        <div className="h-32 rounded-xl bg-slate-100 dark:bg-slate-800/60" />
+      </div>
+    )
+  }
   if (!detail.data) {
     return (
       <div className="space-y-4">
-        <Link to="/glossary" className="text-sm text-emerald-700 hover:underline dark:text-emerald-400">← Back to Glossary</Link>
-        <Card><CardContent className="flex items-center gap-2 p-6 text-sm text-rose-600"><TriangleAlert className="h-4 w-4" /> Term not found.</CardContent></Card>
+        <Link to="/glossary" className="text-sm text-emerald-700 hover:underline dark:text-emerald-400">
+          ← Back to Glossary
+        </Link>
+        <Card>
+          <CardContent className="flex items-center gap-2 p-6 text-sm text-rose-600">
+            <TriangleAlert className="h-4 w-4" /> Term not found.
+          </CardContent>
+        </Card>
       </div>
     )
   }
 
   const { term, links, pending_approvals } = detail.data
-  const openEdit = () => {
+  const openEditModal = (mode: 'direct' | 'propose') => {
     setEditForm({
       name: term.name,
       definition: term.definition,
       synonyms: term.synonyms.join(', '),
+      group_id: term.group_id ?? '',
+      status: term.status,
       owner_user_id: term.owner_user_id ?? '',
       steward_user_id: term.steward_user_id ?? '',
     })
     setError(null)
-    setEditOpen(true)
+    setEditMode(mode)
   }
 
   return (
@@ -143,8 +222,17 @@ export default function GlossaryDetailPage() {
               <div className="mt-1 font-mono text-xs text-slate-500">{term.slug}</div>
             </div>
             <div className="flex flex-wrap items-center gap-1.5">
-              <Badge variant="palette" className={domainBadgeClass(term.domain_slug)}>{term.domain_name || term.domain_slug}</Badge>
-              <Badge variant="palette" className={glossaryStatusBadgeClass(term.status)}>{term.status}</Badge>
+              {term.group_name && (
+                <Badge variant="palette" className={tagColorBadgeClass(term.group_color_key ?? 'blue')}>
+                  {term.group_name}
+                </Badge>
+              )}
+              <Badge variant="palette" className={domainBadgeClass(term.domain_slug)}>
+                {term.domain_name || term.domain_slug}
+              </Badge>
+              <Badge variant="palette" className={glossaryStatusBadgeClass(term.status)}>
+                {term.status}
+              </Badge>
               <Badge variant="outline">v{term.version}</Badge>
             </div>
           </div>
@@ -163,11 +251,24 @@ export default function GlossaryDetailPage() {
             <span>Steward: <span className="font-medium text-slate-700 dark:text-slate-300">{term.steward_name ?? '—'}</span></span>
             <span>Updated: <span title={formatDateTime(term.updated_at)}>{relativeTime(term.updated_at)}</span></span>
           </div>
-          {canWrite && (
+          {canManage && (
             <div className="flex flex-wrap gap-2 pt-1">
-              <Button size="sm" onClick={openEdit}><Pencil className="h-3.5 w-3.5" /> Propose Update</Button>
-              <Button size="sm" variant="outline" disabled={proposeDeprecate.isPending || term.status === 'deprecated'} onClick={() => proposeDeprecate.mutate()}>
+              <Button size="sm" onClick={() => openEditModal('direct')}>
+                <Pencil className="h-3.5 w-3.5" /> Edit Term
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => openEditModal('propose')}>
+                <FileCheck2 className="h-3.5 w-3.5" /> Propose Update
+              </Button>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={proposeDeprecate.isPending || term.status === 'deprecated'}
+                onClick={() => proposeDeprecate.mutate()}
+              >
                 Propose Deprecation
+              </Button>
+              <Button size="sm" variant="outline" onClick={() => setDeleteOpen(true)}>
+                <Trash2 className="h-3.5 w-3.5 text-rose-500" /> Delete
               </Button>
             </div>
           )}
@@ -181,8 +282,14 @@ export default function GlossaryDetailPage() {
           <CardContent className="px-6 pb-3 pt-0">
             <div className="divide-y divide-slate-100 dark:divide-slate-800">
               {pending_approvals.map((p) => (
-                <Link key={p.id} to={`/approvals/${p.id}`} className="-mx-2 flex items-center justify-between rounded-md px-2 py-2.5 text-sm hover:bg-slate-50 dark:hover:bg-slate-800/50">
-                  <span className="font-medium text-emerald-700 hover:underline dark:text-emerald-400">{requestTypeLabel(p.request_type)}</span>
+                <Link
+                  key={p.id}
+                  to={`/approvals/${p.id}`}
+                  className="-mx-2 flex items-center justify-between rounded-md px-2 py-2.5 text-sm hover:bg-slate-50 dark:hover:bg-slate-800/50"
+                >
+                  <span className="font-medium text-emerald-700 hover:underline dark:text-emerald-400">
+                    {requestTypeLabel(p.request_type)}
+                  </span>
                   <span className="text-xs text-slate-500">{p.status} · {p.requested_by_name ?? ''}</span>
                 </Link>
               ))}
@@ -194,7 +301,7 @@ export default function GlossaryDetailPage() {
       <Card>
         <CardHeader className="flex flex-row items-center justify-between space-y-0">
           <CardTitle className="text-base">Linked Assets &amp; Columns ({links.length})</CardTitle>
-          {canWrite && (
+          {canManage && (
             <Button size="sm" variant="outline" onClick={() => { setError(null); setLinkOpen(true) }}>
               <Plus className="h-3.5 w-3.5" /> Add link
             </Button>
@@ -206,14 +313,17 @@ export default function GlossaryDetailPage() {
             {links.map((l) => (
               <div key={l.id} className="flex flex-wrap items-center justify-between gap-2 px-6 py-2.5">
                 <div className="min-w-0">
-                  <Link to={`/discover/assets/${l.asset_id}`} className="text-sm font-medium text-emerald-700 hover:underline dark:text-emerald-400">
+                  <Link
+                    to={`/discover/assets/${l.asset_id}`}
+                    className="text-sm font-medium text-emerald-700 hover:underline dark:text-emerald-400"
+                  >
                     {l.asset_name}
                   </Link>
                   <div className="truncate font-mono text-[11px] text-slate-500">{l.asset_key}</div>
                 </div>
                 <div className="flex items-center gap-1.5">
                   {l.column_name && <Badge variant="palette" className={typeBadgeClass('view')}>{l.column_name}</Badge>}
-                  {canWrite && (
+                  {canManage && (
                     <Button size="icon" variant="ghost" onClick={() => removeLink.mutate(l.id)} aria-label="Remove link">
                       <Trash2 className="h-4 w-4 text-rose-500" />
                     </Button>
@@ -225,7 +335,11 @@ export default function GlossaryDetailPage() {
         </CardContent>
       </Card>
 
-      <Modal title="Propose Term Update" open={editOpen} onClose={() => setEditOpen(false)}>
+      <Modal
+        title={editMode === 'direct' ? 'Edit Glossary Term' : 'Propose Term Update'}
+        open={editMode !== null}
+        onClose={() => setEditMode(null)}
+      >
         <div className="space-y-3">
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Name</label>
@@ -240,6 +354,38 @@ export default function GlossaryDetailPage() {
               className="w-full rounded-md border border-slate-200 bg-white px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900"
             />
           </div>
+          {editMode === 'direct' && (
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-500">Glossary Group</label>
+                <SelectMenu
+                  value={editForm.group_id}
+                  onValueChange={(v) => setEditForm({ ...editForm, group_id: v })}
+                  ariaLabel="Glossary Group"
+                  className="w-full"
+                  options={(groupsQuery.data?.groups ?? []).map((g) => ({
+                    value: g.id,
+                    label: g.name,
+                    badge: <span className={`inline-block h-2 w-2 rounded-full ${tagColorDotClass(g.color_key)}`} />,
+                  }))}
+                />
+              </div>
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-500">Status</label>
+                <SelectMenu
+                  value={editForm.status}
+                  onValueChange={(v) => setEditForm({ ...editForm, status: v })}
+                  ariaLabel="Status"
+                  className="w-full"
+                  options={[
+                    { value: 'approved', label: 'approved' },
+                    { value: 'draft', label: 'draft' },
+                    { value: 'deprecated', label: 'deprecated' },
+                  ]}
+                />
+              </div>
+            </div>
+          )}
           <div>
             <label className="mb-1 block text-xs font-medium text-slate-500">Synonyms (comma-separated)</label>
             <Input value={editForm.synonyms} onChange={(e) => setEditForm({ ...editForm, synonyms: e.target.value })} />
@@ -266,11 +412,32 @@ export default function GlossaryDetailPage() {
               />
             </div>
           </div>
-          <p className="text-xs text-slate-500">Base version: v{term.version}. Update requires steward then owner approval.</p>
+          {editMode === 'propose' && (
+            <p className="text-xs text-slate-500">Base version: v{term.version}. Update requires steward then owner approval.</p>
+          )}
           {error && <p className="text-sm text-red-600">{error}</p>}
           <div className="flex justify-end gap-2">
-            <Button variant="outline" onClick={() => setEditOpen(false)}>Cancel</Button>
-            <Button disabled={proposeUpdate.isPending} onClick={() => proposeUpdate.mutate()}>Submit</Button>
+            <Button variant="outline" onClick={() => setEditMode(null)}>Cancel</Button>
+            <Button
+              disabled={directUpdate.isPending || proposeUpdate.isPending}
+              onClick={() => (editMode === 'direct' ? directUpdate.mutate() : proposeUpdate.mutate())}
+            >
+              {editMode === 'direct' ? 'Save' : 'Submit'}
+            </Button>
+          </div>
+        </div>
+      </Modal>
+
+      <Modal title="Delete Glossary Term" open={deleteOpen} onClose={() => setDeleteOpen(false)}>
+        <div className="space-y-3">
+          <p className="text-sm text-slate-600 dark:text-slate-300">
+            Delete glossary term <span className="font-semibold">{term.name}</span>? All asset links to this term will also be removed.
+          </p>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setDeleteOpen(false)}>Cancel</Button>
+            <Button variant="destructive" disabled={deleteTerm.isPending} onClick={() => deleteTerm.mutate()}>
+              Delete
+            </Button>
           </div>
         </div>
       </Modal>
