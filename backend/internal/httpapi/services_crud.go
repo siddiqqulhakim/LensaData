@@ -21,13 +21,13 @@ import (
 )
 
 var allowedServicePlatforms = map[string]bool{
-	"snowflake": true, "dbt": true, "postgres": true, "bigquery": true, "duckdb": true, "spark": true,
+	"snowflake": true, "dbt": true, "powerbi": true, "postgres": true, "bigquery": true, "duckdb": true, "spark": true,
 }
 
 // credentialKeys are the plaintext credential fields accepted in request
 // bodies and encrypted into services.secrets_enc. They are never persisted in
 // connection_config and never returned by the API.
-var credentialKeys = []string{"password", "private_key", "private_key_passphrase"}
+var credentialKeys = []string{"password", "private_key", "private_key_passphrase", "client_secret"}
 
 type serviceDTO struct {
 	ID                string          `json:"id"`
@@ -109,6 +109,44 @@ func validateSnowflakeConfig(cfg map[string]any) string {
 	return ""
 }
 
+func validatePowerbiConfig(cfg map[string]any, envAvailable bool) string {
+	useEnv, _ := cfg["use_env_credentials"].(bool)
+	apiMode := strings.ToLower(strings.TrimSpace(asString(cfg["api_mode"])))
+	if apiMode != "" && apiMode != "auto" && apiMode != "scanner" && apiMode != "workspace" {
+		return "connection_config.api_mode must be 'auto', 'scanner', or 'workspace'"
+	}
+	if useEnv {
+		if !envAvailable {
+			return "use_env_credentials is enabled but no Entra ID credentials are configured in server environment (POWERBI_* or OIDC_*)"
+		}
+		return ""
+	}
+	if strings.TrimSpace(asString(cfg["tenant_id"])) == "" {
+		return "connection_config.tenant_id is required for powerbi services (or enable use_env_credentials)"
+	}
+	if strings.TrimSpace(asString(cfg["client_id"])) == "" {
+		return "connection_config.client_id is required for powerbi services (or enable use_env_credentials)"
+	}
+	return ""
+}
+
+func validatePowerbiCredentials(cfg map[string]any, creds, existing map[string]string, envAvailable bool) string {
+	if useEnv, _ := cfg["use_env_credentials"].(bool); useEnv {
+		if !envAvailable {
+			return "Server Entra ID environment credentials are not configured"
+		}
+		return ""
+	}
+	sec := creds["client_secret"]
+	if sec == "" {
+		sec = existing["client_secret"]
+	}
+	if sec == "" {
+		return "credentials.client_secret is required for powerbi services (or enable use_env_credentials)"
+	}
+	return ""
+}
+
 // sanitizeServiceConfig strips secret-ish fields so they never land in
 // connection_config (credentials live encrypted in services.secrets_enc).
 func sanitizeServiceConfig(cfg map[string]any) map[string]any {
@@ -116,7 +154,8 @@ func sanitizeServiceConfig(cfg map[string]any) map[string]any {
 	for k, v := range cfg {
 		switch k {
 		case "password", "private_key", "private_key_passphrase", "passphrase",
-			"password_env", "private_key_env", "private_key_path_env", "private_key_passphrase_env":
+			"password_env", "private_key_env", "private_key_path_env", "private_key_passphrase_env",
+			"client_secret", "client_secret_env":
 			continue
 		}
 		out[k] = v
@@ -171,13 +210,42 @@ func (s *Server) deriveSecretsKey() []byte {
 }
 
 func (s *Server) credentialsConfigured(blob []byte) map[string]bool {
-	out := map[string]bool{"password": false, "private_key": false, "private_key_passphrase": false}
+	out := map[string]bool{
+		"password":               false,
+		"private_key":            false,
+		"private_key_passphrase": false,
+		"client_secret":          false,
+	}
 	for k, v := range s.decryptServiceCredentials(blob) {
 		if strings.TrimSpace(v) != "" {
 			out[k] = true
 		}
 	}
 	return out
+}
+
+func (s *Server) powerbiEnvAvailable() bool {
+	if s.cfg == nil {
+		return false
+	}
+	_, _, _, src := s.cfg.EffectivePowerBIEnvCredentials()
+	return src != "none"
+}
+
+// handlePowerbiEnvDefaults reports whether server-side Entra ID credentials
+// (POWERBI_* or OIDC_*) are configured for optional one-click Power BI setup.
+// Secrets are never returned.
+func (s *Server) handlePowerbiEnvDefaults(w http.ResponseWriter, r *http.Request) {
+	if _, ok := s.requireAnyGlobal(w, r, "services:manage", "services:test", "ingestion:run", "admin:manage"); !ok {
+		return
+	}
+	tid, cid, _, src := s.cfg.EffectivePowerBIEnvCredentials()
+	WriteJSON(w, http.StatusOK, map[string]any{
+		"configured": src != "none",
+		"source":     src,
+		"tenant_id":  tid,
+		"client_id":  cid,
+	})
 }
 
 // decryptServiceCredentials decrypts services.secrets_enc for worker calls.
@@ -356,7 +424,7 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 	}
 	platform := strings.ToLower(strings.TrimSpace(req.Platform))
 	if !allowedServicePlatforms[platform] {
-		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "platform must be one of snowflake|dbt|postgres|bigquery|duckdb|spark")
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "platform must be one of snowflake|dbt|powerbi|postgres|bigquery|duckdb|spark")
 		return
 	}
 	cfg, cfgErr := parseConnectionConfig(req.ConnectionConfig)
@@ -385,8 +453,19 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if platform == "powerbi" {
+		envOK := s.powerbiEnvAvailable()
+		if msg := validatePowerbiConfig(cfg, envOK); msg != "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+			return
+		}
+		if msg := validatePowerbiCredentials(cfg, creds, nil, envOK); msg != "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+			return
+		}
+	}
 	var secretsEnc []byte
-	if platform == "snowflake" && len(creds) > 0 {
+	if (platform == "snowflake" || platform == "powerbi") && len(creds) > 0 {
 		enc, eerr := secrets.Encrypt(s.deriveSecretsKey(), creds)
 		if eerr != nil {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to encrypt credentials")
@@ -544,10 +623,21 @@ func (s *Server) handlePatchService(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if platform == "powerbi" {
+			if msg := validatePowerbiConfig(cfg, s.powerbiEnvAvailable()); msg != "" {
+				WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+				return
+			}
+		}
 		updatedCfg = cfg
 		cfgJSON, _ = json.Marshal(cfg)
 	} else if platform == "snowflake" {
 		if msg := validateSnowflakeConfig(updatedCfg); msg != "" && cur.Platform != "snowflake" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+			return
+		}
+	} else if platform == "powerbi" {
+		if msg := validatePowerbiConfig(updatedCfg, s.powerbiEnvAvailable()); msg != "" && cur.Platform != "powerbi" {
 			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
 			return
 		}
@@ -572,8 +662,14 @@ func (s *Server) handlePatchService(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if platform == "powerbi" {
+		if msg := validatePowerbiCredentials(updatedCfg, mergedCreds, nil, s.powerbiEnvAvailable()); msg != "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+			return
+		}
+	}
 	secretsEnc := curSecretsBlob
-	if len(newCreds) > 0 && platform == "snowflake" {
+	if len(newCreds) > 0 && (platform == "snowflake" || platform == "powerbi") {
 		enc, eerr := secrets.Encrypt(s.deriveSecretsKey(), mergedCreds)
 		if eerr != nil {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to encrypt credentials")
@@ -608,6 +704,9 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid service id")
 		return
 	}
+	deleteAssets := strings.EqualFold(strings.TrimSpace(r.URL.Query().Get("delete_assets")), "true") ||
+		strings.TrimSpace(r.URL.Query().Get("delete_assets")) == "1"
+
 	ctx := r.Context()
 	dependents, cerr := s.pool.Queries.CountServiceDependents(ctx, pgUUID(id))
 	if cerr != nil {
@@ -628,7 +727,108 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load service")
 		return
 	}
-	deleted, derr := s.pool.Queries.DeleteService(ctx, pgUUID(id))
+
+	tx, err := s.pool.Begin(ctx)
+	if err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to start transaction")
+		return
+	}
+	defer func() { _ = tx.Rollback(ctx) }()
+	q := sqlcdb.New(tx)
+
+	var assetsDeleted int64
+	var dataProductsDeleted int64
+	if deleteAssets {
+		// Capture any upstream/downstream stub assets linked to this service's assets
+		// before deleting so we can remove orphaned stubs once edges cascade.
+		var candidateStubIDs []pgtype.UUID
+		if stubRows, serr := tx.Query(ctx, `
+			WITH target_assets AS (
+				SELECT id FROM catalog_assets
+				WHERE service_id = $1::uuid OR lower(service_name) = lower($2)
+			),
+			linked AS (
+				SELECT e.source_asset_id AS id FROM lineage_edges e JOIN target_assets t ON t.id = e.target_asset_id
+				UNION
+				SELECT e.target_asset_id AS id FROM lineage_edges e JOIN target_assets t ON t.id = e.source_asset_id
+			)
+			SELECT a.id
+			FROM catalog_assets a
+			JOIN linked l ON l.id = a.id
+			WHERE a.meta->>'stub' = 'true'
+			  AND a.service_id IS NULL
+			  AND a.id NOT IN (SELECT id FROM target_assets)
+		`, pgUUID(id), row.Name); serr == nil {
+			for stubRows.Next() {
+				var sid pgtype.UUID
+				if scanErr := stubRows.Scan(&sid); scanErr == nil {
+					candidateStubIDs = append(candidateStubIDs, sid)
+				}
+			}
+			stubRows.Close()
+		}
+
+		// Clean up polymorphic references (documentation & approvals) for target assets first.
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM documentation_items
+			WHERE target_type = 'catalog_asset'
+			  AND target_id IN (
+			      SELECT id FROM catalog_assets
+			      WHERE service_id = $1::uuid OR lower(service_name) = lower($2)
+			  )
+		`, pgUUID(id), row.Name); err != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete asset documentation")
+			return
+		}
+		if _, err := tx.Exec(ctx, `
+			DELETE FROM approval_requests
+			WHERE target_type = 'catalog_asset'
+			  AND target_id IN (
+			      SELECT id FROM catalog_assets
+			      WHERE service_id = $1::uuid OR lower(service_name) = lower($2)
+			  )
+		`, pgUUID(id), row.Name); err != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete asset approval requests")
+			return
+		}
+		// Delete marketplace data products owned by this service (cascades product assets & queries).
+		if tag, err := tx.Exec(ctx, `DELETE FROM data_products WHERE service_id = $1::uuid`, pgUUID(id)); err != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete service data products")
+			return
+		} else {
+			dataProductsDeleted = tag.RowsAffected()
+		}
+		// Delete all catalog assets belonging to this service (cascades columns, lineage, tags, profiles, quality, policies, grants, samples, DQ scores).
+		if tag, err := tx.Exec(ctx, `
+			DELETE FROM catalog_assets
+			WHERE service_id = $1::uuid OR lower(service_name) = lower($2)
+		`, pgUUID(id), row.Name); err != nil {
+			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete service catalog assets")
+			return
+		} else {
+			assetsDeleted = tag.RowsAffected()
+		}
+		// Remove orphaned stub assets that were only connected to this service's deleted assets.
+		if len(candidateStubIDs) > 0 {
+			if tag, err := tx.Exec(ctx, `
+				DELETE FROM catalog_assets a
+				WHERE a.id = ANY($1::uuid[])
+				  AND a.meta->>'stub' = 'true'
+				  AND a.service_id IS NULL
+				  AND NOT EXISTS (
+				      SELECT 1 FROM lineage_edges e
+				      WHERE e.source_asset_id = a.id OR e.target_asset_id = a.id
+				  )
+			`, candidateStubIDs); err != nil {
+				WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to clean up orphaned stub assets")
+				return
+			} else {
+				assetsDeleted += tag.RowsAffected()
+			}
+		}
+	}
+
+	deleted, derr := q.DeleteService(ctx, pgUUID(id))
 	if derr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete service")
 		return
@@ -637,11 +837,26 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusNotFound, "not_found", "Service not found")
 		return
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.deleted", "service", uuidString(row.ID), map[string]any{
-		"name": row.Name, "platform": row.Platform,
+	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.deleted", "service", uuidString(row.ID), map[string]any{
+		"name":                  row.Name,
+		"platform":              row.Platform,
+		"delete_assets":         deleteAssets,
+		"assets_deleted":        assetsDeleted,
+		"data_products_deleted": dataProductsDeleted,
 	}))
+	if err := tx.Commit(ctx); err != nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit service deletion")
+		return
+	}
+
+	msg := "Service deleted. Catalog assets remain but are no longer linked to this service (service_id = NULL)."
+	if deleteAssets {
+		msg = fmt.Sprintf("Service and %d associated catalog asset(s) deleted.", assetsDeleted)
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"deleted": true,
-		"message": "Service deleted. Catalog assets remain but are no longer linked to this service (service_id = NULL).",
+		"deleted":               true,
+		"assets_deleted":        assetsDeleted,
+		"data_products_deleted": dataProductsDeleted,
+		"message":               msg,
 	})
 }

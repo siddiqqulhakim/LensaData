@@ -1,9 +1,9 @@
 import { useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { CalendarClock, Pencil, Play, Plug, Trash2, UploadCloud } from 'lucide-react'
+import { CalendarClock, Pencil, Play, Plug, Trash2, TriangleAlert, UploadCloud } from 'lucide-react'
 import { api, ApiError } from '@/api/client'
 import type { Service } from '@/api/client'
-import { Badge, Button, Card, CardContent } from '@/components/ui'
+import { Badge, Button, Card, CardContent, Input } from '@/components/ui'
 import Modal from '@/components/modal'
 import { PlatformIcon } from '@/components/platform-icon'
 import { relativeFutureTime } from '@/components/ingestion/schedule-helpers'
@@ -39,10 +39,28 @@ export function ServicesTab({
   const [testingId, setTestingId] = useState<string | null>(null)
   const [runningId, setRunningId] = useState<string | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<Service | null>(null)
+  const [deleteAssets, setDeleteAssets] = useState(false)
+  const [deleteConfirmText, setDeleteConfirmText] = useState('')
+
+  const closeDeleteModal = () => {
+    setDeleteTarget(null)
+    setDeleteAssets(false)
+    setDeleteConfirmText('')
+  }
+
+  const openDeleteModal = (s: Service) => {
+    setDeleteTarget(s)
+    setDeleteAssets(false)
+    setDeleteConfirmText('')
+  }
 
   const invalidate = () => {
     void queryClient.invalidateQueries({ queryKey: ['services'] })
     void queryClient.invalidateQueries({ queryKey: ['ingestion-runs'] })
+    void queryClient.invalidateQueries({ queryKey: ['catalog-assets'] })
+    void queryClient.invalidateQueries({ queryKey: ['catalog-facets'] })
+    void queryClient.invalidateQueries({ queryKey: ['catalog-summary'] })
+    void queryClient.invalidateQueries({ queryKey: ['marketplace-products'] })
     onChanged()
   }
 
@@ -61,7 +79,7 @@ export function ServicesTab({
     mutationFn: (id: string) => api.serviceRun(id),
     onMutate: (id) => setRunningId(id),
     onSuccess: (res) => {
-      toast.success(`Snowflake run queued — ${res.run_id.slice(0, 12)}…`)
+      toast.success(`Ingestion run queued — ${res.run_id.slice(0, 12)}…`)
       invalidate()
       onShowRuns()
     },
@@ -70,8 +88,13 @@ export function ServicesTab({
   })
 
   const deleteMutation = useMutation({
-    mutationFn: (id: string) => api.serviceDelete(id),
-    onSuccess: () => { toast.success('Service deleted'); setDeleteTarget(null); invalidate() },
+    mutationFn: ({ id, withAssets }: { id: string; withAssets: boolean }) =>
+      api.serviceDelete(id, { delete_assets: withAssets }),
+    onSuccess: (res) => {
+      toast.success(res.message || 'Service deleted')
+      closeDeleteModal()
+      invalidate()
+    },
     onError: (err) => toast.error(err instanceof ApiError ? `${err.status} ${err.message}` : String(err)),
   })
 
@@ -100,7 +123,7 @@ export function ServicesTab({
                   <tr>
                     <td colSpan={9} className="px-4 py-12 text-center">
                       <div className="text-sm font-medium text-slate-600 dark:text-slate-300">No services yet</div>
-                      <div className="mt-1 text-xs text-slate-500">Click “+ Add Service” to register a Snowflake or dbt connector.</div>
+                      <div className="mt-1 text-xs text-slate-500">Click “+ Add Service” to register a Snowflake, Power BI, or dbt connector.</div>
                     </td>
                   </tr>
                 )}
@@ -131,7 +154,7 @@ export function ServicesTab({
                       </Badge>
                     </td>
                     <td className="px-4 py-3">
-                      {s.platform === 'snowflake' ? (
+                      {s.platform === 'snowflake' || s.platform === 'powerbi' ? (
                         (s.active_schedule_count ?? 0) > 0 ? (
                           <button
                             type="button"
@@ -188,7 +211,7 @@ export function ServicesTab({
                     </td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center justify-end gap-1">
-                        {s.platform === 'snowflake' && canRun && (
+                        {(s.platform === 'snowflake' || s.platform === 'powerbi') && canRun && (
                           <>
                             <Button size="sm" variant="outline" disabled={testingId === s.id} onClick={() => testMutation.mutate(s.id)}>
                               <Plug className="h-3.5 w-3.5" /> {testingId === s.id ? 'Testing…' : 'Test Connection'}
@@ -208,7 +231,7 @@ export function ServicesTab({
                             <Button size="sm" variant="ghost" onClick={() => onEdit(s)} aria-label={`Edit ${s.name}`}>
                               <Pencil className="h-3.5 w-3.5" />
                             </Button>
-                            <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/30" onClick={() => setDeleteTarget(s)} aria-label={`Delete ${s.name}`}>
+                            <Button size="sm" variant="ghost" className="text-rose-600 hover:bg-rose-50 hover:text-rose-700 dark:hover:bg-rose-950/30" onClick={() => openDeleteModal(s)} aria-label={`Delete ${s.name}`}>
                               <Trash2 className="h-3.5 w-3.5" />
                             </Button>
                           </>
@@ -222,23 +245,94 @@ export function ServicesTab({
           </div>
         </CardContent>
       </Card>
-      <Modal title={`Delete Service — ${deleteTarget?.display_name ?? ''}`} open={Boolean(deleteTarget)} onClose={() => setDeleteTarget(null)}>
-        <div className="space-y-3 text-sm">
+      <Modal
+        title={`Delete Service — ${deleteTarget?.display_name ?? ''}`}
+        open={Boolean(deleteTarget)}
+        onClose={closeDeleteModal}
+      >
+        <div className="space-y-3.5 text-sm">
           <p>
-            Are you sure you want to delete <span className="font-medium">{deleteTarget?.display_name}</span>?
+            Are you sure you want to delete{' '}
+            <span className="font-semibold">{deleteTarget?.display_name}</span>{' '}
+            (<span className="font-mono text-xs text-slate-500">{deleteTarget?.name}</span>)?
           </p>
-          <p className="text-xs text-slate-500">
-            Catalog assets ingested by this service remain in the catalog but lose their service link (`service_id = NULL`).
-            Services referenced as a target by a dbt service cannot be deleted.
-          </p>
-          <div className="flex justify-end gap-2 pt-2">
-            <Button variant="ghost" onClick={() => setDeleteTarget(null)}>Cancel</Button>
+
+          <label className="flex cursor-pointer items-start gap-2.5 rounded-lg border border-slate-200 bg-slate-50/70 p-3 dark:border-slate-700 dark:bg-slate-800/40">
+            <input
+              type="checkbox"
+              checked={deleteAssets}
+              onChange={(e) => {
+                setDeleteAssets(e.target.checked)
+                if (!e.target.checked) setDeleteConfirmText('')
+              }}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-rose-600 focus:ring-rose-500"
+            />
+            <div className="min-w-0">
+              <div className="text-xs font-semibold text-slate-800 dark:text-slate-100">
+                Also permanently delete all catalog assets belonging to this service
+                {typeof deleteTarget?.asset_count === 'number' && (
+                  <span className="ml-1.5 rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold text-rose-700 tabular-nums dark:bg-rose-950/70 dark:text-rose-300">
+                    {deleteTarget.asset_count} assets
+                  </span>
+                )}
+              </div>
+              <div className="mt-0.5 text-[11px] text-slate-500 dark:text-slate-400">
+                Unchecked: catalog assets stay in Explore with <code className="font-mono">service_id = NULL</code>.
+              </div>
+            </div>
+          </label>
+
+          {deleteAssets ? (
+            <div className="space-y-2.5 rounded-lg border border-rose-200 bg-rose-50/70 p-3 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
+              <div className="flex items-start gap-2">
+                <TriangleAlert className="mt-0.5 h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                <div>
+                  <div className="font-semibold">This action cannot be undone.</div>
+                  <p className="mt-0.5 text-[11px] opacity-90">
+                    All catalog assets, columns, lineage edges, tag assignments, classifications, quality assertions,
+                    sample data, documentation, and marketplace data products owned by{' '}
+                    <span className="font-mono font-semibold">{deleteTarget?.name}</span> will be permanently deleted.
+                  </p>
+                </div>
+              </div>
+              <div>
+                <label className="mb-1 block text-[11px] font-medium">
+                  Type <span className="font-mono font-semibold">{deleteTarget?.name}</span> to confirm:
+                </label>
+                <Input
+                  value={deleteConfirmText}
+                  onChange={(e) => setDeleteConfirmText(e.target.value)}
+                  placeholder={deleteTarget?.name ?? ''}
+                  className="h-8 bg-white font-mono text-xs dark:bg-slate-900"
+                />
+              </div>
+            </div>
+          ) : (
+            <p className="text-xs text-slate-500">
+              Catalog assets ingested by this service will remain in the catalog, while its recurring ingestion
+              schedules will be removed. Services referenced as a target by another service cannot be deleted.
+            </p>
+          )}
+
+          <div className="flex justify-end gap-2 pt-1">
+            <Button variant="ghost" onClick={closeDeleteModal}>Cancel</Button>
             <Button
               variant="destructive"
-              disabled={deleteMutation.isPending || !deleteTarget}
-              onClick={() => deleteTarget && deleteMutation.mutate(deleteTarget.id)}
+              disabled={
+                deleteMutation.isPending ||
+                !deleteTarget ||
+                (deleteAssets && deleteConfirmText.trim() !== deleteTarget.name)
+              }
+              onClick={() =>
+                deleteTarget &&
+                deleteMutation.mutate({ id: deleteTarget.id, withAssets: deleteAssets })
+              }
             >
-              {deleteMutation.isPending ? 'Deleting…' : 'Delete Service'}
+              {deleteMutation.isPending
+                ? 'Deleting…'
+                : deleteAssets
+                  ? 'Delete Service & Assets'
+                  : 'Delete Service'}
             </Button>
           </div>
         </div>

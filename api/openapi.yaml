@@ -534,6 +534,43 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /catalog/facets:
+    get:
+      tags: [Catalog]
+      summary: Live disjunctive facet counts for /explore
+      description: Accepts the same filter parameters as GET /catalog/assets and returns aggregated facet counts scoped by the caller's readable domains.
+      responses:
+        '200':
+          description: Facet counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogFacetsResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /catalog/columns/search:
+    get:
+      tags: [Catalog]
+      summary: Search catalog columns across RBAC-scoped assets
+      parameters:
+        - { name: q, in: query, schema: { type: string } }
+        - { name: platform, in: query, schema: { type: string } }
+        - { name: domain, in: query, schema: { type: string } }
+        - { name: data_product, in: query, schema: { type: string } }
+        - { name: owner, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string } }
+        - { name: certification, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 25, maximum: 100 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: Matching catalog columns
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CatalogColumnSearchResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
   /catalog/assets:
     get:
       tags: [Catalog]
@@ -585,6 +622,21 @@ paths:
           in: query
           schema:
             type: string
+        - name: tier
+          in: query
+          schema:
+            type: string
+          description: Comma-separated tier filter (tier_1, tier_2, tier_3)
+        - name: owner
+          in: query
+          schema:
+            type: string
+          description: Comma-separated owner user UUIDs or 'unassigned'
+        - name: glossary_term
+          in: query
+          schema:
+            type: string
+          description: Comma-separated business glossary term slugs or UUIDs
         - name: pii
           in: query
           schema:
@@ -597,7 +649,6 @@ paths:
           in: query
           schema:
             type: string
-            enum: [MASKING_POLICY, ROW_ACCESS_POLICY, AGGREGATION_POLICY, PROJECTION_POLICY, PRIVACY_POLICY, OTHER]
         - name: is_secure
           in: query
           schema:
@@ -606,7 +657,7 @@ paths:
           in: query
           schema:
             type: string
-            enum: [asset_key, name, updated_at]
+            enum: [asset_key, relevance, name, updated_at, columns_desc]
             default: asset_key
         - name: limit
           in: query
@@ -709,6 +760,69 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+  /glossary/groups:
+    get:
+      tags: [Glossary]
+      summary: List glossary groups with term and usage counts
+      responses:
+        '200':
+          description: Glossary groups
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [groups]
+                properties:
+                  groups:
+                    type: array
+                    items: { $ref: '#/components/schemas/GlossaryGroup' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+    post:
+      tags: [Glossary]
+      summary: Create a glossary group
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GlossaryGroupCreate'
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlossaryGroup'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /glossary/groups/{id}:
+    patch:
+      tags: [Glossary]
+      summary: Update a glossary group
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GlossaryGroupPatch'
+      responses:
+        '200':
+          description: Updated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlossaryGroup'
+    delete:
+      tags: [Glossary]
+      summary: Delete a non-system glossary group
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204':
+          description: Deleted
   /glossary/terms:
     get:
       tags: [Glossary]
@@ -716,6 +830,7 @@ paths:
       parameters:
         - { name: q, in: query, schema: { type: string } }
         - { name: domain, in: query, schema: { type: string } }
+        - { name: group, in: query, schema: { type: string } }
         - { name: status, in: query, schema: { type: string } }
         - { name: limit, in: query, schema: { type: integer, default: 25, maximum: 100 } }
         - { name: offset, in: query, schema: { type: integer, default: 0 } }
@@ -730,7 +845,7 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
     post:
       tags: [Glossary]
-      summary: Create a glossary term (pending approval workflow)
+      summary: Create or propose a glossary term
       requestBody:
         required: true
         content:
@@ -739,7 +854,7 @@ paths:
               $ref: '#/components/schemas/GlossaryTermCreate'
       responses:
         '201':
-          description: Created (pending_steward)
+          description: Created (direct approved or pending_steward approval)
           content:
             application/json:
               schema:
@@ -773,6 +888,32 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+    patch:
+      tags: [Glossary]
+      summary: Directly update a glossary term
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/GlossaryTermPatch'
+      responses:
+        '200':
+          description: Updated term
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GlossaryTerm'
+    delete:
+      tags: [Glossary]
+      summary: Delete a glossary term
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '204':
+          description: Deleted
   /glossary/terms/{id}/propose-update:
     post:
       tags: [Glossary]
@@ -1871,9 +2012,34 @@ paths:
       summary: Delete a service (409 when referenced as target_service_id)
       parameters:
         - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - name: delete_assets
+          in: query
+          required: false
+          description: When true, permanently deletes all catalog assets, lineage, columns, governance links, and marketplace data products belonging to this service.
+          schema: { type: boolean, default: false }
       responses:
-        '200': { description: Deleted, content: { application/json: { schema: { type: object, properties: { deleted: { type: boolean }, message: { type: string } } } } } }
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  deleted: { type: boolean }
+                  assets_deleted: { type: integer }
+                  data_products_deleted: { type: integer }
+                  message: { type: string }
         '409': { $ref: '#/components/responses/Conflict' }
+  /services/powerbi-defaults:
+    get:
+      tags: [Services]
+      summary: Check whether server-side Entra ID environment credentials are configured for Power BI
+      responses:
+        '200':
+          description: Power BI environment defaults status (no secrets returned)
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PowerbiEnvDefaults' }
   /services/test:
     post:
       tags: [Services]
@@ -2815,6 +2981,96 @@ components:
           type: integer
         offset:
           type: integer
+    CatalogFacetBucket:
+      type: object
+      required: [value, label, count]
+      properties:
+        value: { type: string }
+        label: { type: string }
+        count: { type: integer }
+        platform: { type: string }
+        group_slug: { type: string }
+        group_name: { type: string }
+        color_key: { type: string }
+    CatalogFacetsResponse:
+      type: object
+      required:
+        - total
+        - categories
+        - platforms
+        - asset_types
+        - domains
+        - services
+        - databases
+        - schemas
+        - owners
+        - tiers
+        - certifications
+        - tags
+        - glossary_terms
+        - data_products
+        - run_statuses
+        - security
+      properties:
+        total: { type: integer }
+        platforms_total: { type: integer }
+        categories:
+          type: object
+          required: [all, tables, semantic, bi]
+          properties:
+            all: { type: integer }
+            tables: { type: integer }
+            semantic: { type: integer }
+            bi: { type: integer }
+        platforms:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        asset_types:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        domains:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        services:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        databases:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        schemas:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        owners:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        tiers:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        certifications:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        tags:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        glossary_terms:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        data_products:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        run_statuses:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogFacetBucket' }
+        security:
+          type: object
+          required: [pii_count, has_policy_count, is_secure_count, policy_kinds]
+          properties:
+            pii_count: { type: integer }
+            has_policy_count: { type: integer }
+            is_secure_count: { type: integer }
+            policy_kinds:
+              type: array
+              items: { $ref: '#/components/schemas/CatalogFacetBucket' }
     CatalogColumn:
       type: object
       required: [id, name, description, tags]
@@ -3262,6 +3518,70 @@ components:
         description: { type: string }
         severity: { type: integer }
         color_key: { type: string }
+    CatalogColumnSearchItem:
+      type: object
+      required: [id, column_name, column_description, is_primary_key, is_foreign_key, is_masked, asset_id, asset_key, asset_name, asset_type, platform, service_name, database_name, schema_name, certification_status]
+      properties:
+        id: { type: string, format: uuid }
+        column_name: { type: string }
+        data_type: { type: string, nullable: true }
+        column_description: { type: string }
+        is_primary_key: { type: boolean }
+        is_foreign_key: { type: boolean }
+        is_masked: { type: boolean }
+        asset_id: { type: string, format: uuid }
+        asset_key: { type: string }
+        asset_name: { type: string }
+        asset_type: { type: string }
+        platform: { type: string }
+        service_name: { type: string }
+        database_name: { type: string }
+        schema_name: { type: string }
+        domain_slug: { type: string, nullable: true }
+        domain_name: { type: string, nullable: true }
+        certification_status: { type: string }
+        owner_name: { type: string, nullable: true }
+    CatalogColumnSearchResponse:
+      type: object
+      required: [columns, total, limit, offset]
+      properties:
+        columns:
+          type: array
+          items: { $ref: '#/components/schemas/CatalogColumnSearchItem' }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+    GlossaryGroup:
+      type: object
+      required: [id, slug, name, description, color_key, is_system, sort_order, term_count, usage_count, created_at, updated_at]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        color_key: { type: string }
+        is_system: { type: boolean }
+        sort_order: { type: integer }
+        term_count: { type: integer }
+        usage_count: { type: integer }
+        created_at: { type: string, format: date-time }
+        updated_at: { type: string, format: date-time }
+    GlossaryGroupCreate:
+      type: object
+      required: [name]
+      properties:
+        slug: { type: string }
+        name: { type: string }
+        description: { type: string }
+        color_key: { type: string }
+        sort_order: { type: integer }
+    GlossaryGroupPatch:
+      type: object
+      properties:
+        name: { type: string }
+        description: { type: string }
+        color_key: { type: string }
+        sort_order: { type: integer }
     GlossaryTerm:
       type: object
       required: [id, slug, name, definition, synonyms, domain_id, domain_slug, domain_name, status, version, created_at, updated_at]
@@ -3274,11 +3594,16 @@ components:
         domain_id: { type: string, format: uuid }
         domain_slug: { type: string }
         domain_name: { type: string }
+        group_id: { type: string, format: uuid, nullable: true }
+        group_slug: { type: string, nullable: true }
+        group_name: { type: string, nullable: true }
+        group_color_key: { type: string, nullable: true }
         status: { type: string }
         owner_user_id: { type: string, format: uuid, nullable: true }
         owner_name: { type: string, nullable: true }
         steward_user_id: { type: string, format: uuid, nullable: true }
         steward_name: { type: string, nullable: true }
+        usage_count: { type: integer }
         version: { type: integer }
         created_at: { type: string, format: date-time }
         updated_at: { type: string, format: date-time }
@@ -3299,6 +3624,20 @@ components:
         definition: { type: string }
         synonyms: { type: array, items: { type: string } }
         domain: { type: string }
+        group_id: { type: string, nullable: true }
+        status: { type: string }
+        direct: { type: boolean }
+        owner_user_id: { type: string, format: uuid, nullable: true }
+        steward_user_id: { type: string, format: uuid, nullable: true }
+    GlossaryTermPatch:
+      type: object
+      properties:
+        name: { type: string }
+        definition: { type: string }
+        synonyms: { type: array, items: { type: string } }
+        domain: { type: string }
+        group_id: { type: string, nullable: true }
+        status: { type: string }
         owner_user_id: { type: string, format: uuid, nullable: true }
         steward_user_id: { type: string, format: uuid, nullable: true }
     GlossaryTermUpdateProposal:
@@ -3838,7 +4177,7 @@ components:
         id: { type: string, format: uuid }
         name: { type: string }
         display_name: { type: string }
-        platform: { type: string, enum: [snowflake, dbt, postgres, bigquery, duckdb, spark] }
+        platform: { type: string, enum: [snowflake, dbt, powerbi, postgres, bigquery, duckdb, spark] }
         description: { type: string }
         target_service_id: { type: string, format: uuid, nullable: true }
         target_service_name: { type: string, nullable: true }
@@ -3864,7 +4203,7 @@ components:
       properties:
         name: { type: string }
         display_name: { type: string }
-        platform: { type: string, enum: [snowflake, dbt, postgres, bigquery, duckdb, spark] }
+        platform: { type: string, enum: [snowflake, dbt, powerbi, postgres, bigquery, duckdb, spark] }
         description: { type: string }
         target_service_id: { type: string, format: uuid, nullable: true }
         connection_config: { type: object, additionalProperties: true }
@@ -3877,6 +4216,15 @@ components:
         password: { type: string }
         private_key: { type: string, description: "PEM or base64-encoded PEM" }
         private_key_passphrase: { type: string }
+        client_secret: { type: string, description: "Entra ID client secret for Power BI Service Principal auth" }
+    PowerbiEnvDefaults:
+      type: object
+      required: [configured, source]
+      properties:
+        configured: { type: boolean }
+        source: { type: string, enum: [powerbi_env, oidc_env, none] }
+        tenant_id: { type: string }
+        client_id: { type: string }
     IngestionSchedule:
       type: object
       required:

@@ -12,6 +12,10 @@ export type LogoutResponse = Schema['LogoutResponse']
 export type PingJobResponse = Schema['PingJobResponse']
 export type ErrorEnvelope = Schema['ErrorEnvelope']
 export type CatalogAssetListResponse = Schema['CatalogAssetListResponse']
+export type CatalogFacetsResponse = Schema['CatalogFacetsResponse']
+export type CatalogFacetBucket = Schema['CatalogFacetBucket']
+export type CatalogColumnSearchItem = Schema['CatalogColumnSearchItem']
+export type CatalogColumnSearchResponse = Schema['CatalogColumnSearchResponse']
 export type CatalogAssetListItem = Schema['CatalogAssetListItem']
 export type CatalogAssetDetail = Schema['CatalogAssetDetail']
 export type CatalogSummary = Schema['CatalogSummary']
@@ -121,6 +125,9 @@ export interface CatalogListParams {
   run_status?: string
   tag?: string
   certification?: string
+  tier?: string
+  owner?: string
+  glossary_term?: string
   pii?: boolean
   has_policy?: boolean
   policy_kind?: string
@@ -230,16 +237,38 @@ export const api = {
   ping: () => request<PingJobResponse>('/jobs/ping', { method: 'POST' }),
   catalogAssets: (params: CatalogListParams = {}) =>
     request<CatalogAssetListResponse>(`/catalog/assets${toQuery({ ...params })}`),
+  catalogFacets: (params: Omit<CatalogListParams, 'limit' | 'offset' | 'sort'> = {}) =>
+    request<CatalogFacetsResponse>(`/catalog/facets${toQuery({ ...params })}`),
+  catalogColumnsSearch: (p: {
+    q?: string
+    platform?: string
+    domain?: string
+    data_product?: string
+    owner?: string
+    tag?: string
+    certification?: string
+    limit?: number
+    offset?: number
+  } = {}) => request<CatalogColumnSearchResponse>(`/catalog/columns/search${toQuery({ ...p })}`),
   catalogAssetDetail: (id: string, depth = 5) =>
     request<CatalogAssetDetail>(`/catalog/assets/${id}${toQuery({ depth })}`),
   catalogAssetByFqn: (fqn: string, depth = 5) =>
     request<CatalogAssetDetail>(`/catalog/assets/by-fqn/${encodeURIComponent(fqn)}${toQuery({ depth })}`),
   catalogSummary: () => request<CatalogSummary>('/catalog/summary'),
-  glossaryTerms: (p: { q?: string; domain?: string; status?: string; limit?: number; offset?: number } = {}) =>
+  glossaryGroups: () => request<{ groups: GlossaryGroup[] }>('/glossary/groups'),
+  glossaryGroupCreate: (body: GlossaryGroupCreate) =>
+    request<GlossaryGroup>('/glossary/groups', { method: 'POST', body: JSON.stringify(body) }),
+  glossaryGroupPatch: (id: string, body: GlossaryGroupPatch) =>
+    request<GlossaryGroup>(`/glossary/groups/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  glossaryGroupDelete: (id: string) => request<void>(`/glossary/groups/${id}`, { method: 'DELETE' }),
+  glossaryTerms: (p: { q?: string; domain?: string; group?: string; status?: string; limit?: number; offset?: number } = {}) =>
     request<GlossaryTermList>(`/glossary/terms${toQuery({ ...p })}`),
   glossaryTerm: (id: string) => request<GlossaryTermDetail>(`/glossary/terms/${id}`),
   glossaryCreate: (body: GlossaryTermCreate) =>
-    request<ApprovalCreated>('/glossary/terms', { method: 'POST', body: JSON.stringify(body) }),
+    request<ApprovalCreated & { term?: GlossaryTerm }>('/glossary/terms', { method: 'POST', body: JSON.stringify(body) }),
+  glossaryTermPatch: (id: string, body: GlossaryTermPatch) =>
+    request<GlossaryTerm>(`/glossary/terms/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
+  glossaryTermDelete: (id: string) => request<void>(`/glossary/terms/${id}`, { method: 'DELETE' }),
   glossaryProposeUpdate: (id: string, body: Record<string, unknown>) =>
     request<ApprovalCreated>(`/glossary/terms/${id}/propose-update`, { method: 'POST', body: JSON.stringify(body) }),
   glossaryProposeDeprecate: (id: string, baseVersion: number) =>
@@ -295,11 +324,16 @@ export const api = {
   // Services & connectors (Fase 4A)
   services: (p: { platform?: string; q?: string; limit?: number; offset?: number } = {}) =>
     request<{ services: Service[]; total: number; limit: number; offset: number }>(`/services${toQuery({ ...p })}`),
+  powerbiEnvDefaults: () => request<PowerbiEnvDefaults>('/services/powerbi-defaults'),
   service: (id: string) => request<Service>(`/services/${id}`),
   serviceCreate: (body: ServiceCreate) => request<Service>('/services', { method: 'POST', body: JSON.stringify(body) }),
   servicePatch: (id: string, body: ServicePatch) =>
     request<Service>(`/services/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  serviceDelete: (id: string) => request<{ deleted: boolean; message?: string }>(`/services/${id}`, { method: 'DELETE' }),
+  serviceDelete: (id: string, opts?: { delete_assets?: boolean }) =>
+    request<{ deleted: boolean; assets_deleted?: number; data_products_deleted?: number; message?: string }>(
+      `/services/${id}${toQuery({ delete_assets: opts?.delete_assets ? true : undefined })}`,
+      { method: 'DELETE' },
+    ),
   serviceTest: (id: string) =>
     request<ServiceTestResult>(`/services/${id}/test`, { method: 'POST' }),
   serviceTestConfig: (body: {
@@ -430,9 +464,13 @@ export const api = {
     request<void>(`/catalog/assets/${assetId}/tags/${tagId}${toQuery({ column_name: columnName })}`, { method: 'DELETE' }),
 }
 
+export type GlossaryGroup = Schema['GlossaryGroup']
+export type GlossaryGroupCreate = Schema['GlossaryGroupCreate']
+export type GlossaryGroupPatch = Schema['GlossaryGroupPatch']
 export type GlossaryTerm = Schema['GlossaryTerm']
 export type GlossaryTermList = Schema['GlossaryTermList']
 export type GlossaryTermDetail = Schema['GlossaryTermDetail']
+export type GlossaryTermPatch = Schema['GlossaryTermPatch']
 export type GovernanceScorecard = Schema['GovernanceScorecard']
 export type ApprovalList = Schema['ApprovalList']
 export type ApprovalDetail = Schema['ApprovalDetail']
@@ -483,6 +521,7 @@ export type IngestionUploadAccepted = Schema['IngestionUploadAccepted']
 export type Service = Schema['Service']
 export type ServiceCreate = Schema['ServiceCreate']
 export type ServicePatch = Schema['ServicePatch']
+export type PowerbiEnvDefaults = Schema['PowerbiEnvDefaults']
 export type TagItem = Schema['TagItem']
 export type Tag = Schema['Tag']
 export type TagGroup = Schema['TagGroup']

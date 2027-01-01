@@ -1062,6 +1062,95 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/catalog/facets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Live disjunctive facet counts for /explore
+         * @description Accepts the same filter parameters as GET /catalog/assets and returns aggregated facet counts scoped by the caller's readable domains.
+         */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Facet counts */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CatalogFacetsResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalog/columns/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Search catalog columns across RBAC-scoped assets */
+        get: {
+            parameters: {
+                query?: {
+                    q?: string;
+                    platform?: string;
+                    domain?: string;
+                    data_product?: string;
+                    owner?: string;
+                    tag?: string;
+                    certification?: string;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Matching catalog columns */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["CatalogColumnSearchResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/catalog/assets": {
         parameters: {
             query?: never;
@@ -1091,11 +1180,17 @@ export interface paths {
                     run_status?: string;
                     tag?: string;
                     certification?: string;
+                    /** @description Comma-separated tier filter (tier_1, tier_2, tier_3) */
+                    tier?: string;
+                    /** @description Comma-separated owner user UUIDs or 'unassigned' */
+                    owner?: string;
+                    /** @description Comma-separated business glossary term slugs or UUIDs */
+                    glossary_term?: string;
                     pii?: boolean;
                     has_policy?: boolean;
-                    policy_kind?: "MASKING_POLICY" | "ROW_ACCESS_POLICY" | "AGGREGATION_POLICY" | "PROJECTION_POLICY" | "PRIVACY_POLICY" | "OTHER";
+                    policy_kind?: string;
                     is_secure?: boolean;
-                    sort?: "asset_key" | "name" | "updated_at";
+                    sort?: "asset_key" | "relevance" | "name" | "updated_at" | "columns_desc";
                     limit?: number;
                     offset?: number;
                 };
@@ -1275,6 +1370,134 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/glossary/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List glossary groups with term and usage counts */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Glossary groups */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            groups: components["schemas"]["GlossaryGroup"][];
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        /** Create a glossary group */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["GlossaryGroupCreate"];
+                };
+            };
+            responses: {
+                /** @description Created */
+                201: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GlossaryGroup"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/glossary/groups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a non-system glossary group */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        options?: never;
+        head?: never;
+        /** Update a glossary group */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["GlossaryGroupPatch"];
+                };
+            };
+            responses: {
+                /** @description Updated */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GlossaryGroup"];
+                    };
+                };
+            };
+        };
+        trace?: never;
+    };
     "/glossary/terms": {
         parameters: {
             query?: never;
@@ -1288,6 +1511,7 @@ export interface paths {
                 query?: {
                     q?: string;
                     domain?: string;
+                    group?: string;
                     status?: string;
                     limit?: number;
                     offset?: number;
@@ -1312,7 +1536,7 @@ export interface paths {
             };
         };
         put?: never;
-        /** Create a glossary term (pending approval workflow) */
+        /** Create or propose a glossary term */
         post: {
             parameters: {
                 query?: never;
@@ -1326,7 +1550,7 @@ export interface paths {
                 };
             };
             responses: {
-                /** @description Created (pending_steward) */
+                /** @description Created (direct approved or pending_steward approval) */
                 201: {
                     headers: {
                         [name: string]: unknown;
@@ -1397,10 +1621,56 @@ export interface paths {
         };
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete a glossary term */
+        delete: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Deleted */
+                204: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
         options?: never;
         head?: never;
-        patch?: never;
+        /** Directly update a glossary term */
+        patch: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": components["schemas"]["GlossaryTermPatch"];
+                };
+            };
+            responses: {
+                /** @description Updated term */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["GlossaryTerm"];
+                    };
+                };
+            };
+        };
         trace?: never;
     };
     "/glossary/terms/{id}/propose-update": {
@@ -3796,7 +4066,10 @@ export interface paths {
         /** Delete a service (409 when referenced as target_service_id) */
         delete: {
             parameters: {
-                query?: never;
+                query?: {
+                    /** @description When true, permanently deletes all catalog assets, lineage, columns, governance links, and marketplace data products belonging to this service. */
+                    delete_assets?: boolean;
+                };
                 header?: never;
                 path: {
                     id: string;
@@ -3813,6 +4086,8 @@ export interface paths {
                     content: {
                         "application/json": {
                             deleted?: boolean;
+                            assets_deleted?: number;
+                            data_products_deleted?: number;
                             message?: string;
                         };
                     };
@@ -3859,6 +4134,42 @@ export interface paths {
                 422: components["responses"]["ValidationError"];
             };
         };
+        trace?: never;
+    };
+    "/services/powerbi-defaults": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Check whether server-side Entra ID environment credentials are configured for Power BI */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Power BI environment defaults status (no secrets returned) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PowerbiEnvDefaults"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/services/test": {
@@ -5048,6 +5359,44 @@ export interface components {
             limit: number;
             offset: number;
         };
+        CatalogFacetBucket: {
+            value: string;
+            label: string;
+            count: number;
+            platform?: string;
+            group_slug?: string;
+            group_name?: string;
+            color_key?: string;
+        };
+        CatalogFacetsResponse: {
+            total: number;
+            platforms_total?: number;
+            categories: {
+                all: number;
+                tables: number;
+                semantic: number;
+                bi: number;
+            };
+            platforms: components["schemas"]["CatalogFacetBucket"][];
+            asset_types: components["schemas"]["CatalogFacetBucket"][];
+            domains: components["schemas"]["CatalogFacetBucket"][];
+            services: components["schemas"]["CatalogFacetBucket"][];
+            databases: components["schemas"]["CatalogFacetBucket"][];
+            schemas: components["schemas"]["CatalogFacetBucket"][];
+            owners: components["schemas"]["CatalogFacetBucket"][];
+            tiers: components["schemas"]["CatalogFacetBucket"][];
+            certifications: components["schemas"]["CatalogFacetBucket"][];
+            tags: components["schemas"]["CatalogFacetBucket"][];
+            glossary_terms: components["schemas"]["CatalogFacetBucket"][];
+            data_products: components["schemas"]["CatalogFacetBucket"][];
+            run_statuses: components["schemas"]["CatalogFacetBucket"][];
+            security: {
+                pii_count: number;
+                has_policy_count: number;
+                is_secure_count: number;
+                policy_kinds: components["schemas"]["CatalogFacetBucket"][];
+            };
+        };
         CatalogColumn: {
             /** Format: uuid */
             id: string;
@@ -5267,6 +5616,64 @@ export interface components {
             severity: number;
             color_key: string;
         };
+        CatalogColumnSearchItem: {
+            /** Format: uuid */
+            id: string;
+            column_name: string;
+            data_type?: string | null;
+            column_description: string;
+            is_primary_key: boolean;
+            is_foreign_key: boolean;
+            is_masked: boolean;
+            /** Format: uuid */
+            asset_id: string;
+            asset_key: string;
+            asset_name: string;
+            asset_type: string;
+            platform: string;
+            service_name: string;
+            database_name: string;
+            schema_name: string;
+            domain_slug?: string | null;
+            domain_name?: string | null;
+            certification_status: string;
+            owner_name?: string | null;
+        };
+        CatalogColumnSearchResponse: {
+            columns: components["schemas"]["CatalogColumnSearchItem"][];
+            total: number;
+            limit: number;
+            offset: number;
+        };
+        GlossaryGroup: {
+            /** Format: uuid */
+            id: string;
+            slug: string;
+            name: string;
+            description: string;
+            color_key: string;
+            is_system: boolean;
+            sort_order: number;
+            term_count: number;
+            usage_count: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        GlossaryGroupCreate: {
+            slug?: string;
+            name: string;
+            description?: string;
+            color_key?: string;
+            sort_order?: number;
+        };
+        GlossaryGroupPatch: {
+            name?: string;
+            description?: string;
+            color_key?: string;
+            sort_order?: number;
+        };
         GlossaryTerm: {
             /** Format: uuid */
             id: string;
@@ -5278,6 +5685,11 @@ export interface components {
             domain_id: string;
             domain_slug: string;
             domain_name: string;
+            /** Format: uuid */
+            group_id?: string | null;
+            group_slug?: string | null;
+            group_name?: string | null;
+            group_color_key?: string | null;
             status: string;
             /** Format: uuid */
             owner_user_id?: string | null;
@@ -5285,6 +5697,7 @@ export interface components {
             /** Format: uuid */
             steward_user_id?: string | null;
             steward_name?: string | null;
+            usage_count?: number;
             version: number;
             /** Format: date-time */
             created_at: string;
@@ -5303,6 +5716,21 @@ export interface components {
             definition: string;
             synonyms?: string[];
             domain: string;
+            group_id?: string | null;
+            status?: string;
+            direct?: boolean;
+            /** Format: uuid */
+            owner_user_id?: string | null;
+            /** Format: uuid */
+            steward_user_id?: string | null;
+        };
+        GlossaryTermPatch: {
+            name?: string;
+            definition?: string;
+            synonyms?: string[];
+            domain?: string;
+            group_id?: string | null;
+            status?: string;
             /** Format: uuid */
             owner_user_id?: string | null;
             /** Format: uuid */
@@ -5849,7 +6277,7 @@ export interface components {
             name: string;
             display_name: string;
             /** @enum {string} */
-            platform: "snowflake" | "dbt" | "postgres" | "bigquery" | "duckdb" | "spark";
+            platform: "snowflake" | "dbt" | "powerbi" | "postgres" | "bigquery" | "duckdb" | "spark";
             description: string;
             /** Format: uuid */
             target_service_id?: string | null;
@@ -5884,7 +6312,7 @@ export interface components {
             name: string;
             display_name?: string;
             /** @enum {string} */
-            platform: "snowflake" | "dbt" | "postgres" | "bigquery" | "duckdb" | "spark";
+            platform: "snowflake" | "dbt" | "powerbi" | "postgres" | "bigquery" | "duckdb" | "spark";
             description?: string;
             /** Format: uuid */
             target_service_id?: string | null;
@@ -5900,6 +6328,15 @@ export interface components {
             /** @description PEM or base64-encoded PEM */
             private_key?: string;
             private_key_passphrase?: string;
+            /** @description Entra ID client secret for Power BI Service Principal auth */
+            client_secret?: string;
+        };
+        PowerbiEnvDefaults: {
+            configured: boolean;
+            /** @enum {string} */
+            source: "powerbi_env" | "oidc_env" | "none";
+            tenant_id?: string;
+            client_id?: string;
         };
         IngestionSchedule: {
             /** Format: uuid */
