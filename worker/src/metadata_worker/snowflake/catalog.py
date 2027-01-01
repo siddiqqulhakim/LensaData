@@ -25,6 +25,7 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
     schemas_exclude = cfg.get("schemas_exclude") or []
     tables_exclude = cfg.get("tables_exclude") or []
     objects: list[dict[str, Any]] = []
+    seen_keys: set[tuple[str, str, str]] = set()
 
     databases = _select_databases(cfg, cur)
     for db in databases:
@@ -77,6 +78,7 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
             if _matches_any(schema, schemas_exclude) or _matches_any(name, tables_exclude):
                 continue
             key_upper = (schema.upper(), name.upper())
+            seen_keys.add((db.upper(), schema.upper(), name.upper()))
             is_dynamic = key_upper in dynamic_names
             table_type = "DYNAMIC TABLE" if is_dynamic else tt
             row_count = row.get("row_count")
@@ -99,6 +101,7 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
                     "raw_name": name,
                     "table_type": table_type,
                     "is_secure": is_secure,
+                    "account_usage_only": False,
                     "row_count": int(row_count) if isinstance(row_count, (int, float)) else None,
                     "bytes": int(size) if isinstance(size, (int, float)) else None,
                     "created_at": _iso(row.get("created")),
@@ -116,6 +119,72 @@ def _extract_objects(cur, cfg: dict[str, Any], warnings: list[str]) -> list[dict
                     "semantic_view": None,
                 }
             )
+
+    # Supplement with SNOWFLAKE.ACCOUNT_USAGE.TABLES so objects without direct
+    # table-level grants on the governance role (invisible to INFORMATION_SCHEMA)
+    # are still discovered and enriched with Snowflake metadata.
+    if databases:
+        db_in = ", ".join("'" + d.upper().replace("'", "''") + "'" for d in databases)
+        try:
+            cur.execute(
+                "SELECT TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME, TABLE_TYPE, ROW_COUNT, BYTES, "
+                "CREATED, LAST_ALTERED, COMMENT, TABLE_OWNER, CLUSTERING_KEY, RETENTION_TIME "
+                "FROM SNOWFLAKE.ACCOUNT_USAGE.TABLES "
+                f"WHERE DELETED IS NULL AND TABLE_SCHEMA <> 'INFORMATION_SCHEMA' "
+                f"AND UPPER(TABLE_CATALOG) IN ({db_in})"
+            )
+            au_rows = _rows_as_dicts(cur)
+        except Exception:  # noqa: BLE001 - optional when ACCOUNT_USAGE is unavailable
+            au_rows = []
+        supplemented = 0
+        for row in au_rows:
+            db_raw = _norm(row.get("table_catalog"))
+            schema = _norm(row.get("table_schema"))
+            name = _norm(row.get("table_name"))
+            if not db_raw or not schema or not name or schema.upper() == "INFORMATION_SCHEMA":
+                continue
+            full_key = (db_raw.upper(), schema.upper(), name.upper())
+            if full_key in seen_keys:
+                continue
+            tt = _norm(row.get("table_type")).upper()
+            if tt == "VIEW" and not include_views:
+                continue
+            if _matches_any(schema, schemas_exclude) or _matches_any(name, tables_exclude):
+                continue
+            seen_keys.add(full_key)
+            row_count = row.get("row_count")
+            size = row.get("bytes")
+            objects.append(
+                {
+                    "database": db_raw.upper(),
+                    "schema": schema.upper(),
+                    "name": name.upper(),
+                    "raw_database": db_raw,
+                    "raw_schema": schema,
+                    "raw_name": name,
+                    "table_type": tt,
+                    "is_secure": False,
+                    "account_usage_only": True,
+                    "row_count": int(row_count) if isinstance(row_count, (int, float)) else None,
+                    "bytes": int(size) if isinstance(size, (int, float)) else None,
+                    "created_at": _iso(row.get("created")),
+                    "last_altered_at": _iso(row.get("last_altered")),
+                    "comment": _norm(row.get("comment")),
+                    "owner": _norm(row.get("table_owner")),
+                    "clustering_key": _norm(row.get("clustering_key")),
+                    "retention_time": int(row["retention_time"]) if isinstance(row.get("retention_time"), (int, float)) else None,
+                    "columns": {},
+                    "pk": [],
+                    "fk": {},
+                    "tags": [],
+                    "policies": [],
+                    "grants": [],
+                    "semantic_view": None,
+                }
+            )
+            supplemented += 1
+        if supplemented > 0:
+            log_event("account_usage_tables_supplemented", "info", objects=supplemented)
     return objects
 
 
@@ -123,7 +192,7 @@ def _attach_columns(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], war
     schemas_exclude = cfg.get("schemas_exclude") or []
     tables_exclude = cfg.get("tables_exclude") or []
     by_key = {(o["database"], o["schema"], o["name"]): o for o in objects}
-    databases = sorted({o["database"] for o in objects})
+    databases = sorted({o["database"] for o in objects if not o.get("account_usage_only")})
     for db in databases:
         try:
             cur.execute(
@@ -147,6 +216,44 @@ def _attach_columns(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], war
                 continue
             raw_cname = str(r.get("column_name") or "")
             cname = _norm(raw_cname).upper()
+            is_nullable = _norm(r.get("is_nullable")).upper()
+            obj["columns"][cname] = {
+                "name": cname,
+                "raw_name": raw_cname or cname,
+                "ordinal_position": int(r["ordinal_position"]) if isinstance(r.get("ordinal_position"), (int, float)) else None,
+                "data_type": _norm(r.get("data_type")),
+                "is_nullable": None if is_nullable == "" else is_nullable == "YES",
+                "default_value": _norm(r.get("column_default")),
+                "comment": _norm(r.get("comment")),
+            }
+
+    # Supplement columns for objects discovered via ACCOUNT_USAGE.TABLES (or
+    # whose INFORMATION_SCHEMA.COLUMNS returned empty).
+    missing_dbs = sorted({o["database"] for o in objects if not o["columns"]})
+    if missing_dbs:
+        db_in = ", ".join("'" + d.upper().replace("'", "''") + "'" for d in missing_dbs)
+        try:
+            cur.execute(
+                "SELECT TABLE_CATALOG, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME, ORDINAL_POSITION, "
+                "DATA_TYPE, IS_NULLABLE, COLUMN_DEFAULT, COMMENT "
+                "FROM SNOWFLAKE.ACCOUNT_USAGE.COLUMNS "
+                f"WHERE DELETED IS NULL AND TABLE_SCHEMA <> 'INFORMATION_SCHEMA' "
+                f"AND UPPER(TABLE_CATALOG) IN ({db_in})"
+            )
+            au_cols = _rows_as_dicts(cur)
+        except Exception:  # noqa: BLE001 - optional
+            au_cols = []
+        for r in au_cols:
+            db = _norm(r.get("table_catalog")).upper()
+            schema = _norm(r.get("table_schema")).upper()
+            table = _norm(r.get("table_name")).upper()
+            obj = by_key.get((db, schema, table))
+            if obj is None:
+                continue
+            raw_cname = str(r.get("column_name") or "")
+            cname = _norm(raw_cname).upper()
+            if not cname or cname in obj["columns"]:
+                continue
             is_nullable = _norm(r.get("is_nullable")).upper()
             obj["columns"][cname] = {
                 "name": cname,
@@ -211,7 +318,8 @@ def _attach_ddl(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warning
         return
     failed = 0
     for obj in objects:
-        if obj.get("ddl"):
+        if obj.get("ddl") or obj.get("account_usage_only"):
+            obj.setdefault("ddl", "")
             continue
         otype = _norm(obj["table_type"]).upper()
         if otype == "SEMANTIC VIEW":
@@ -248,7 +356,11 @@ def _attach_tags(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warnin
     by_key = {(o["database"], o["schema"], o["name"]): o for o in objects}
     table_fn_ok = 0
     table_fn_failed = 0
+    has_au_only = False
     for obj in objects:
+        if obj.get("account_usage_only"):
+            has_au_only = True
+            continue
         qualified = f"{_quote_ident(obj['database'])}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
         try:
             # OBJECT_TYPE accepts 'TABLE' for all table-like objects (incl. views/dynamic tables).
@@ -269,7 +381,7 @@ def _attach_tags(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warnin
                 )
         except Exception:  # noqa: BLE001 - try account usage fallback later
             table_fn_failed += 1
-    if table_fn_ok > 0 and table_fn_failed == 0:
+    if table_fn_ok > 0 and table_fn_failed == 0 and not has_au_only:
         return
     # Fallback: ACCOUNT_USAGE
     try:
@@ -288,6 +400,8 @@ def _attach_tags(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warnin
             )
             obj = by_key.get(key)
             if obj is None:
+                continue
+            if obj["tags"] and not obj.get("account_usage_only"):
                 continue
             obj["tags"].append(
                 {

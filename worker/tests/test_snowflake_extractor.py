@@ -1576,7 +1576,8 @@ def test_fetch_access_history_edges_pushdown_sql_and_filtering():
     up = cur.sql.upper()
     assert "LATERAL FLATTEN" in up
     assert "DIRECTSOURCES" in up and "BASESOURCES" in up
-    assert '"ANALYTICS_DB".INFORMATION_SCHEMA.TABLES' in up
+    assert "SNOWFLAKE.ACCOUNT_USAGE.TABLES" in up
+    assert "'ANALYTICS_DB'" in up
     assert "SELECT DISTINCT" in up
     assert t_edges == [{
         "source_asset_key": "snowflake_prod.analytics_db.sch_bronze.stg_a",

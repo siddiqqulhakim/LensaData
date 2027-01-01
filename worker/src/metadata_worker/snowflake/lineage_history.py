@@ -346,15 +346,13 @@ def fetch_access_history_edges_pushdown(
     if not dbs:
         return [], []
     svc = (service_name or "snowflake").strip().lower()
-    real_selects = [
-        (
-            "SELECT UPPER(TABLE_CATALOG || '.' || TABLE_SCHEMA || '.' || TABLE_NAME) AS fqn "
-            f'FROM "{d.replace(chr(34), chr(34) * 2)}".INFORMATION_SCHEMA.TABLES '
-            "WHERE TABLE_SCHEMA <> 'INFORMATION_SCHEMA'"
-        )
-        for d in dbs
-    ]
-    real_objs_sql = " UNION ALL ".join(real_selects)
+    db_in = ", ".join("'" + d.replace("'", "''") + "'" for d in dbs)
+    real_objs_sql = (
+        "SELECT UPPER(TABLE_CATALOG || '.' || TABLE_SCHEMA || '.' || TABLE_NAME) AS fqn "
+        "FROM SNOWFLAKE.ACCOUNT_USAGE.TABLES "
+        f"WHERE DELETED IS NULL AND TABLE_SCHEMA <> 'INFORMATION_SCHEMA' "
+        f"AND UPPER(TABLE_CATALOG) IN ({db_in})"
+    )
     sql = (
         f"WITH real_objs AS ({real_objs_sql}), "
         "ah AS ("

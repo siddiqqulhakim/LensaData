@@ -117,6 +117,9 @@ def _extract_sample_data(
     skipped = 0
     capped_remaining = 0
     for obj in objects:
+        if obj.get("account_usage_only"):
+            skipped += 1
+            continue
         tt = _norm(obj.get("table_type")).upper()
         if tt not in allowed_types or _is_tmp_name(_norm(obj.get("name"))):
             skipped += 1
