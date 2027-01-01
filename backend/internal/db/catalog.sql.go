@@ -218,42 +218,58 @@ WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
        OR a.description ILIKE '%' || replace($3::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'))
        OR EXISTS (SELECT 1 FROM unnest(a.tags) AS t WHERE t ILIKE '%' || replace($3::text, ' ', '%') || '%'))
-  AND ($4::text IS NULL OR d.slug = $4::text)
-  AND ($5::text IS NULL OR a.asset_type = $5::text)
-  AND ($6::text IS NULL OR a.platform = $6::text)
-  AND ($7::text IS NULL OR a.service_name = $7::text)
-  AND ($8::text IS NULL OR a.database_name = $8::text)
-  AND ($9::text IS NULL OR a.schema_name = $9::text)
-  AND ($10::text IS NULL OR a.meta->>'data_product' = $10::text)
-  AND ($11::text IS NULL OR a.latest_run_status = $11::text)
-  AND ($12::text IS NULL OR $12::text = ANY(a.tags)
+  AND (cardinality($4::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY($4::text[]))
+  AND (cardinality($5::text[]) = 0 OR lower(a.asset_type) = ANY($5::text[]))
+  AND (cardinality($6::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY($6::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY($6::text[])))
+  AND (cardinality($7::text[]) = 0 OR lower(a.service_name) = ANY($7::text[]))
+  AND (cardinality($8::text[]) = 0 OR lower(a.database_name) = ANY($8::text[]))
+  AND (cardinality($9::text[]) = 0 OR lower(a.schema_name) = ANY($9::text[]))
+  AND (cardinality($10::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY($10::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY($10::text[]) OR lower(dp.title) = ANY($10::text[]))))
+  AND (cardinality($11::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY($11::text[]))
+  AND (cardinality($12::text[]) = 0
+       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY($12::text[]))
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower($12::text) OR lower(t.slug) = lower($12::text))))
-  AND ($13::text IS NULL OR a.certification_status = $13::text)
-  AND ($14::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $14::bool)
-  AND ($15::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $15::bool)
-  AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper($16::text)))
-  AND ($17::bool IS NULL OR a.is_secure = $17::bool)
+                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY($12::text[]) OR lower(t.slug) = ANY($12::text[]))))
+  AND (cardinality($13::text[]) = 0 OR lower(a.certification_status) = ANY($13::text[]))
+  AND (cardinality($14::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY($14::text[]))
+  AND (cardinality($15::text[]) = 0
+       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY($15::text[]))
+       OR ('unassigned' = ANY($15::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality($16::text[]) = 0
+       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
+                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY($16::text[]) OR gt.id::text = ANY($16::text[]))))
+  AND ($17::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $17::bool)
+  AND ($18::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $18::bool)
+  AND (cardinality($19::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = ANY($19::text[])))
+  AND ($20::bool IS NULL OR a.is_secure = $20::bool)
 `
 
 type CountCatalogAssetsParams struct {
-	IncludeAll    bool          `json:"include_all"`
-	DomainIds     []pgtype.UUID `json:"domain_ids"`
-	Q             pgtype.Text   `json:"q"`
-	DomainSlug    pgtype.Text   `json:"domain_slug"`
-	AssetType     pgtype.Text   `json:"asset_type"`
-	Platform      pgtype.Text   `json:"platform"`
-	Service       pgtype.Text   `json:"service"`
-	DatabaseName  pgtype.Text   `json:"database_name"`
-	SchemaName    pgtype.Text   `json:"schema_name"`
-	DataProduct   pgtype.Text   `json:"data_product"`
-	RunStatus     pgtype.Text   `json:"run_status"`
-	Tag           pgtype.Text   `json:"tag"`
-	Certification pgtype.Text   `json:"certification"`
-	Pii           pgtype.Bool   `json:"pii"`
-	HasPolicy     pgtype.Bool   `json:"has_policy"`
-	PolicyKind    pgtype.Text   `json:"policy_kind"`
-	IsSecure      pgtype.Bool   `json:"is_secure"`
+	IncludeAll     bool          `json:"include_all"`
+	DomainIds      []pgtype.UUID `json:"domain_ids"`
+	Q              pgtype.Text   `json:"q"`
+	DomainSlugs    []string      `json:"domain_slugs"`
+	AssetTypes     []string      `json:"asset_types"`
+	Platforms      []string      `json:"platforms"`
+	Services       []string      `json:"services"`
+	DatabaseNames  []string      `json:"database_names"`
+	SchemaNames    []string      `json:"schema_names"`
+	DataProducts   []string      `json:"data_products"`
+	RunStatuses    []string      `json:"run_statuses"`
+	Tags           []string      `json:"tags"`
+	Certifications []string      `json:"certifications"`
+	Tiers          []string      `json:"tiers"`
+	Owners         []string      `json:"owners"`
+	GlossaryTerms  []string      `json:"glossary_terms"`
+	Pii            pgtype.Bool   `json:"pii"`
+	HasPolicy      pgtype.Bool   `json:"has_policy"`
+	PolicyKinds    []string      `json:"policy_kinds"`
+	IsSecure       pgtype.Bool   `json:"is_secure"`
 }
 
 func (q *Queries) CountCatalogAssets(ctx context.Context, arg CountCatalogAssetsParams) (int32, error) {
@@ -261,19 +277,22 @@ func (q *Queries) CountCatalogAssets(ctx context.Context, arg CountCatalogAssets
 		arg.IncludeAll,
 		arg.DomainIds,
 		arg.Q,
-		arg.DomainSlug,
-		arg.AssetType,
-		arg.Platform,
-		arg.Service,
-		arg.DatabaseName,
-		arg.SchemaName,
-		arg.DataProduct,
-		arg.RunStatus,
-		arg.Tag,
-		arg.Certification,
+		arg.DomainSlugs,
+		arg.AssetTypes,
+		arg.Platforms,
+		arg.Services,
+		arg.DatabaseNames,
+		arg.SchemaNames,
+		arg.DataProducts,
+		arg.RunStatuses,
+		arg.Tags,
+		arg.Certifications,
+		arg.Tiers,
+		arg.Owners,
+		arg.GlossaryTerms,
 		arg.Pii,
 		arg.HasPolicy,
-		arg.PolicyKind,
+		arg.PolicyKinds,
 		arg.IsSecure,
 	)
 	var total int32
@@ -289,42 +308,58 @@ WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
   AND ($3::text IS NULL OR a.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR a.description ILIKE '%' || replace($3::text, ' ', '%') || '%' OR a.asset_key ILIKE '%' || replace($3::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'))
        OR EXISTS (SELECT 1 FROM unnest(a.tags) AS t WHERE t ILIKE '%' || replace($3::text, ' ', '%') || '%'))
-  AND ($4::text IS NULL OR d.slug = $4::text)
-  AND ($5::text IS NULL OR a.asset_type = $5::text)
-  AND ($6::text IS NULL OR a.platform = $6::text)
-  AND ($7::text IS NULL OR a.service_name = $7::text)
-  AND ($8::text IS NULL OR a.database_name = $8::text)
-  AND ($9::text IS NULL OR a.schema_name = $9::text)
-  AND ($10::text IS NULL OR a.meta->>'data_product' = $10::text)
-  AND ($11::text IS NULL OR a.latest_run_status = $11::text)
-  AND ($12::text IS NULL OR $12::text = ANY(a.tags)
+  AND (cardinality($4::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY($4::text[]))
+  AND (cardinality($5::text[]) = 0 OR lower(a.asset_type) = ANY($5::text[]))
+  AND (cardinality($6::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY($6::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY($6::text[])))
+  AND (cardinality($7::text[]) = 0 OR lower(a.service_name) = ANY($7::text[]))
+  AND (cardinality($8::text[]) = 0 OR lower(a.database_name) = ANY($8::text[]))
+  AND (cardinality($9::text[]) = 0 OR lower(a.schema_name) = ANY($9::text[]))
+  AND (cardinality($10::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY($10::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY($10::text[]) OR lower(dp.title) = ANY($10::text[]))))
+  AND (cardinality($11::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY($11::text[]))
+  AND (cardinality($12::text[]) = 0
+       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY($12::text[]))
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower($12::text) OR lower(t.slug) = lower($12::text))))
-  AND ($13::text IS NULL OR a.certification_status = $13::text)
-  AND ($14::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $14::bool)
-  AND ($15::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $15::bool)
-  AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper($16::text)))
-  AND ($17::bool IS NULL OR a.is_secure = $17::bool)
+                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY($12::text[]) OR lower(t.slug) = ANY($12::text[]))))
+  AND (cardinality($13::text[]) = 0 OR lower(a.certification_status) = ANY($13::text[]))
+  AND (cardinality($14::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY($14::text[]))
+  AND (cardinality($15::text[]) = 0
+       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY($15::text[]))
+       OR ('unassigned' = ANY($15::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality($16::text[]) = 0
+       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
+                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY($16::text[]) OR gt.id::text = ANY($16::text[]))))
+  AND ($17::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $17::bool)
+  AND ($18::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $18::bool)
+  AND (cardinality($19::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = ANY($19::text[])))
+  AND ($20::bool IS NULL OR a.is_secure = $20::bool)
 `
 
 type CountCatalogAssetsILikeParams struct {
-	IncludeAll    bool          `json:"include_all"`
-	DomainIds     []pgtype.UUID `json:"domain_ids"`
-	Q             pgtype.Text   `json:"q"`
-	DomainSlug    pgtype.Text   `json:"domain_slug"`
-	AssetType     pgtype.Text   `json:"asset_type"`
-	Platform      pgtype.Text   `json:"platform"`
-	Service       pgtype.Text   `json:"service"`
-	DatabaseName  pgtype.Text   `json:"database_name"`
-	SchemaName    pgtype.Text   `json:"schema_name"`
-	DataProduct   pgtype.Text   `json:"data_product"`
-	RunStatus     pgtype.Text   `json:"run_status"`
-	Tag           pgtype.Text   `json:"tag"`
-	Certification pgtype.Text   `json:"certification"`
-	Pii           pgtype.Bool   `json:"pii"`
-	HasPolicy     pgtype.Bool   `json:"has_policy"`
-	PolicyKind    pgtype.Text   `json:"policy_kind"`
-	IsSecure      pgtype.Bool   `json:"is_secure"`
+	IncludeAll     bool          `json:"include_all"`
+	DomainIds      []pgtype.UUID `json:"domain_ids"`
+	Q              pgtype.Text   `json:"q"`
+	DomainSlugs    []string      `json:"domain_slugs"`
+	AssetTypes     []string      `json:"asset_types"`
+	Platforms      []string      `json:"platforms"`
+	Services       []string      `json:"services"`
+	DatabaseNames  []string      `json:"database_names"`
+	SchemaNames    []string      `json:"schema_names"`
+	DataProducts   []string      `json:"data_products"`
+	RunStatuses    []string      `json:"run_statuses"`
+	Tags           []string      `json:"tags"`
+	Certifications []string      `json:"certifications"`
+	Tiers          []string      `json:"tiers"`
+	Owners         []string      `json:"owners"`
+	GlossaryTerms  []string      `json:"glossary_terms"`
+	Pii            pgtype.Bool   `json:"pii"`
+	HasPolicy      pgtype.Bool   `json:"has_policy"`
+	PolicyKinds    []string      `json:"policy_kinds"`
+	IsSecure       pgtype.Bool   `json:"is_secure"`
 }
 
 func (q *Queries) CountCatalogAssetsILike(ctx context.Context, arg CountCatalogAssetsILikeParams) (int32, error) {
@@ -332,20 +367,80 @@ func (q *Queries) CountCatalogAssetsILike(ctx context.Context, arg CountCatalogA
 		arg.IncludeAll,
 		arg.DomainIds,
 		arg.Q,
-		arg.DomainSlug,
-		arg.AssetType,
-		arg.Platform,
-		arg.Service,
-		arg.DatabaseName,
-		arg.SchemaName,
-		arg.DataProduct,
-		arg.RunStatus,
-		arg.Tag,
-		arg.Certification,
+		arg.DomainSlugs,
+		arg.AssetTypes,
+		arg.Platforms,
+		arg.Services,
+		arg.DatabaseNames,
+		arg.SchemaNames,
+		arg.DataProducts,
+		arg.RunStatuses,
+		arg.Tags,
+		arg.Certifications,
+		arg.Tiers,
+		arg.Owners,
+		arg.GlossaryTerms,
 		arg.Pii,
 		arg.HasPolicy,
-		arg.PolicyKind,
+		arg.PolicyKinds,
 		arg.IsSecure,
+	)
+	var total int32
+	err := row.Scan(&total)
+	return total, err
+}
+
+const countCatalogColumns = `-- name: CountCatalogColumns :one
+SELECT count(*)::int AS total
+FROM catalog_columns c
+JOIN catalog_assets a ON a.id = c.asset_id
+LEFT JOIN domains d ON d.id = a.domain_id
+WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
+  AND ($3::text IS NULL OR c.name ILIKE '%' || replace($3::text, ' ', '%') || '%'
+       OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'
+       OR a.name ILIKE '%' || replace($3::text, ' ', '%') || '%'
+       OR a.asset_key ILIKE '%' || replace($3::text, ' ', '%') || '%')
+  AND (cardinality($4::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY($4::text[]))
+  AND (cardinality($5::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY($5::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY($5::text[])))
+  AND (cardinality($6::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY($6::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY($6::text[]) OR lower(dp.title) = ANY($6::text[]))))
+  AND (cardinality($7::text[]) = 0
+       OR COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY($7::text[])
+       OR ('unassigned' = ANY($7::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality($8::text[]) = 0 OR lower(a.certification_status) = ANY($8::text[]))
+  AND (cardinality($9::text[]) = 0
+       OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
+                  WHERE ta.asset_id = a.id AND (ta.column_name IS NULL OR lower(ta.column_name) = lower(c.name))
+                    AND (lower(t.fqn) = ANY($9::text[]) OR lower(t.slug) = ANY($9::text[]))))
+`
+
+type CountCatalogColumnsParams struct {
+	IncludeAll     bool          `json:"include_all"`
+	DomainIds      []pgtype.UUID `json:"domain_ids"`
+	Q              pgtype.Text   `json:"q"`
+	DomainSlugs    []string      `json:"domain_slugs"`
+	Platforms      []string      `json:"platforms"`
+	DataProducts   []string      `json:"data_products"`
+	Owners         []string      `json:"owners"`
+	Certifications []string      `json:"certifications"`
+	Tags           []string      `json:"tags"`
+}
+
+func (q *Queries) CountCatalogColumns(ctx context.Context, arg CountCatalogColumnsParams) (int32, error) {
+	row := q.db.QueryRow(ctx, countCatalogColumns,
+		arg.IncludeAll,
+		arg.DomainIds,
+		arg.Q,
+		arg.DomainSlugs,
+		arg.Platforms,
+		arg.DataProducts,
+		arg.Owners,
+		arg.Certifications,
+		arg.Tags,
 	)
 	var total int32
 	err := row.Scan(&total)
@@ -1252,50 +1347,67 @@ WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
        OR a.description ILIKE '%' || replace($3::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'))
        OR EXISTS (SELECT 1 FROM unnest(a.tags) AS t WHERE t ILIKE '%' || replace($3::text, ' ', '%') || '%'))
-  AND ($4::text IS NULL OR d.slug = $4::text)
-  AND ($5::text IS NULL OR a.asset_type = $5::text)
-  AND ($6::text IS NULL OR a.platform = $6::text)
-  AND ($7::text IS NULL OR a.service_name = $7::text)
-  AND ($8::text IS NULL OR a.database_name = $8::text)
-  AND ($9::text IS NULL OR a.schema_name = $9::text)
-  AND ($10::text IS NULL OR a.meta->>'data_product' = $10::text)
-  AND ($11::text IS NULL OR a.latest_run_status = $11::text)
-  AND ($12::text IS NULL OR $12::text = ANY(a.tags)
+  AND (cardinality($4::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY($4::text[]))
+  AND (cardinality($5::text[]) = 0 OR lower(a.asset_type) = ANY($5::text[]))
+  AND (cardinality($6::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY($6::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY($6::text[])))
+  AND (cardinality($7::text[]) = 0 OR lower(a.service_name) = ANY($7::text[]))
+  AND (cardinality($8::text[]) = 0 OR lower(a.database_name) = ANY($8::text[]))
+  AND (cardinality($9::text[]) = 0 OR lower(a.schema_name) = ANY($9::text[]))
+  AND (cardinality($10::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY($10::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY($10::text[]) OR lower(dp.title) = ANY($10::text[]))))
+  AND (cardinality($11::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY($11::text[]))
+  AND (cardinality($12::text[]) = 0
+       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY($12::text[]))
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower($12::text) OR lower(t.slug) = lower($12::text))))
-  AND ($13::text IS NULL OR a.certification_status = $13::text)
-  AND ($14::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $14::bool)
-  AND ($15::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $15::bool)
-  AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper($16::text)))
-  AND ($17::bool IS NULL OR a.is_secure = $17::bool)
+                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY($12::text[]) OR lower(t.slug) = ANY($12::text[]))))
+  AND (cardinality($13::text[]) = 0 OR lower(a.certification_status) = ANY($13::text[]))
+  AND (cardinality($14::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY($14::text[]))
+  AND (cardinality($15::text[]) = 0
+       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY($15::text[]))
+       OR ('unassigned' = ANY($15::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality($16::text[]) = 0
+       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
+                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY($16::text[]) OR gt.id::text = ANY($16::text[]))))
+  AND ($17::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $17::bool)
+  AND ($18::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $18::bool)
+  AND (cardinality($19::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = ANY($19::text[])))
+  AND ($20::bool IS NULL OR a.is_secure = $20::bool)
 ORDER BY
-  CASE WHEN $18::text = 'name' THEN a.name END ASC NULLS LAST,
-  CASE WHEN $18::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
+  CASE WHEN $21::text = 'name' THEN a.name END ASC NULLS LAST,
+  CASE WHEN $21::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
+  CASE WHEN $21::text = 'columns_desc' THEN (SELECT count(*) FROM catalog_columns c WHERE c.asset_id = a.id) END DESC NULLS LAST,
   a.asset_key ASC
-LIMIT $20::int OFFSET $19::int
+LIMIT $23::int OFFSET $22::int
 `
 
 type ListCatalogAssetsParams struct {
-	IncludeAll    bool          `json:"include_all"`
-	DomainIds     []pgtype.UUID `json:"domain_ids"`
-	Q             pgtype.Text   `json:"q"`
-	DomainSlug    pgtype.Text   `json:"domain_slug"`
-	AssetType     pgtype.Text   `json:"asset_type"`
-	Platform      pgtype.Text   `json:"platform"`
-	Service       pgtype.Text   `json:"service"`
-	DatabaseName  pgtype.Text   `json:"database_name"`
-	SchemaName    pgtype.Text   `json:"schema_name"`
-	DataProduct   pgtype.Text   `json:"data_product"`
-	RunStatus     pgtype.Text   `json:"run_status"`
-	Tag           pgtype.Text   `json:"tag"`
-	Certification pgtype.Text   `json:"certification"`
-	Pii           pgtype.Bool   `json:"pii"`
-	HasPolicy     pgtype.Bool   `json:"has_policy"`
-	PolicyKind    pgtype.Text   `json:"policy_kind"`
-	IsSecure      pgtype.Bool   `json:"is_secure"`
-	Sort          string        `json:"sort"`
-	Off           int32         `json:"off"`
-	Lim           int32         `json:"lim"`
+	IncludeAll     bool          `json:"include_all"`
+	DomainIds      []pgtype.UUID `json:"domain_ids"`
+	Q              pgtype.Text   `json:"q"`
+	DomainSlugs    []string      `json:"domain_slugs"`
+	AssetTypes     []string      `json:"asset_types"`
+	Platforms      []string      `json:"platforms"`
+	Services       []string      `json:"services"`
+	DatabaseNames  []string      `json:"database_names"`
+	SchemaNames    []string      `json:"schema_names"`
+	DataProducts   []string      `json:"data_products"`
+	RunStatuses    []string      `json:"run_statuses"`
+	Tags           []string      `json:"tags"`
+	Certifications []string      `json:"certifications"`
+	Tiers          []string      `json:"tiers"`
+	Owners         []string      `json:"owners"`
+	GlossaryTerms  []string      `json:"glossary_terms"`
+	Pii            pgtype.Bool   `json:"pii"`
+	HasPolicy      pgtype.Bool   `json:"has_policy"`
+	PolicyKinds    []string      `json:"policy_kinds"`
+	IsSecure       pgtype.Bool   `json:"is_secure"`
+	Sort           string        `json:"sort"`
+	Off            int32         `json:"off"`
+	Lim            int32         `json:"lim"`
 }
 
 type ListCatalogAssetsRow struct {
@@ -1343,19 +1455,22 @@ func (q *Queries) ListCatalogAssets(ctx context.Context, arg ListCatalogAssetsPa
 		arg.IncludeAll,
 		arg.DomainIds,
 		arg.Q,
-		arg.DomainSlug,
-		arg.AssetType,
-		arg.Platform,
-		arg.Service,
-		arg.DatabaseName,
-		arg.SchemaName,
-		arg.DataProduct,
-		arg.RunStatus,
-		arg.Tag,
-		arg.Certification,
+		arg.DomainSlugs,
+		arg.AssetTypes,
+		arg.Platforms,
+		arg.Services,
+		arg.DatabaseNames,
+		arg.SchemaNames,
+		arg.DataProducts,
+		arg.RunStatuses,
+		arg.Tags,
+		arg.Certifications,
+		arg.Tiers,
+		arg.Owners,
+		arg.GlossaryTerms,
 		arg.Pii,
 		arg.HasPolicy,
-		arg.PolicyKind,
+		arg.PolicyKinds,
 		arg.IsSecure,
 		arg.Sort,
 		arg.Off,
@@ -1433,50 +1548,67 @@ WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
   AND ($3::text IS NULL OR a.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR a.description ILIKE '%' || replace($3::text, ' ', '%') || '%' OR a.asset_key ILIKE '%' || replace($3::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'))
        OR EXISTS (SELECT 1 FROM unnest(a.tags) AS t WHERE t ILIKE '%' || replace($3::text, ' ', '%') || '%'))
-  AND ($4::text IS NULL OR d.slug = $4::text)
-  AND ($5::text IS NULL OR a.asset_type = $5::text)
-  AND ($6::text IS NULL OR a.platform = $6::text)
-  AND ($7::text IS NULL OR a.service_name = $7::text)
-  AND ($8::text IS NULL OR a.database_name = $8::text)
-  AND ($9::text IS NULL OR a.schema_name = $9::text)
-  AND ($10::text IS NULL OR a.meta->>'data_product' = $10::text)
-  AND ($11::text IS NULL OR a.latest_run_status = $11::text)
-  AND ($12::text IS NULL OR $12::text = ANY(a.tags)
+  AND (cardinality($4::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY($4::text[]))
+  AND (cardinality($5::text[]) = 0 OR lower(a.asset_type) = ANY($5::text[]))
+  AND (cardinality($6::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY($6::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY($6::text[])))
+  AND (cardinality($7::text[]) = 0 OR lower(a.service_name) = ANY($7::text[]))
+  AND (cardinality($8::text[]) = 0 OR lower(a.database_name) = ANY($8::text[]))
+  AND (cardinality($9::text[]) = 0 OR lower(a.schema_name) = ANY($9::text[]))
+  AND (cardinality($10::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY($10::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY($10::text[]) OR lower(dp.title) = ANY($10::text[]))))
+  AND (cardinality($11::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY($11::text[]))
+  AND (cardinality($12::text[]) = 0
+       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY($12::text[]))
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower($12::text) OR lower(t.slug) = lower($12::text))))
-  AND ($13::text IS NULL OR a.certification_status = $13::text)
-  AND ($14::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $14::bool)
-  AND ($15::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $15::bool)
-  AND ($16::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper($16::text)))
-  AND ($17::bool IS NULL OR a.is_secure = $17::bool)
+                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY($12::text[]) OR lower(t.slug) = ANY($12::text[]))))
+  AND (cardinality($13::text[]) = 0 OR lower(a.certification_status) = ANY($13::text[]))
+  AND (cardinality($14::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY($14::text[]))
+  AND (cardinality($15::text[]) = 0
+       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY($15::text[]))
+       OR ('unassigned' = ANY($15::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality($16::text[]) = 0
+       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
+                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY($16::text[]) OR gt.id::text = ANY($16::text[]))))
+  AND ($17::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $17::bool)
+  AND ($18::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = $18::bool)
+  AND (cardinality($19::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = ANY($19::text[])))
+  AND ($20::bool IS NULL OR a.is_secure = $20::bool)
 ORDER BY
-  CASE WHEN $18::text = 'name' THEN a.name END ASC NULLS LAST,
-  CASE WHEN $18::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
+  CASE WHEN $21::text = 'name' THEN a.name END ASC NULLS LAST,
+  CASE WHEN $21::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
+  CASE WHEN $21::text = 'columns_desc' THEN (SELECT count(*) FROM catalog_columns c WHERE c.asset_id = a.id) END DESC NULLS LAST,
   a.asset_key ASC
-LIMIT $20::int OFFSET $19::int
+LIMIT $23::int OFFSET $22::int
 `
 
 type ListCatalogAssetsILikeParams struct {
-	IncludeAll    bool          `json:"include_all"`
-	DomainIds     []pgtype.UUID `json:"domain_ids"`
-	Q             pgtype.Text   `json:"q"`
-	DomainSlug    pgtype.Text   `json:"domain_slug"`
-	AssetType     pgtype.Text   `json:"asset_type"`
-	Platform      pgtype.Text   `json:"platform"`
-	Service       pgtype.Text   `json:"service"`
-	DatabaseName  pgtype.Text   `json:"database_name"`
-	SchemaName    pgtype.Text   `json:"schema_name"`
-	DataProduct   pgtype.Text   `json:"data_product"`
-	RunStatus     pgtype.Text   `json:"run_status"`
-	Tag           pgtype.Text   `json:"tag"`
-	Certification pgtype.Text   `json:"certification"`
-	Pii           pgtype.Bool   `json:"pii"`
-	HasPolicy     pgtype.Bool   `json:"has_policy"`
-	PolicyKind    pgtype.Text   `json:"policy_kind"`
-	IsSecure      pgtype.Bool   `json:"is_secure"`
-	Sort          string        `json:"sort"`
-	Off           int32         `json:"off"`
-	Lim           int32         `json:"lim"`
+	IncludeAll     bool          `json:"include_all"`
+	DomainIds      []pgtype.UUID `json:"domain_ids"`
+	Q              pgtype.Text   `json:"q"`
+	DomainSlugs    []string      `json:"domain_slugs"`
+	AssetTypes     []string      `json:"asset_types"`
+	Platforms      []string      `json:"platforms"`
+	Services       []string      `json:"services"`
+	DatabaseNames  []string      `json:"database_names"`
+	SchemaNames    []string      `json:"schema_names"`
+	DataProducts   []string      `json:"data_products"`
+	RunStatuses    []string      `json:"run_statuses"`
+	Tags           []string      `json:"tags"`
+	Certifications []string      `json:"certifications"`
+	Tiers          []string      `json:"tiers"`
+	Owners         []string      `json:"owners"`
+	GlossaryTerms  []string      `json:"glossary_terms"`
+	Pii            pgtype.Bool   `json:"pii"`
+	HasPolicy      pgtype.Bool   `json:"has_policy"`
+	PolicyKinds    []string      `json:"policy_kinds"`
+	IsSecure       pgtype.Bool   `json:"is_secure"`
+	Sort           string        `json:"sort"`
+	Off            int32         `json:"off"`
+	Lim            int32         `json:"lim"`
 }
 
 type ListCatalogAssetsILikeRow struct {
@@ -1518,19 +1650,22 @@ func (q *Queries) ListCatalogAssetsILike(ctx context.Context, arg ListCatalogAss
 		arg.IncludeAll,
 		arg.DomainIds,
 		arg.Q,
-		arg.DomainSlug,
-		arg.AssetType,
-		arg.Platform,
-		arg.Service,
-		arg.DatabaseName,
-		arg.SchemaName,
-		arg.DataProduct,
-		arg.RunStatus,
-		arg.Tag,
-		arg.Certification,
+		arg.DomainSlugs,
+		arg.AssetTypes,
+		arg.Platforms,
+		arg.Services,
+		arg.DatabaseNames,
+		arg.SchemaNames,
+		arg.DataProducts,
+		arg.RunStatuses,
+		arg.Tags,
+		arg.Certifications,
+		arg.Tiers,
+		arg.Owners,
+		arg.GlossaryTerms,
 		arg.Pii,
 		arg.HasPolicy,
-		arg.PolicyKind,
+		arg.PolicyKinds,
 		arg.IsSecure,
 		arg.Sort,
 		arg.Off,
@@ -2178,6 +2313,135 @@ func (q *Queries) RemoveManualOverride(ctx context.Context, arg RemoveManualOver
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const searchCatalogColumns = `-- name: SearchCatalogColumns :many
+
+SELECT c.id, c.name AS column_name, c.data_type, c.description AS column_description,
+       c.is_primary_key, c.is_foreign_key, c.is_masked,
+       a.id AS asset_id, a.asset_key, a.name AS asset_name, a.asset_type, a.platform,
+       a.service_name, a.database_name, a.schema_name,
+       d.slug AS domain_slug, d.name AS domain_name,
+       a.certification_status,
+       ou.display_name AS owner_name
+FROM catalog_columns c
+JOIN catalog_assets a ON a.id = c.asset_id
+LEFT JOIN domains d ON d.id = a.domain_id
+LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
+WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
+  AND ($3::text IS NULL OR c.name ILIKE '%' || replace($3::text, ' ', '%') || '%'
+       OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'
+       OR a.name ILIKE '%' || replace($3::text, ' ', '%') || '%'
+       OR a.asset_key ILIKE '%' || replace($3::text, ' ', '%') || '%')
+  AND (cardinality($4::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY($4::text[]))
+  AND (cardinality($5::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY($5::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY($5::text[])))
+  AND (cardinality($6::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY($6::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY($6::text[]) OR lower(dp.title) = ANY($6::text[]))))
+  AND (cardinality($7::text[]) = 0
+       OR COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY($7::text[])
+       OR ('unassigned' = ANY($7::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality($8::text[]) = 0 OR lower(a.certification_status) = ANY($8::text[]))
+  AND (cardinality($9::text[]) = 0
+       OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
+                  WHERE ta.asset_id = a.id AND (ta.column_name IS NULL OR lower(ta.column_name) = lower(c.name))
+                    AND (lower(t.fqn) = ANY($9::text[]) OR lower(t.slug) = ANY($9::text[]))))
+ORDER BY c.name ASC, a.asset_key ASC
+LIMIT $11::int OFFSET $10::int
+`
+
+type SearchCatalogColumnsParams struct {
+	IncludeAll     bool          `json:"include_all"`
+	DomainIds      []pgtype.UUID `json:"domain_ids"`
+	Q              pgtype.Text   `json:"q"`
+	DomainSlugs    []string      `json:"domain_slugs"`
+	Platforms      []string      `json:"platforms"`
+	DataProducts   []string      `json:"data_products"`
+	Owners         []string      `json:"owners"`
+	Certifications []string      `json:"certifications"`
+	Tags           []string      `json:"tags"`
+	Off            int32         `json:"off"`
+	Lim            int32         `json:"lim"`
+}
+
+type SearchCatalogColumnsRow struct {
+	ID                  pgtype.UUID `json:"id"`
+	ColumnName          string      `json:"column_name"`
+	DataType            pgtype.Text `json:"data_type"`
+	ColumnDescription   string      `json:"column_description"`
+	IsPrimaryKey        bool        `json:"is_primary_key"`
+	IsForeignKey        bool        `json:"is_foreign_key"`
+	IsMasked            bool        `json:"is_masked"`
+	AssetID             pgtype.UUID `json:"asset_id"`
+	AssetKey            string      `json:"asset_key"`
+	AssetName           string      `json:"asset_name"`
+	AssetType           string      `json:"asset_type"`
+	Platform            string      `json:"platform"`
+	ServiceName         string      `json:"service_name"`
+	DatabaseName        string      `json:"database_name"`
+	SchemaName          string      `json:"schema_name"`
+	DomainSlug          pgtype.Text `json:"domain_slug"`
+	DomainName          pgtype.Text `json:"domain_name"`
+	CertificationStatus string      `json:"certification_status"`
+	OwnerName           pgtype.Text `json:"owner_name"`
+}
+
+// ============================================================
+// Explore: Column-level search across RBAC-scoped catalog assets
+// ============================================================
+func (q *Queries) SearchCatalogColumns(ctx context.Context, arg SearchCatalogColumnsParams) ([]SearchCatalogColumnsRow, error) {
+	rows, err := q.db.Query(ctx, searchCatalogColumns,
+		arg.IncludeAll,
+		arg.DomainIds,
+		arg.Q,
+		arg.DomainSlugs,
+		arg.Platforms,
+		arg.DataProducts,
+		arg.Owners,
+		arg.Certifications,
+		arg.Tags,
+		arg.Off,
+		arg.Lim,
+	)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []SearchCatalogColumnsRow{}
+	for rows.Next() {
+		var i SearchCatalogColumnsRow
+		if err := rows.Scan(
+			&i.ID,
+			&i.ColumnName,
+			&i.DataType,
+			&i.ColumnDescription,
+			&i.IsPrimaryKey,
+			&i.IsForeignKey,
+			&i.IsMasked,
+			&i.AssetID,
+			&i.AssetKey,
+			&i.AssetName,
+			&i.AssetType,
+			&i.Platform,
+			&i.ServiceName,
+			&i.DatabaseName,
+			&i.SchemaName,
+			&i.DomainSlug,
+			&i.DomainName,
+			&i.CertificationStatus,
+			&i.OwnerName,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const syncDbtDomainGuarded = `-- name: SyncDbtDomainGuarded :execrows

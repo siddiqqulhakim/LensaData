@@ -46,6 +46,7 @@ export function SelectMenu({
   ariaLabel?: string
 }) {
   const internalValue = value === '' ? EMPTY_SENTINEL : value
+  const hasExplicitWidth = /\b(?:[a-z0-9-]+:)?w-/.test(className ?? '')
   return (
     <SelectPrimitive.Root
       value={internalValue}
@@ -55,7 +56,8 @@ export function SelectMenu({
       <SelectPrimitive.Trigger
         aria-label={ariaLabel}
         className={cn(
-          'inline-flex w-full items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white text-left font-medium text-slate-700 transition-colors hover:border-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-600',
+          'inline-flex items-center justify-between gap-2 rounded-lg border border-slate-200 bg-white text-left font-medium text-slate-700 transition-colors hover:border-slate-300 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-500/40 disabled:cursor-not-allowed disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:hover:border-slate-600',
+          !hasExplicitWidth && 'w-full',
           sizeClass(size),
           className,
         )}

@@ -165,25 +165,39 @@ WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uu
        OR a.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
        OR EXISTS (SELECT 1 FROM unnest(a.tags) AS t WHERE t ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
-  AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
-  AND (sqlc.narg(asset_type)::text IS NULL OR a.asset_type = sqlc.narg(asset_type)::text)
-  AND (sqlc.narg(platform)::text IS NULL OR a.platform = sqlc.narg(platform)::text)
-  AND (sqlc.narg(service)::text IS NULL OR a.service_name = sqlc.narg(service)::text)
-  AND (sqlc.narg(database_name)::text IS NULL OR a.database_name = sqlc.narg(database_name)::text)
-  AND (sqlc.narg(schema_name)::text IS NULL OR a.schema_name = sqlc.narg(schema_name)::text)
-  AND (sqlc.narg(data_product)::text IS NULL OR a.meta->>'data_product' = sqlc.narg(data_product)::text)
-  AND (sqlc.narg(run_status)::text IS NULL OR a.latest_run_status = sqlc.narg(run_status)::text)
-  AND (sqlc.narg(tag)::text IS NULL OR sqlc.narg(tag)::text = ANY(a.tags)
+  AND (cardinality(sqlc.arg(domain_slugs)::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY(sqlc.arg(domain_slugs)::text[]))
+  AND (cardinality(sqlc.arg(asset_types)::text[]) = 0 OR lower(a.asset_type) = ANY(sqlc.arg(asset_types)::text[]))
+  AND (cardinality(sqlc.arg(platforms)::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY(sqlc.arg(platforms)::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY(sqlc.arg(platforms)::text[])))
+  AND (cardinality(sqlc.arg(services)::text[]) = 0 OR lower(a.service_name) = ANY(sqlc.arg(services)::text[]))
+  AND (cardinality(sqlc.arg(database_names)::text[]) = 0 OR lower(a.database_name) = ANY(sqlc.arg(database_names)::text[]))
+  AND (cardinality(sqlc.arg(schema_names)::text[]) = 0 OR lower(a.schema_name) = ANY(sqlc.arg(schema_names)::text[]))
+  AND (cardinality(sqlc.arg(data_products)::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY(sqlc.arg(data_products)::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY(sqlc.arg(data_products)::text[]) OR lower(dp.title) = ANY(sqlc.arg(data_products)::text[]))))
+  AND (cardinality(sqlc.arg(run_statuses)::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY(sqlc.arg(run_statuses)::text[]))
+  AND (cardinality(sqlc.arg(tags)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY(sqlc.arg(tags)::text[]))
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower(sqlc.narg(tag)::text) OR lower(t.slug) = lower(sqlc.narg(tag)::text))))
-  AND (sqlc.narg(certification)::text IS NULL OR a.certification_status = sqlc.narg(certification)::text)
+                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY(sqlc.arg(tags)::text[]) OR lower(t.slug) = ANY(sqlc.arg(tags)::text[]))))
+  AND (cardinality(sqlc.arg(certifications)::text[]) = 0 OR lower(a.certification_status) = ANY(sqlc.arg(certifications)::text[]))
+  AND (cardinality(sqlc.arg(tiers)::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY(sqlc.arg(tiers)::text[]))
+  AND (cardinality(sqlc.arg(owners)::text[]) = 0
+       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY(sqlc.arg(owners)::text[]))
+       OR ('unassigned' = ANY(sqlc.arg(owners)::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality(sqlc.arg(glossary_terms)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
+                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY(sqlc.arg(glossary_terms)::text[]) OR gt.id::text = ANY(sqlc.arg(glossary_terms)::text[]))))
   AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool)
   AND (sqlc.narg(has_policy)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = sqlc.narg(has_policy)::bool)
-  AND (sqlc.narg(policy_kind)::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper(sqlc.narg(policy_kind)::text)))
+  AND (cardinality(sqlc.arg(policy_kinds)::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = ANY(sqlc.arg(policy_kinds)::text[])))
   AND (sqlc.narg(is_secure)::bool IS NULL OR a.is_secure = sqlc.narg(is_secure)::bool)
 ORDER BY
   CASE WHEN sqlc.arg(sort)::text = 'name' THEN a.name END ASC NULLS LAST,
   CASE WHEN sqlc.arg(sort)::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
+  CASE WHEN sqlc.arg(sort)::text = 'columns_desc' THEN (SELECT count(*) FROM catalog_columns c WHERE c.asset_id = a.id) END DESC NULLS LAST,
   a.asset_key ASC
 LIMIT sqlc.arg(lim)::int OFFSET sqlc.arg(off)::int;
 
@@ -197,21 +211,34 @@ WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uu
        OR a.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
        OR EXISTS (SELECT 1 FROM unnest(a.tags) AS t WHERE t ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
-  AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
-  AND (sqlc.narg(asset_type)::text IS NULL OR a.asset_type = sqlc.narg(asset_type)::text)
-  AND (sqlc.narg(platform)::text IS NULL OR a.platform = sqlc.narg(platform)::text)
-  AND (sqlc.narg(service)::text IS NULL OR a.service_name = sqlc.narg(service)::text)
-  AND (sqlc.narg(database_name)::text IS NULL OR a.database_name = sqlc.narg(database_name)::text)
-  AND (sqlc.narg(schema_name)::text IS NULL OR a.schema_name = sqlc.narg(schema_name)::text)
-  AND (sqlc.narg(data_product)::text IS NULL OR a.meta->>'data_product' = sqlc.narg(data_product)::text)
-  AND (sqlc.narg(run_status)::text IS NULL OR a.latest_run_status = sqlc.narg(run_status)::text)
-  AND (sqlc.narg(tag)::text IS NULL OR sqlc.narg(tag)::text = ANY(a.tags)
+  AND (cardinality(sqlc.arg(domain_slugs)::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY(sqlc.arg(domain_slugs)::text[]))
+  AND (cardinality(sqlc.arg(asset_types)::text[]) = 0 OR lower(a.asset_type) = ANY(sqlc.arg(asset_types)::text[]))
+  AND (cardinality(sqlc.arg(platforms)::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY(sqlc.arg(platforms)::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY(sqlc.arg(platforms)::text[])))
+  AND (cardinality(sqlc.arg(services)::text[]) = 0 OR lower(a.service_name) = ANY(sqlc.arg(services)::text[]))
+  AND (cardinality(sqlc.arg(database_names)::text[]) = 0 OR lower(a.database_name) = ANY(sqlc.arg(database_names)::text[]))
+  AND (cardinality(sqlc.arg(schema_names)::text[]) = 0 OR lower(a.schema_name) = ANY(sqlc.arg(schema_names)::text[]))
+  AND (cardinality(sqlc.arg(data_products)::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY(sqlc.arg(data_products)::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY(sqlc.arg(data_products)::text[]) OR lower(dp.title) = ANY(sqlc.arg(data_products)::text[]))))
+  AND (cardinality(sqlc.arg(run_statuses)::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY(sqlc.arg(run_statuses)::text[]))
+  AND (cardinality(sqlc.arg(tags)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY(sqlc.arg(tags)::text[]))
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower(sqlc.narg(tag)::text) OR lower(t.slug) = lower(sqlc.narg(tag)::text))))
-  AND (sqlc.narg(certification)::text IS NULL OR a.certification_status = sqlc.narg(certification)::text)
+                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY(sqlc.arg(tags)::text[]) OR lower(t.slug) = ANY(sqlc.arg(tags)::text[]))))
+  AND (cardinality(sqlc.arg(certifications)::text[]) = 0 OR lower(a.certification_status) = ANY(sqlc.arg(certifications)::text[]))
+  AND (cardinality(sqlc.arg(tiers)::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY(sqlc.arg(tiers)::text[]))
+  AND (cardinality(sqlc.arg(owners)::text[]) = 0
+       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY(sqlc.arg(owners)::text[]))
+       OR ('unassigned' = ANY(sqlc.arg(owners)::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality(sqlc.arg(glossary_terms)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
+                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY(sqlc.arg(glossary_terms)::text[]) OR gt.id::text = ANY(sqlc.arg(glossary_terms)::text[]))))
   AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool)
   AND (sqlc.narg(has_policy)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = sqlc.narg(has_policy)::bool)
-  AND (sqlc.narg(policy_kind)::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper(sqlc.narg(policy_kind)::text)))
+  AND (cardinality(sqlc.arg(policy_kinds)::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = ANY(sqlc.arg(policy_kinds)::text[])))
   AND (sqlc.narg(is_secure)::bool IS NULL OR a.is_secure = sqlc.narg(is_secure)::bool);
 
 -- name: ListCatalogAssetsILike :many
@@ -238,25 +265,39 @@ WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uu
   AND (sqlc.narg(q)::text IS NULL OR a.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR a.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR a.asset_key ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
        OR EXISTS (SELECT 1 FROM unnest(a.tags) AS t WHERE t ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
-  AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
-  AND (sqlc.narg(asset_type)::text IS NULL OR a.asset_type = sqlc.narg(asset_type)::text)
-  AND (sqlc.narg(platform)::text IS NULL OR a.platform = sqlc.narg(platform)::text)
-  AND (sqlc.narg(service)::text IS NULL OR a.service_name = sqlc.narg(service)::text)
-  AND (sqlc.narg(database_name)::text IS NULL OR a.database_name = sqlc.narg(database_name)::text)
-  AND (sqlc.narg(schema_name)::text IS NULL OR a.schema_name = sqlc.narg(schema_name)::text)
-  AND (sqlc.narg(data_product)::text IS NULL OR a.meta->>'data_product' = sqlc.narg(data_product)::text)
-  AND (sqlc.narg(run_status)::text IS NULL OR a.latest_run_status = sqlc.narg(run_status)::text)
-  AND (sqlc.narg(tag)::text IS NULL OR sqlc.narg(tag)::text = ANY(a.tags)
+  AND (cardinality(sqlc.arg(domain_slugs)::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY(sqlc.arg(domain_slugs)::text[]))
+  AND (cardinality(sqlc.arg(asset_types)::text[]) = 0 OR lower(a.asset_type) = ANY(sqlc.arg(asset_types)::text[]))
+  AND (cardinality(sqlc.arg(platforms)::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY(sqlc.arg(platforms)::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY(sqlc.arg(platforms)::text[])))
+  AND (cardinality(sqlc.arg(services)::text[]) = 0 OR lower(a.service_name) = ANY(sqlc.arg(services)::text[]))
+  AND (cardinality(sqlc.arg(database_names)::text[]) = 0 OR lower(a.database_name) = ANY(sqlc.arg(database_names)::text[]))
+  AND (cardinality(sqlc.arg(schema_names)::text[]) = 0 OR lower(a.schema_name) = ANY(sqlc.arg(schema_names)::text[]))
+  AND (cardinality(sqlc.arg(data_products)::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY(sqlc.arg(data_products)::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY(sqlc.arg(data_products)::text[]) OR lower(dp.title) = ANY(sqlc.arg(data_products)::text[]))))
+  AND (cardinality(sqlc.arg(run_statuses)::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY(sqlc.arg(run_statuses)::text[]))
+  AND (cardinality(sqlc.arg(tags)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY(sqlc.arg(tags)::text[]))
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower(sqlc.narg(tag)::text) OR lower(t.slug) = lower(sqlc.narg(tag)::text))))
-  AND (sqlc.narg(certification)::text IS NULL OR a.certification_status = sqlc.narg(certification)::text)
+                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY(sqlc.arg(tags)::text[]) OR lower(t.slug) = ANY(sqlc.arg(tags)::text[]))))
+  AND (cardinality(sqlc.arg(certifications)::text[]) = 0 OR lower(a.certification_status) = ANY(sqlc.arg(certifications)::text[]))
+  AND (cardinality(sqlc.arg(tiers)::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY(sqlc.arg(tiers)::text[]))
+  AND (cardinality(sqlc.arg(owners)::text[]) = 0
+       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY(sqlc.arg(owners)::text[]))
+       OR ('unassigned' = ANY(sqlc.arg(owners)::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality(sqlc.arg(glossary_terms)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
+                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY(sqlc.arg(glossary_terms)::text[]) OR gt.id::text = ANY(sqlc.arg(glossary_terms)::text[]))))
   AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool)
   AND (sqlc.narg(has_policy)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = sqlc.narg(has_policy)::bool)
-  AND (sqlc.narg(policy_kind)::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper(sqlc.narg(policy_kind)::text)))
+  AND (cardinality(sqlc.arg(policy_kinds)::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = ANY(sqlc.arg(policy_kinds)::text[])))
   AND (sqlc.narg(is_secure)::bool IS NULL OR a.is_secure = sqlc.narg(is_secure)::bool)
 ORDER BY
   CASE WHEN sqlc.arg(sort)::text = 'name' THEN a.name END ASC NULLS LAST,
   CASE WHEN sqlc.arg(sort)::text = 'updated_at' THEN a.updated_at END DESC NULLS LAST,
+  CASE WHEN sqlc.arg(sort)::text = 'columns_desc' THEN (SELECT count(*) FROM catalog_columns c WHERE c.asset_id = a.id) END DESC NULLS LAST,
   a.asset_key ASC
 LIMIT sqlc.arg(lim)::int OFFSET sqlc.arg(off)::int;
 
@@ -268,21 +309,34 @@ WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uu
   AND (sqlc.narg(q)::text IS NULL OR a.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR a.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR a.asset_key ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
        OR EXISTS (SELECT 1 FROM unnest(a.tags) AS t WHERE t ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
-  AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
-  AND (sqlc.narg(asset_type)::text IS NULL OR a.asset_type = sqlc.narg(asset_type)::text)
-  AND (sqlc.narg(platform)::text IS NULL OR a.platform = sqlc.narg(platform)::text)
-  AND (sqlc.narg(service)::text IS NULL OR a.service_name = sqlc.narg(service)::text)
-  AND (sqlc.narg(database_name)::text IS NULL OR a.database_name = sqlc.narg(database_name)::text)
-  AND (sqlc.narg(schema_name)::text IS NULL OR a.schema_name = sqlc.narg(schema_name)::text)
-  AND (sqlc.narg(data_product)::text IS NULL OR a.meta->>'data_product' = sqlc.narg(data_product)::text)
-  AND (sqlc.narg(run_status)::text IS NULL OR a.latest_run_status = sqlc.narg(run_status)::text)
-  AND (sqlc.narg(tag)::text IS NULL OR sqlc.narg(tag)::text = ANY(a.tags)
+  AND (cardinality(sqlc.arg(domain_slugs)::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY(sqlc.arg(domain_slugs)::text[]))
+  AND (cardinality(sqlc.arg(asset_types)::text[]) = 0 OR lower(a.asset_type) = ANY(sqlc.arg(asset_types)::text[]))
+  AND (cardinality(sqlc.arg(platforms)::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY(sqlc.arg(platforms)::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY(sqlc.arg(platforms)::text[])))
+  AND (cardinality(sqlc.arg(services)::text[]) = 0 OR lower(a.service_name) = ANY(sqlc.arg(services)::text[]))
+  AND (cardinality(sqlc.arg(database_names)::text[]) = 0 OR lower(a.database_name) = ANY(sqlc.arg(database_names)::text[]))
+  AND (cardinality(sqlc.arg(schema_names)::text[]) = 0 OR lower(a.schema_name) = ANY(sqlc.arg(schema_names)::text[]))
+  AND (cardinality(sqlc.arg(data_products)::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY(sqlc.arg(data_products)::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY(sqlc.arg(data_products)::text[]) OR lower(dp.title) = ANY(sqlc.arg(data_products)::text[]))))
+  AND (cardinality(sqlc.arg(run_statuses)::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY(sqlc.arg(run_statuses)::text[]))
+  AND (cardinality(sqlc.arg(tags)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY(sqlc.arg(tags)::text[]))
        OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = lower(sqlc.narg(tag)::text) OR lower(t.slug) = lower(sqlc.narg(tag)::text))))
-  AND (sqlc.narg(certification)::text IS NULL OR a.certification_status = sqlc.narg(certification)::text)
+                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY(sqlc.arg(tags)::text[]) OR lower(t.slug) = ANY(sqlc.arg(tags)::text[]))))
+  AND (cardinality(sqlc.arg(certifications)::text[]) = 0 OR lower(a.certification_status) = ANY(sqlc.arg(certifications)::text[]))
+  AND (cardinality(sqlc.arg(tiers)::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY(sqlc.arg(tiers)::text[]))
+  AND (cardinality(sqlc.arg(owners)::text[]) = 0
+       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY(sqlc.arg(owners)::text[]))
+       OR ('unassigned' = ANY(sqlc.arg(owners)::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality(sqlc.arg(glossary_terms)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
+                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY(sqlc.arg(glossary_terms)::text[]) OR gt.id::text = ANY(sqlc.arg(glossary_terms)::text[]))))
   AND (sqlc.narg(pii)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = sqlc.narg(pii)::bool)
   AND (sqlc.narg(has_policy)::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id)) = sqlc.narg(has_policy)::bool)
-  AND (sqlc.narg(policy_kind)::text IS NULL OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = upper(sqlc.narg(policy_kind)::text)))
+  AND (cardinality(sqlc.arg(policy_kinds)::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies p WHERE p.asset_id = a.id AND upper(p.policy_kind) = ANY(sqlc.arg(policy_kinds)::text[])))
   AND (sqlc.narg(is_secure)::bool IS NULL OR a.is_secure = sqlc.narg(is_secure)::bool);
 
 -- name: GetCatalogAsset :one
@@ -737,3 +791,70 @@ SET edges_upserted = edges_upserted + @edges_inc::int,
     column_edges_upserted = column_edges_upserted + @column_edges_inc::int,
     summary = jsonb_set(COALESCE(summary, '{}'::jsonb), '{query_history}', @query_history::jsonb, true)
 WHERE run_id = @run_id;
+
+-- ============================================================
+-- Explore: Column-level search across RBAC-scoped catalog assets
+-- ============================================================
+
+-- name: SearchCatalogColumns :many
+SELECT c.id, c.name AS column_name, c.data_type, c.description AS column_description,
+       c.is_primary_key, c.is_foreign_key, c.is_masked,
+       a.id AS asset_id, a.asset_key, a.name AS asset_name, a.asset_type, a.platform,
+       a.service_name, a.database_name, a.schema_name,
+       d.slug AS domain_slug, d.name AS domain_name,
+       a.certification_status,
+       ou.display_name AS owner_name
+FROM catalog_columns c
+JOIN catalog_assets a ON a.id = c.asset_id
+LEFT JOIN domains d ON d.id = a.domain_id
+LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
+WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
+  AND (sqlc.narg(q)::text IS NULL OR c.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
+       OR c.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
+       OR a.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
+       OR a.asset_key ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%')
+  AND (cardinality(sqlc.arg(domain_slugs)::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY(sqlc.arg(domain_slugs)::text[]))
+  AND (cardinality(sqlc.arg(platforms)::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY(sqlc.arg(platforms)::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY(sqlc.arg(platforms)::text[])))
+  AND (cardinality(sqlc.arg(data_products)::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY(sqlc.arg(data_products)::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY(sqlc.arg(data_products)::text[]) OR lower(dp.title) = ANY(sqlc.arg(data_products)::text[]))))
+  AND (cardinality(sqlc.arg(owners)::text[]) = 0
+       OR COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY(sqlc.arg(owners)::text[])
+       OR ('unassigned' = ANY(sqlc.arg(owners)::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality(sqlc.arg(certifications)::text[]) = 0 OR lower(a.certification_status) = ANY(sqlc.arg(certifications)::text[]))
+  AND (cardinality(sqlc.arg(tags)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
+                  WHERE ta.asset_id = a.id AND (ta.column_name IS NULL OR lower(ta.column_name) = lower(c.name))
+                    AND (lower(t.fqn) = ANY(sqlc.arg(tags)::text[]) OR lower(t.slug) = ANY(sqlc.arg(tags)::text[]))))
+ORDER BY c.name ASC, a.asset_key ASC
+LIMIT sqlc.arg(lim)::int OFFSET sqlc.arg(off)::int;
+
+-- name: CountCatalogColumns :one
+SELECT count(*)::int AS total
+FROM catalog_columns c
+JOIN catalog_assets a ON a.id = c.asset_id
+LEFT JOIN domains d ON d.id = a.domain_id
+WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
+  AND (sqlc.narg(q)::text IS NULL OR c.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
+       OR c.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
+       OR a.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
+       OR a.asset_key ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%')
+  AND (cardinality(sqlc.arg(domain_slugs)::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY(sqlc.arg(domain_slugs)::text[]))
+  AND (cardinality(sqlc.arg(platforms)::text[]) = 0
+       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY(sqlc.arg(platforms)::text[])))
+       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY(sqlc.arg(platforms)::text[])))
+  AND (cardinality(sqlc.arg(data_products)::text[]) = 0
+       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY(sqlc.arg(data_products)::text[])
+       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY(sqlc.arg(data_products)::text[]) OR lower(dp.title) = ANY(sqlc.arg(data_products)::text[]))))
+  AND (cardinality(sqlc.arg(owners)::text[]) = 0
+       OR COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY(sqlc.arg(owners)::text[])
+       OR ('unassigned' = ANY(sqlc.arg(owners)::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+  AND (cardinality(sqlc.arg(certifications)::text[]) = 0 OR lower(a.certification_status) = ANY(sqlc.arg(certifications)::text[]))
+  AND (cardinality(sqlc.arg(tags)::text[]) = 0
+       OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
+                  WHERE ta.asset_id = a.id AND (ta.column_name IS NULL OR lower(ta.column_name) = lower(c.name))
+                    AND (lower(t.fqn) = ANY(sqlc.arg(tags)::text[]) OR lower(t.slug) = ANY(sqlc.arg(tags)::text[]))));

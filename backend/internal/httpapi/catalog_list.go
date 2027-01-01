@@ -95,6 +95,32 @@ type catalogAssetItem struct {
 	PolicyCount         int      `json:"policy_count"`
 }
 
+func parseCSVParam(raw string, upper bool) []string {
+	if strings.TrimSpace(raw) == "" {
+		return []string{}
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[string]struct{}, len(parts))
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		v := strings.TrimSpace(p)
+		if v == "" {
+			continue
+		}
+		if upper {
+			v = strings.ToUpper(v)
+		} else {
+			v = strings.ToLower(v)
+		}
+		if _, ok := seen[v]; ok {
+			continue
+		}
+		seen[v] = struct{}{}
+		out = append(out, v)
+	}
+	return out
+}
+
 func toListParams(r *http.Request, scope catalogScope) (sqlcdb.ListCatalogAssetsParams, sqlcdb.ListCatalogAssetsILikeParams, int, int, error) {
 	q := r.URL.Query()
 	lim := defaultListLimit
@@ -118,19 +144,13 @@ func toListParams(r *http.Request, scope catalogScope) (sqlcdb.ListCatalogAssets
 	}
 	sortBy := q.Get("sort")
 	switch sortBy {
-	case "", "asset_key":
+	case "", "asset_key", "relevance":
 		sortBy = "asset_key"
-	case "name", "updated_at":
+	case "name", "updated_at", "columns_desc":
 	default:
 		return sqlcdb.ListCatalogAssetsParams{}, sqlcdb.ListCatalogAssetsILikeParams{}, 0, 0, errors.New("invalid sort")
 	}
-	text := func(key string) pgtype.Text {
-		v := strings.TrimSpace(q.Get(key))
-		if key == "q" {
-			v = strings.Join(strings.Fields(v), " ")
-		}
-		return pgtype.Text{String: v, Valid: v != ""}
-	}
+	qText := strings.Join(strings.Fields(strings.TrimSpace(q.Get("q"))), " ")
 	parseBoolParam := func(key string) pgtype.Bool {
 		if v := strings.ToLower(strings.TrimSpace(q.Get(key))); v == "true" || v == "false" {
 			return pgtype.Bool{Bool: v == "true", Valid: true}
@@ -138,26 +158,29 @@ func toListParams(r *http.Request, scope catalogScope) (sqlcdb.ListCatalogAssets
 		return pgtype.Bool{}
 	}
 	base := sqlcdb.ListCatalogAssetsParams{
-		IncludeAll:    scope.includeAll,
-		DomainIds:     scope.domainIDs,
-		Q:             text("q"),
-		DomainSlug:    text("domain"),
-		AssetType:     text("asset_type"),
-		Platform:      text("platform"),
-		Service:       pgtype.Text{String: strings.ToLower(strings.TrimSpace(q.Get("service"))), Valid: strings.TrimSpace(q.Get("service")) != ""},
-		DatabaseName:  text("database"),
-		SchemaName:    text("schema"),
-		DataProduct:   text("data_product"),
-		RunStatus:     text("run_status"),
-		Tag:           text("tag"),
-		Certification: text("certification"),
-		Pii:           parseBoolParam("pii"),
-		HasPolicy:     parseBoolParam("has_policy"),
-		PolicyKind:    text("policy_kind"),
-		IsSecure:      parseBoolParam("is_secure"),
-		Sort:          sortBy,
-		Lim:           int32(lim),
-		Off:           int32(off),
+		IncludeAll:     scope.includeAll,
+		DomainIds:      scope.domainIDs,
+		Q:              pgtype.Text{String: qText, Valid: qText != ""},
+		DomainSlugs:    parseCSVParam(q.Get("domain"), false),
+		AssetTypes:     parseCSVParam(q.Get("asset_type"), false),
+		Platforms:      parseCSVParam(q.Get("platform"), false),
+		Services:       parseCSVParam(q.Get("service"), false),
+		DatabaseNames:  parseCSVParam(q.Get("database"), false),
+		SchemaNames:    parseCSVParam(q.Get("schema"), false),
+		DataProducts:   parseCSVParam(q.Get("data_product"), false),
+		RunStatuses:    parseCSVParam(q.Get("run_status"), false),
+		Tags:           parseCSVParam(q.Get("tag"), false),
+		Certifications: parseCSVParam(q.Get("certification"), false),
+		Tiers:          parseCSVParam(q.Get("tier"), false),
+		Owners:         parseCSVParam(q.Get("owner"), false),
+		GlossaryTerms:  parseCSVParam(q.Get("glossary_term"), false),
+		Pii:            parseBoolParam("pii"),
+		HasPolicy:      parseBoolParam("has_policy"),
+		PolicyKinds:    parseCSVParam(q.Get("policy_kind"), true),
+		IsSecure:       parseBoolParam("is_secure"),
+		Sort:           sortBy,
+		Lim:            int32(lim),
+		Off:            int32(off),
 	}
 	return base, sqlcdb.ListCatalogAssetsILikeParams(base), lim, off, nil
 }
@@ -200,10 +223,11 @@ func (s *Server) listCatalogAssets(ctx context.Context, p sqlcdb.ListCatalogAsse
 	rows, err := s.pool.Queries.ListCatalogAssets(ctx, p)
 	if err == nil {
 		total, cerr := s.pool.Queries.CountCatalogAssets(ctx, sqlcdb.CountCatalogAssetsParams{
-			IncludeAll: p.IncludeAll, DomainIds: p.DomainIds, Q: p.Q, DomainSlug: p.DomainSlug,
-			AssetType: p.AssetType, Platform: p.Platform, Service: p.Service, DatabaseName: p.DatabaseName,
-			SchemaName: p.SchemaName, DataProduct: p.DataProduct, RunStatus: p.RunStatus, Tag: p.Tag,
-			Certification: p.Certification, Pii: p.Pii, HasPolicy: p.HasPolicy, PolicyKind: p.PolicyKind, IsSecure: p.IsSecure,
+			IncludeAll: p.IncludeAll, DomainIds: p.DomainIds, Q: p.Q, DomainSlugs: p.DomainSlugs,
+			AssetTypes: p.AssetTypes, Platforms: p.Platforms, Services: p.Services, DatabaseNames: p.DatabaseNames,
+			SchemaNames: p.SchemaNames, DataProducts: p.DataProducts, RunStatuses: p.RunStatuses, Tags: p.Tags,
+			Certifications: p.Certifications, Tiers: p.Tiers, Owners: p.Owners, GlossaryTerms: p.GlossaryTerms,
+			Pii: p.Pii, HasPolicy: p.HasPolicy, PolicyKinds: p.PolicyKinds, IsSecure: p.IsSecure,
 		})
 		if cerr != nil {
 			return nil, 0, false, cerr
@@ -217,10 +241,11 @@ func (s *Server) listCatalogAssets(ctx context.Context, p sqlcdb.ListCatalogAsse
 		return nil, 0, true, err
 	}
 	total, err := s.pool.Queries.CountCatalogAssetsILike(ctx, sqlcdb.CountCatalogAssetsILikeParams{
-		IncludeAll: ip.IncludeAll, DomainIds: ip.DomainIds, Q: ip.Q, DomainSlug: ip.DomainSlug,
-		AssetType: ip.AssetType, Platform: ip.Platform, Service: ip.Service, DatabaseName: ip.DatabaseName,
-		SchemaName: ip.SchemaName, DataProduct: ip.DataProduct, RunStatus: ip.RunStatus, Tag: ip.Tag,
-		Certification: ip.Certification, Pii: ip.Pii, HasPolicy: ip.HasPolicy, PolicyKind: ip.PolicyKind, IsSecure: ip.IsSecure,
+		IncludeAll: ip.IncludeAll, DomainIds: ip.DomainIds, Q: ip.Q, DomainSlugs: ip.DomainSlugs,
+		AssetTypes: ip.AssetTypes, Platforms: ip.Platforms, Services: ip.Services, DatabaseNames: ip.DatabaseNames,
+		SchemaNames: ip.SchemaNames, DataProducts: ip.DataProducts, RunStatuses: ip.RunStatuses, Tags: ip.Tags,
+		Certifications: ip.Certifications, Tiers: ip.Tiers, Owners: ip.Owners, GlossaryTerms: ip.GlossaryTerms,
+		Pii: ip.Pii, HasPolicy: ip.HasPolicy, PolicyKinds: ip.PolicyKinds, IsSecure: ip.IsSecure,
 	})
 	if err != nil {
 		return nil, 0, true, err
