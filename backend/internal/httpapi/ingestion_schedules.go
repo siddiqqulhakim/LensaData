@@ -300,8 +300,8 @@ func (s *Server) handleCreateIngestionSchedule(w http.ResponseWriter, r *http.Re
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load service")
 		return
 	}
-	if svc.Platform != "snowflake" {
-		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Scheduled ingestion is currently supported for Snowflake services only")
+	if svc.Platform != "snowflake" && svc.Platform != "powerbi" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Scheduled ingestion is supported for Snowflake and Power BI services")
 		return
 	}
 
@@ -507,15 +507,19 @@ func (s *Server) handleTriggerIngestionSchedule(w http.ResponseWriter, r *http.R
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load service")
 		return
 	}
-	if svc.Platform != "snowflake" {
-		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Scheduled ingestion is only supported for Snowflake services")
+	if svc.Platform != "snowflake" && svc.Platform != "powerbi" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Scheduled ingestion is supported for Snowflake and Power BI services")
 		return
 	}
 	if !svc.IsEnabled {
 		WriteError(w, r, http.StatusConflict, "conflict", "Service is disabled")
 		return
 	}
-	if s.snowflakeRunEnqueue == nil {
+	if svc.Platform == "snowflake" && s.snowflakeRunEnqueue == nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
+		return
+	}
+	if svc.Platform == "powerbi" && s.powerbiRunEnqueue == nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
 		return
 	}
@@ -538,14 +542,18 @@ func (s *Server) handleTriggerIngestionSchedule(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	runID := "sf-" + uuid.NewString()
+	runPrefix := "sf-"
+	if svc.Platform == "powerbi" {
+		runPrefix = "pbi-"
+	}
+	runID := runPrefix + uuid.NewString()
 	summaryJSON, _ := json.Marshal(map[string]any{
 		"trigger":       "schedule_manual",
 		"schedule_id":   uuidString(sched.ID),
 		"schedule_name": sched.Name,
 	})
 	if _, cerr := q.CreateScheduledServiceIngestionRun(ctx, sqlcdb.CreateScheduledServiceIngestionRunParams{
-		SourceType:  "snowflake",
+		SourceType:  svc.Platform,
 		RunID:       runID,
 		Producer:    "lensadata-ui",
 		Status:      "running",
@@ -560,16 +568,35 @@ func (s *Server) handleTriggerIngestionSchedule(w http.ResponseWriter, r *http.R
 
 	var cfg map[string]any
 	_ = json.Unmarshal(svc.ConnectionConfig, &cfg)
-	s.attachLineageWatermarks(ctx, svc.ID, cfg)
-	args := jobs.SnowflakeIngestArgs{
-		RunID:       runID,
-		ServiceID:   uuidString(svc.ID),
-		ServiceName: svc.Name,
-		Config:      cfg,
-		SecretsEnc:  base64.StdEncoding.EncodeToString(s.loadSecrets(ctx, svc.ID)),
-		Fresh:       false,
+	var jobID int64
+	var jerr error
+	if svc.Platform == "powerbi" {
+		targetName := ""
+		if svc.TargetServiceName.Valid {
+			targetName = svc.TargetServiceName.String
+		}
+		args := jobs.PowerbiIngestArgs{
+			RunID:             runID,
+			ServiceID:         uuidString(svc.ID),
+			ServiceName:       svc.Name,
+			TargetServiceName: targetName,
+			Config:            cfg,
+			SecretsEnc:        base64.StdEncoding.EncodeToString(s.loadSecrets(ctx, svc.ID)),
+			Fresh:             false,
+		}
+		jobID, jerr = s.powerbiRunEnqueue(ctx, tx, args)
+	} else {
+		s.attachLineageWatermarks(ctx, svc.ID, cfg)
+		args := jobs.SnowflakeIngestArgs{
+			RunID:       runID,
+			ServiceID:   uuidString(svc.ID),
+			ServiceName: svc.Name,
+			Config:      cfg,
+			SecretsEnc:  base64.StdEncoding.EncodeToString(s.loadSecrets(ctx, svc.ID)),
+			Fresh:       false,
+		}
+		jobID, jerr = s.snowflakeRunEnqueue(ctx, tx, args)
 	}
-	jobID, jerr := s.snowflakeRunEnqueue(ctx, tx, args)
 	if jerr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to enqueue ingestion job")
 		return

@@ -15,6 +15,7 @@ import {
   formFromService,
   type ServiceFormState,
 } from '@/components/ingestion/service-editor/service-form-types'
+import { PowerbiConfigSections } from '@/components/ingestion/service-editor/powerbi-config-sections'
 import { SnowflakeConfigSections } from '@/components/ingestion/service-editor/snowflake-config-sections'
 import { TestResultPanel } from '@/components/ingestion/service-editor/test-result-panel'
 
@@ -67,12 +68,13 @@ export function ServiceEditorDrawer({
 
   const save = useMutation({
     mutationFn: async () => {
+      const hasTargetSupport = form.platform === 'dbt' || form.platform === 'powerbi'
       const payload: ServiceCreate = {
         name: form.name.trim().toLowerCase(),
         display_name: form.display_name.trim() || form.name.trim().toLowerCase(),
         platform: form.platform,
         description: form.description.trim(),
-        target_service_id: form.platform === 'dbt' && form.target_service_id ? form.target_service_id : null,
+        target_service_id: hasTargetSupport && form.target_service_id ? form.target_service_id : null,
         connection_config: buildConnectionConfig(form),
         credentials: buildCredentials(form),
         is_enabled: form.is_enabled,
@@ -86,7 +88,7 @@ export function ServiceEditorDrawer({
           credentials: buildCredentials(form),
           is_enabled: payload.is_enabled,
         }
-        if (form.platform === 'dbt') {
+        if (hasTargetSupport) {
           if (form.target_service_id) patch.target_service_id = form.target_service_id
           else patch.clear_target_service_id = true
         }
@@ -125,15 +127,15 @@ export function ServiceEditorDrawer({
   })
 
   const warehouseOptions = useMemo(
-    () => services.filter((s) => s.platform !== 'dbt' && s.id !== editing?.id),
+    () => services.filter((s) => s.platform !== 'dbt' && s.platform !== 'powerbi' && s.id !== editing?.id),
     [services, editing],
   )
   const targetOptions = useMemo(
     () => [
-      { value: '', label: 'None (standalone dbt service)' },
+      { value: '', label: form.platform === 'powerbi' ? 'None (auto-prefix by datasource platform)' : 'None (standalone dbt service)' },
       ...warehouseOptions.map((s) => ({ value: s.id, label: s.display_name, description: s.name, badge: s.platform })),
     ],
-    [warehouseOptions],
+    [warehouseOptions, form.platform],
   )
 
   if (!open) return null
@@ -174,8 +176,8 @@ export function ServiceEditorDrawer({
           {step === 'pick' ? (
             <div className="space-y-3">
               <p className="text-sm text-slate-500">Choose a connector type.</p>
-              <div className="grid grid-cols-2 gap-3">
-                {(['snowflake', 'dbt'] as const).map((p) => (
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                {(['snowflake', 'powerbi', 'dbt'] as const).map((p) => (
                   <button
                     key={p}
                     type="button"
@@ -183,8 +185,8 @@ export function ServiceEditorDrawer({
                       setForm((f) => ({
                         ...f,
                         platform: p,
-                        name: p === 'snowflake' ? '' : 'dbt_analytics',
-                        display_name: p === 'snowflake' ? '' : 'dbt Analytics',
+                        name: p === 'snowflake' ? '' : p === 'powerbi' ? 'powerbi_prod' : 'dbt_analytics',
+                        display_name: p === 'snowflake' ? '' : p === 'powerbi' ? 'Power BI Production' : 'dbt Analytics',
                       }))
                       setStep('form')
                     }}
@@ -192,12 +194,16 @@ export function ServiceEditorDrawer({
                   >
                     <div className="flex items-center gap-2">
                       <PlatformIcon platform={p} className="h-4 w-4" />
-                      <span className="font-semibold">{p === 'snowflake' ? 'Snowflake' : 'dbt'}</span>
+                      <span className="font-semibold">
+                        {p === 'snowflake' ? 'Snowflake' : p === 'powerbi' ? 'Power BI' : 'dbt'}
+                      </span>
                     </div>
                     <span className="text-xs text-slate-500">
                       {p === 'snowflake'
                         ? 'Physical metadata: tables, views, columns, PK/FK, DDL, object tags'
-                        : 'dbt artifacts (manifest/catalog/run_results) uploaded from the UI'}
+                        : p === 'powerbi'
+                          ? 'BI metadata: workspaces, semantic models, reports, dashboards, DAX & lineage'
+                          : 'dbt artifacts (manifest/catalog/run_results) uploaded from the UI'}
                     </span>
                   </button>
                 ))}
@@ -223,7 +229,13 @@ export function ServiceEditorDrawer({
                       value={form.name}
                       disabled={Boolean(editing)}
                       onChange={(e) => set('name', e.target.value.toLowerCase())}
-                      placeholder={form.platform === 'snowflake' ? 'snowflake_prod' : 'dbt_analytics'}
+                      placeholder={
+                        form.platform === 'snowflake'
+                          ? 'snowflake_prod'
+                          : form.platform === 'powerbi'
+                            ? 'powerbi_prod'
+                            : 'dbt_analytics'
+                      }
                       className="font-mono text-xs"
                     />
                   </Field>
@@ -246,6 +258,23 @@ export function ServiceEditorDrawer({
                     setForm={setForm}
                     isEditing={Boolean(editing)}
                     credStatus={credStatus}
+                  />
+                  {testResult && (
+                    <TestResultPanel
+                      key={`${testResult.ok}-${testResult.message}-${testResult.logs?.length ?? 0}`}
+                      result={testResult}
+                      defaultShowLogs={!testResult.ok}
+                    />
+                  )}
+                </>
+              ) : form.platform === 'powerbi' ? (
+                <>
+                  <PowerbiConfigSections
+                    form={form}
+                    set={set}
+                    isEditing={Boolean(editing)}
+                    credStatus={credStatus}
+                    targetOptions={targetOptions}
                   />
                   {testResult && (
                     <TestResultPanel
@@ -292,6 +321,20 @@ export function ServiceEditorDrawer({
                   type="button"
                   variant="outline"
                   disabled={testConn.isPending || !form.name.trim() || !form.account.trim() || !form.username.trim()}
+                  onClick={() => testConn.mutate()}
+                >
+                  <Plug className="h-4 w-4" /> {testConn.isPending ? 'Testing…' : 'Test Connection'}
+                </Button>
+              )}
+              {form.platform === 'powerbi' && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={
+                    testConn.isPending ||
+                    !form.name.trim() ||
+                    (!form.use_env_credentials && (!form.tenant_id.trim() || !form.client_id.trim()))
+                  }
                   onClick={() => testConn.mutate()}
                 >
                   <Plug className="h-4 w-4" /> {testConn.isPending ? 'Testing…' : 'Test Connection'}

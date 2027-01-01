@@ -14,9 +14,11 @@ import (
 const claimDueIngestionSchedules = `-- name: ClaimDueIngestionSchedules :many
 SELECT sch.id, sch.service_id, sch.name, sch.cron_expr, sch.timezone, sch.next_run_at,
        s.name AS service_name, s.platform AS service_platform, s.is_enabled AS service_is_enabled,
+       ts.name AS target_service_name,
        s.connection_config, s.secrets_enc, s.query_history_watermark, s.access_history_watermark
 FROM ingestion_schedules sch
 JOIN services s ON s.id = sch.service_id
+LEFT JOIN services ts ON ts.id = s.target_service_id
 WHERE sch.is_enabled = true
   AND sch.next_run_at IS NOT NULL
   AND sch.next_run_at <= $1::timestamptz
@@ -40,6 +42,7 @@ type ClaimDueIngestionSchedulesRow struct {
 	ServiceName            string             `json:"service_name"`
 	ServicePlatform        string             `json:"service_platform"`
 	ServiceIsEnabled       bool               `json:"service_is_enabled"`
+	TargetServiceName      pgtype.Text        `json:"target_service_name"`
 	ConnectionConfig       []byte             `json:"connection_config"`
 	SecretsEnc             []byte             `json:"secrets_enc"`
 	QueryHistoryWatermark  pgtype.Timestamptz `json:"query_history_watermark"`
@@ -65,6 +68,7 @@ func (q *Queries) ClaimDueIngestionSchedules(ctx context.Context, arg ClaimDueIn
 			&i.ServiceName,
 			&i.ServicePlatform,
 			&i.ServiceIsEnabled,
+			&i.TargetServiceName,
 			&i.ConnectionConfig,
 			&i.SecretsEnc,
 			&i.QueryHistoryWatermark,

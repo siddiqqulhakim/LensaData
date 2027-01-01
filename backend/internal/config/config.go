@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"time"
@@ -39,6 +40,11 @@ type Config struct {
 	OIDCNameClaim      string
 	OIDCGroupsClaim    string
 	OIDCAllowedDomains []string
+
+	// Power BI Service Principal env defaults (optional; falls back to Entra ID OIDC vars)
+	PowerBITenantID     string
+	PowerBIClientID     string
+	PowerBIClientSecret string
 }
 
 // Load reads and validates configuration from the environment.
@@ -71,6 +77,9 @@ func Load() (*Config, error) {
 		OIDCNameClaim:         strings.TrimSpace(envOr("OIDC_NAME_CLAIM", "name")),
 		OIDCGroupsClaim:       strings.TrimSpace(os.Getenv("OIDC_GROUPS_CLAIM")),
 		OIDCAllowedDomains:    parseCSV(os.Getenv("OIDC_ALLOWED_DOMAINS")),
+		PowerBITenantID:       strings.TrimSpace(os.Getenv("POWERBI_TENANT_ID")),
+		PowerBIClientID:       strings.TrimSpace(os.Getenv("POWERBI_CLIENT_ID")),
+		PowerBIClientSecret:   strings.TrimSpace(os.Getenv("POWERBI_CLIENT_SECRET")),
 	}
 
 	ttlHours := envOr("SESSION_TTL_HOURS", "24")
@@ -215,6 +224,24 @@ func (c *Config) ProviderDisplayName() string {
 		return s
 	}
 	return "Snowflake SSO"
+}
+
+var entraTenantRe = regexp.MustCompile(`login\.microsoftonline\.com/([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})`)
+
+// EffectivePowerBIEnvCredentials resolves optional server-side Entra ID
+// credentials for Power BI ingestion. Explicit POWERBI_* variables take
+// precedence; otherwise Entra ID OIDC_* variables are used when present.
+func (c *Config) EffectivePowerBIEnvCredentials() (tenantID, clientID, clientSecret, source string) {
+	if c == nil {
+		return "", "", "", "none"
+	}
+	if c.PowerBITenantID != "" && c.PowerBIClientID != "" && c.PowerBIClientSecret != "" {
+		return c.PowerBITenantID, c.PowerBIClientID, c.PowerBIClientSecret, "powerbi_env"
+	}
+	if m := entraTenantRe.FindStringSubmatch(c.OIDCIssuer); len(m) == 2 && c.OIDCClientID != "" && c.OIDCClientSecret != "" {
+		return m[1], c.OIDCClientID, c.OIDCClientSecret, "oidc_env"
+	}
+	return "", "", "", "none"
 }
 
 func validateHTTPURL(name, raw string) error {

@@ -42,7 +42,7 @@ func (a *AuditWriter) AppendRunLog(ctx context.Context, runID, level, logger, me
 // ProcessEvent handles a validated ingestion event in one transaction:
 //   - always records audit_logs
 //   - when dbt != nil, upserts catalog assets/columns/edges/column-edges and the ingestion run
-func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, runID, producer, eventType string) (string, int, int, int, int, error) {
+func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, powerbi *catalog.PowerbiFacet, runID, producer, eventType string) (string, int, int, int, int, error) {
 	tx, err := a.pool.Begin(ctx)
 	if err != nil {
 		return "", 0, 0, 0, 0, fmt.Errorf("begin tx: %w", err)
@@ -64,6 +64,16 @@ func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, paylo
 	assets, edges, colEdges, stale := 0, 0, 0, 0
 	if snowflake != nil {
 		res, err := catalog.IngestSnowflakeBatch(ctx, tx, runID, producer, eventType, *snowflake)
+		if err != nil {
+			return "", 0, 0, 0, 0, err
+		}
+		assets += res.AssetsUpserted
+		edges += res.EdgesUpserted
+		colEdges += res.ColumnEdgesUpserted
+		stale += res.AssetsStale
+	}
+	if powerbi != nil {
+		res, err := catalog.IngestPowerbiBatch(ctx, tx, runID, producer, eventType, *powerbi)
 		if err != nil {
 			return "", 0, 0, 0, 0, err
 		}

@@ -48,7 +48,7 @@ export default function IngestionPage() {
 
   const serviceList = services.data?.services ?? []
   const scheduleList = schedules.data?.schedules ?? []
-  const hasSnowflakeService = serviceList.some((s) => s.platform === 'snowflake')
+  const hasSchedulableService = serviceList.some((s) => s.platform === 'snowflake' || s.platform === 'powerbi')
 
   const refreshAll = useCallback(() => {
     void queryClient.invalidateQueries({ queryKey: ['services'] })
@@ -92,7 +92,7 @@ export default function IngestionPage() {
         </div>
         <div className="flex items-center gap-2">
           {canManage && tab === 'schedules' && (
-            <Button disabled={!hasSnowflakeService} onClick={() => openAddSchedule()}>
+            <Button disabled={!hasSchedulableService} onClick={() => openAddSchedule()}>
               <CalendarClock className="h-4 w-4" /> Add Schedule
             </Button>
           )}

@@ -81,6 +81,9 @@
         },
         "lensadata_snowflake": {
           "$ref": "#/$defs/lensadata_snowflake"
+        },
+        "lensadata_powerbi": {
+          "$ref": "#/$defs/lensadata_powerbi"
         }
       },
       "description": "Free-form producer-specific metadata. The optional lensadata_dbt facet carries structured dbt catalog data."
@@ -1550,6 +1553,269 @@
             "snowflake_get_lineage",
             "snowflake_access_history"
           ]
+        }
+      }
+    },
+    "powerbi_scope": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "workspaces": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "powerbi_column": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "ordinal_position": {
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "data_type": {
+          "type": "string"
+        },
+        "description": {
+          "type": "string"
+        },
+        "meta": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "powerbi_asset": {
+      "type": "object",
+      "required": [
+        "asset_key",
+        "workspace_slug",
+        "schema",
+        "name",
+        "asset_type"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "workspace_id": {
+          "type": "string"
+        },
+        "workspace_name": {
+          "type": "string"
+        },
+        "workspace_slug": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1
+        },
+        "display_name": {
+          "type": "string"
+        },
+        "object_id": {
+          "type": "string"
+        },
+        "asset_type": {
+          "type": "string",
+          "enum": [
+            "dataset",
+            "report",
+            "dashboard",
+            "dataflow"
+          ]
+        },
+        "description": {
+          "type": "string"
+        },
+        "web_url": {
+          "type": "string"
+        },
+        "endorsement": {
+          "type": "string"
+        },
+        "sensitivity_label": {
+          "type": "string"
+        },
+        "configured_by": {
+          "type": "string"
+        },
+        "created_at": {
+          "type": "string"
+        },
+        "modified_at": {
+          "type": "string"
+        },
+        "ddl": {
+          "type": "string"
+        },
+        "columns": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/powerbi_column"
+          }
+        },
+        "tags": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "meta": {
+          "type": "object",
+          "additionalProperties": true
+        }
+      }
+    },
+    "powerbi_edge": {
+      "type": "object",
+      "required": [
+        "source_asset_key",
+        "target_asset_key"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "target_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "source_platform": {
+          "type": "string"
+        },
+        "edge_source": {
+          "type": "string",
+          "enum": [
+            "powerbi_lineage",
+            "powerbi_datasource"
+          ]
+        }
+      }
+    },
+    "powerbi_column_edge": {
+      "type": "object",
+      "required": [
+        "source_asset_key",
+        "source_column",
+        "target_asset_key",
+        "target_column"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "source_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "source_column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "target_asset_key": {
+          "$ref": "#/$defs/asset_key_pattern"
+        },
+        "target_column": {
+          "type": "string",
+          "minLength": 1
+        },
+        "transform": {
+          "type": "string",
+          "enum": [
+            "Direct",
+            "Derived",
+            "SQL",
+            "Native"
+          ]
+        },
+        "edge_source": {
+          "type": "string",
+          "enum": [
+            "powerbi_lineage",
+            "powerbi_datasource"
+          ]
+        }
+      }
+    },
+    "lensadata_powerbi": {
+      "type": "object",
+      "description": "A batch of Microsoft Power BI metadata assets (datasets/semantic models, reports, dashboards, dataflows) and lineage edges.",
+      "required": [
+        "batch_index",
+        "batch_total",
+        "is_final",
+        "service_id",
+        "assets"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "batch_index": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "batch_total": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "is_final": {
+          "type": "boolean"
+        },
+        "finalize": {
+          "type": "boolean"
+        },
+        "service_id": {
+          "type": "string",
+          "minLength": 1
+        },
+        "service_name": {
+          "type": "string"
+        },
+        "scope": {
+          "$ref": "#/$defs/powerbi_scope"
+        },
+        "assets": {
+          "type": "array",
+          "maxItems": 500,
+          "items": {
+            "$ref": "#/$defs/powerbi_asset"
+          }
+        },
+        "edges": {
+          "type": "array",
+          "maxItems": 2000,
+          "items": {
+            "$ref": "#/$defs/powerbi_edge"
+          }
+        },
+        "column_edges": {
+          "type": "array",
+          "maxItems": 5000,
+          "items": {
+            "$ref": "#/$defs/powerbi_column_edge"
+          }
+        },
+        "warnings": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
         }
       }
     }

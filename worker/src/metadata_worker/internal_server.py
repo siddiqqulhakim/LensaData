@@ -31,6 +31,7 @@ from typing import Any
 
 from .main import run_ingest_dbt
 from .main import self_check
+from .powerbi import PowerBIConfigError, run_ingest_powerbi, test_connection as test_powerbi_connection
 from .snowflake_checkpoint import load_state
 from .snowflake_extractor import SnowflakeConfigError, run_ingest_snowflake, test_connection
 
@@ -108,6 +109,41 @@ def _run_snowflake_task(run_id: str, payload: dict[str, Any], api_url: str, toke
                      warnings=[], finished_at=time.time())
 
 
+def _run_powerbi_task(run_id: str, payload: dict[str, Any], api_url: str, token: str, validator) -> None:
+    def on_progress(prog: dict[str, Any]) -> None:
+        _update_task(run_id, progress=prog)
+
+    try:
+        code, summary = run_ingest_powerbi(
+            payload, api_url, token, validator=validator, progress_cb=on_progress,
+        )
+        warnings = list(summary.get("warnings") or [])
+        if code != 0:
+            err = str(summary.get("error") or "one or more chunks failed")
+            _update_task(
+                run_id, active=False, status="failed", error=err,
+                summary={"assets": summary.get("assets", 0), "edges": summary.get("edges", 0),
+                         "column_edges": summary.get("column_edges", 0), "warnings": warnings},
+                warnings=warnings,
+                finished_at=time.time(),
+            )
+        else:
+            _update_task(
+                run_id, active=False, status="completed", error="",
+                summary={"ok": True, "assets": summary.get("assets", 0), "edges": summary.get("edges", 0),
+                         "column_edges": summary.get("column_edges", 0), "warnings": warnings},
+                warnings=warnings,
+                finished_at=time.time(),
+            )
+    except PowerBIConfigError as exc:
+        logger.error("powerbi_ingest_config_error", extra={"error": str(exc)})
+        _update_task(run_id, active=False, status="failed", error=str(exc), warnings=[], finished_at=time.time())
+    except Exception as exc:  # noqa: BLE001
+        logger.error("powerbi_ingest_failed", extra={"error": str(exc)})
+        _update_task(run_id, active=False, status="failed", error=f"{type(exc).__name__}: {exc}",
+                     warnings=[], finished_at=time.time())
+
+
 def _is_allowed_dbt_dir(target_dir: str) -> bool:
     """Confine dbt ingestion paths under configured upload/artifacts root directories."""
     real_target = os.path.realpath(target_dir)
@@ -162,7 +198,13 @@ class _Handler(BaseHTTPRequestHandler):
         self._send(404, {"error": "not_found"})
 
     def do_POST(self) -> None:  # noqa: N802
-        if self.path not in ("/internal/ingest-dbt", "/internal/test-snowflake", "/internal/ingest-snowflake"):
+        if self.path not in (
+            "/internal/ingest-dbt",
+            "/internal/test-snowflake",
+            "/internal/ingest-snowflake",
+            "/internal/test-powerbi",
+            "/internal/ingest-powerbi",
+        ):
             self._send(404, {"error": "not_found"})
             return
         if not self._authorized():
@@ -186,6 +228,12 @@ class _Handler(BaseHTTPRequestHandler):
             return
         if self.path == "/internal/ingest-snowflake":
             self._handle_ingest_snowflake(payload)
+            return
+        if self.path == "/internal/test-powerbi":
+            self._handle_test_powerbi(payload)
+            return
+        if self.path == "/internal/ingest-powerbi":
+            self._handle_ingest_powerbi(payload)
             return
         run_id = str(payload.get("run_id") or "").strip()
         target_dir = str(payload.get("dir") or "").strip()
@@ -281,6 +329,67 @@ class _Handler(BaseHTTPRequestHandler):
         thread = threading.Thread(
             target=_run_snowflake_task, args=(run_id, payload, api_url, token, validator),
             name=f"snowflake-run-{run_id[:16]}", daemon=True,
+        )
+        thread.start()
+        self._send(202, {"ok": True, "run_id": run_id, "status": "accepted"})
+
+    def _handle_test_powerbi(self, payload: dict[str, Any]) -> None:
+        from . import runlog
+
+        cfg = payload.get("connection_config") or {}
+        if not isinstance(cfg, dict):
+            self._send(422, {"ok": False, "message": "connection_config must be an object", "capabilities": {}})
+            return
+        test_run_id = f"test-pbi-{uuid.uuid4()}"
+        with runlog.session(test_run_id):
+            runlog.record(test_run_id, "info", "powerbi_test_started", name="metadata_worker.internal", extra={
+                "tenant_id": str(cfg.get("tenant_id") or ""),
+                "client_id": str(cfg.get("client_id") or ""),
+                "api_mode": str(cfg.get("api_mode") or "auto"),
+            })
+            try:
+                res = test_powerbi_connection(cfg)
+            except PowerBIConfigError as exc:
+                runlog.record(test_run_id, "warning", "powerbi_test_failed", name="metadata_worker.internal", extra={"error": str(exc)})
+                res = {"ok": False, "message": str(exc), "capabilities": {"platform": "powerbi"}}
+            except Exception as exc:  # noqa: BLE001
+                logger.error("powerbi_test_failed", extra={"error": str(exc)})
+                runlog.record(test_run_id, "error", "powerbi_test_failed", name="metadata_worker.internal", extra={"error": str(exc)})
+                res = {"ok": False, "message": f"{type(exc).__name__}: {exc}", "capabilities": {"platform": "powerbi"}}
+            else:
+                runlog.record(
+                    test_run_id, "info", "powerbi_test_finished", name="metadata_worker.internal",
+                    extra={"ok": bool(res.get("ok")), "message": str(res.get("message") or "")[:300]},
+                )
+            res = dict(res)
+            res["logs"] = runlog.peek(test_run_id)
+        self._send(200, res)
+
+    def _handle_ingest_powerbi(self, payload: dict[str, Any]) -> None:
+        run_id = str(payload.get("run_id") or "").strip()
+        cfg = payload.get("connection_config") or {}
+        if not run_id:
+            self._send(422, {"ok": False, "error": "run_id is required"})
+            return
+        if not isinstance(cfg, dict):
+            self._send(422, {"ok": False, "error": "connection_config must be an object"})
+            return
+        with _snowflake_lock:
+            _evict_finished_tasks_locked()
+            existing = _snowflake_tasks.get(run_id)
+            if existing and existing.get("active"):
+                self._send(202, {"ok": True, "run_id": run_id, "status": "accepted", "already_running": True})
+                return
+            _snowflake_tasks[run_id] = {
+                "active": True, "status": "running", "progress": {}, "summary": {}, "error": "",
+                "warnings": [], "started_at": time.time(), "finished_at": 0.0,
+            }
+        api_url = os.environ.get("INGESTION_API_URL", "http://api:8080")
+        token = os.environ.get("INGESTION_SERVICE_TOKEN", "")
+        validator = getattr(self.server, "validator", None)
+        thread = threading.Thread(
+            target=_run_powerbi_task, args=(run_id, payload, api_url, token, validator),
+            name=f"powerbi-run-{run_id[:16]}", daemon=True,
         )
         thread.start()
         self._send(202, {"ok": True, "run_id": run_id, "status": "accepted"})

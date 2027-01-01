@@ -146,10 +146,6 @@ func (s *Server) handleRetryRun(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if s.snowflakeRunEnqueue == nil {
-		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
-		return
-	}
 	runID := strings.TrimSpace(chi.URLParam(r, "run_id"))
 	if runID == "" {
 		WriteError(w, r, http.StatusBadRequest, "invalid_request", "Invalid run_id")
@@ -165,8 +161,16 @@ func (s *Server) handleRetryRun(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load run")
 		return
 	}
-	if row.Platform != "snowflake" {
-		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Only Snowflake runs can be resumed")
+	if row.Platform != "snowflake" && row.Platform != "powerbi" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Only Snowflake and Power BI runs can be resumed")
+		return
+	}
+	if row.Platform == "snowflake" && s.snowflakeRunEnqueue == nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
+		return
+	}
+	if row.Platform == "powerbi" && s.powerbiRunEnqueue == nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
 		return
 	}
 	if row.Status == "queued" || row.Status == "running" {
@@ -199,13 +203,29 @@ func (s *Server) handleRetryRun(w http.ResponseWriter, r *http.Request) {
 	}
 	var cfg map[string]any
 	_ = json.Unmarshal(row.ConnectionConfig, &cfg)
-	s.attachLineageWatermarks(ctx, row.ServiceID, cfg)
-	args := jobs.SnowflakeIngestArgs{
-		RunID: runID, ServiceID: uuidString(row.ServiceID), ServiceName: row.ServiceName,
-		Config: cfg, SecretsEnc: base64.StdEncoding.EncodeToString(row.SecretsEnc),
-		Fresh: true,
+	var jobID int64
+	var jerr error
+	if row.Platform == "powerbi" {
+		targetName := ""
+		if row.TargetServiceName.Valid {
+			targetName = row.TargetServiceName.String
+		}
+		args := jobs.PowerbiIngestArgs{
+			RunID: runID, ServiceID: uuidString(row.ServiceID), ServiceName: row.ServiceName,
+			TargetServiceName: targetName,
+			Config:            cfg, SecretsEnc: base64.StdEncoding.EncodeToString(row.SecretsEnc),
+			Fresh: true,
+		}
+		jobID, jerr = s.powerbiRunEnqueue(ctx, tx, args)
+	} else {
+		s.attachLineageWatermarks(ctx, row.ServiceID, cfg)
+		args := jobs.SnowflakeIngestArgs{
+			RunID: runID, ServiceID: uuidString(row.ServiceID), ServiceName: row.ServiceName,
+			Config: cfg, SecretsEnc: base64.StdEncoding.EncodeToString(row.SecretsEnc),
+			Fresh: true,
+		}
+		jobID, jerr = s.snowflakeRunEnqueue(ctx, tx, args)
 	}
-	jobID, jerr := s.snowflakeRunEnqueue(ctx, tx, args)
 	if jerr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to enqueue ingestion job")
 		return

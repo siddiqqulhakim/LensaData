@@ -93,13 +93,16 @@ export function SchedulesTab({
     onError: (err) => toast.error(err instanceof ApiError ? `${err.status} ${err.message}` : String(err)),
   })
 
-  const snowflakeServices = useMemo(() => services.filter((s) => s.platform === 'snowflake'), [services])
+  const schedulableServices = useMemo(
+    () => services.filter((s) => s.platform === 'snowflake' || s.platform === 'powerbi'),
+    [services],
+  )
   const serviceOptions = useMemo(
     () => [
       { value: '', label: 'All services' },
-      ...snowflakeServices.map((s) => ({ value: s.id, label: s.display_name, description: s.name })),
+      ...schedulableServices.map((s) => ({ value: s.id, label: s.display_name, description: s.name })),
     ],
-    [snowflakeServices],
+    [schedulableServices],
   )
 
   const filtered = useMemo(() => {
@@ -181,11 +184,11 @@ export function SchedulesTab({
                         {schedules.length === 0 ? 'No schedules configured yet' : 'No schedules match your filter'}
                       </div>
                       <div className="mt-1 text-xs text-slate-500">
-                        {snowflakeServices.length === 0
-                          ? 'Register a Snowflake service first, then create an automated ingestion schedule.'
-                          : 'Set up hourly, daily, weekly, or custom cron schedules for your Snowflake services.'}
+                        {schedulableServices.length === 0
+                          ? 'Register a Snowflake or Power BI service first, then create an automated ingestion schedule.'
+                          : 'Set up hourly, daily, weekly, or custom cron schedules for your Snowflake or Power BI services.'}
                       </div>
-                      {canManage && snowflakeServices.length > 0 && schedules.length === 0 && (
+                      {canManage && schedulableServices.length > 0 && schedules.length === 0 && (
                         <div className="mt-3">
                           <Button size="sm" onClick={() => onAdd(serviceFilter || undefined)}>
                             <Plus className="h-3.5 w-3.5" /> Add Schedule

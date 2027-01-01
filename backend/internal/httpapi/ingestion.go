@@ -20,7 +20,7 @@ var schemaFS embed.FS
 
 // IngestionStore persists validated ingestion events.
 type IngestionStore interface {
-	ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, runID, producer, eventType string) (auditID string, assets, edges, colEdges, stale int, err error)
+	ProcessEvent(ctx context.Context, resourceID string, payload json.RawMessage, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, powerbi *catalog.PowerbiFacet, runID, producer, eventType string) (auditID string, assets, edges, colEdges, stale int, err error)
 	AppendRunLog(ctx context.Context, runID, level, logger, message string, extra map[string]any)
 }
 
@@ -97,13 +97,13 @@ func (h *IngestionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	resourceID, runID, producer, eventType, dbt, queries, snowflake, err := extractDbtFacet(body)
+	resourceID, runID, producer, eventType, dbt, queries, snowflake, powerbi, err := extractIngestionFacets(body)
 	if err != nil {
 		WriteError(w, r, http.StatusBadRequest, "invalid_json", err.Error())
 		return
 	}
 
-	auditID, assets, edges, colEdges, stale, err := h.store.ProcessEvent(r.Context(), resourceID, body, dbt, queries, snowflake, runID, producer, eventType)
+	auditID, assets, edges, colEdges, stale, err := h.store.ProcessEvent(r.Context(), resourceID, body, dbt, queries, snowflake, powerbi, runID, producer, eventType)
 	if err != nil {
 		h.store.AppendRunLog(r.Context(), runID, "error", "api.ingestion", "api_event_failed", map[string]any{
 			"event_type": eventType, "error": err.Error(),
@@ -136,6 +136,11 @@ func (h *IngestionHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			extra["batch_index"] = snowflake.BatchIndex
 			extra["batch_total"] = snowflake.BatchTotal
 			extra["assets"] = len(snowflake.Assets)
+		} else if powerbi != nil {
+			extra["facet"] = "powerbi"
+			extra["batch_index"] = powerbi.BatchIndex
+			extra["batch_total"] = powerbi.BatchTotal
+			extra["assets"] = len(powerbi.Assets)
 		} else if queries != nil {
 			extra["facet"] = "queries"
 			extra["queries"] = len(queries.Queries)
@@ -160,15 +165,16 @@ type rawEvent struct {
 		LensadataDbt       *catalog.DbtFacet       `json:"lensadata_dbt"`
 		LensadataQueries   *catalog.QueriesFacet   `json:"lensadata_queries"`
 		LensadataSnowflake *catalog.SnowflakeFacet `json:"lensadata_snowflake"`
+		LensadataPowerbi   *catalog.PowerbiFacet   `json:"lensadata_powerbi"`
 	} `json:"metadata"`
 }
 
-func extractDbtFacet(body []byte) (resourceID, runID, producer, eventType string, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, err error) {
+func extractIngestionFacets(body []byte) (resourceID, runID, producer, eventType string, dbt *catalog.DbtFacet, queries *catalog.QueriesFacet, snowflake *catalog.SnowflakeFacet, powerbi *catalog.PowerbiFacet, err error) {
 	var ev rawEvent
 	if err := json.Unmarshal(body, &ev); err != nil {
-		return "", "", "", "", nil, nil, nil, errors.New("invalid JSON body")
+		return "", "", "", "", nil, nil, nil, nil, errors.New("invalid JSON body")
 	}
-	return ev.RunID, ev.RunID, ev.Producer, ev.EventType, ev.Metadata.LensadataDbt, ev.Metadata.LensadataQueries, ev.Metadata.LensadataSnowflake, nil
+	return ev.RunID, ev.RunID, ev.Producer, ev.EventType, ev.Metadata.LensadataDbt, ev.Metadata.LensadataQueries, ev.Metadata.LensadataSnowflake, ev.Metadata.LensadataPowerbi, nil
 }
 
 func schemaErrors(err error) []ErrorDetail {

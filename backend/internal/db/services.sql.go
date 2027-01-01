@@ -137,6 +137,24 @@ func (q *Queries) CreateServiceIngestionRun(ctx context.Context, arg CreateServi
 	return i, err
 }
 
+const deletePowerbiTagAssignmentsForAsset = `-- name: DeletePowerbiTagAssignmentsForAsset :execrows
+DELETE FROM tag_assignments ta
+USING tags t, tag_groups g
+WHERE ta.tag_id = t.id
+  AND t.group_id = g.id
+  AND g.slug = 'powerbi'
+  AND ta.asset_id = $1
+  AND ta.source = 'powerbi'
+`
+
+func (q *Queries) DeletePowerbiTagAssignmentsForAsset(ctx context.Context, assetID pgtype.UUID) (int64, error) {
+	result, err := q.db.Exec(ctx, deletePowerbiTagAssignmentsForAsset, assetID)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
+}
+
 const deleteService = `-- name: DeleteService :execrows
 DELETE FROM services WHERE id = $1
 `
@@ -248,21 +266,24 @@ func (q *Queries) GetIngestionRunProgress(ctx context.Context, runID string) (Ge
 
 const getIngestionRunWithService = `-- name: GetIngestionRunWithService :one
 SELECT r.run_id, r.status, r.service_id,
-       s.connection_config, s.name AS service_name, s.platform, s.is_enabled, s.secrets_enc
+       s.connection_config, s.name AS service_name, s.platform, s.is_enabled, s.secrets_enc,
+       ts.name AS target_service_name
 FROM ingestion_runs r
 JOIN services s ON s.id = r.service_id
+LEFT JOIN services ts ON ts.id = s.target_service_id
 WHERE r.run_id = $1
 `
 
 type GetIngestionRunWithServiceRow struct {
-	RunID            string      `json:"run_id"`
-	Status           string      `json:"status"`
-	ServiceID        pgtype.UUID `json:"service_id"`
-	ConnectionConfig []byte      `json:"connection_config"`
-	ServiceName      string      `json:"service_name"`
-	Platform         string      `json:"platform"`
-	IsEnabled        bool        `json:"is_enabled"`
-	SecretsEnc       []byte      `json:"secrets_enc"`
+	RunID             string      `json:"run_id"`
+	Status            string      `json:"status"`
+	ServiceID         pgtype.UUID `json:"service_id"`
+	ConnectionConfig  []byte      `json:"connection_config"`
+	ServiceName       string      `json:"service_name"`
+	Platform          string      `json:"platform"`
+	IsEnabled         bool        `json:"is_enabled"`
+	SecretsEnc        []byte      `json:"secrets_enc"`
+	TargetServiceName pgtype.Text `json:"target_service_name"`
 }
 
 func (q *Queries) GetIngestionRunWithService(ctx context.Context, runID string) (GetIngestionRunWithServiceRow, error) {
@@ -277,6 +298,7 @@ func (q *Queries) GetIngestionRunWithService(ctx context.Context, runID string) 
 		&i.Platform,
 		&i.IsEnabled,
 		&i.SecretsEnc,
+		&i.TargetServiceName,
 	)
 	return i, err
 }
@@ -1512,6 +1534,189 @@ func (q *Queries) UpsertAssetPolicy(ctx context.Context, arg UpsertAssetPolicyPa
 		return 0, err
 	}
 	return result.RowsAffected(), nil
+}
+
+const upsertPowerbiAsset = `-- name: UpsertPowerbiAsset :one
+
+INSERT INTO catalog_assets (
+    asset_key, platform, service_name, service_id, database_name, schema_name, name,
+    asset_type, table_type, domain_id, description, source_origin, meta,
+    ddl, last_altered_at, deleted_in_source_at, last_seen_run_id
+) VALUES (
+    $1, 'powerbi', $2, $3, $4, $5, $6,
+    $7, $8, $9,
+    CASE WHEN 'description' = ANY(COALESCE($10::text[], '{}')) THEN '' ELSE $11::text END,
+    ARRAY['powerbi']::text[], $12::jsonb,
+    NULLIF($13::text, ''), $14, NULL, $15
+)
+ON CONFLICT (asset_key) DO UPDATE SET
+    platform = 'powerbi',
+    service_name = CASE WHEN catalog_assets.service_name = '' THEN EXCLUDED.service_name ELSE catalog_assets.service_name END,
+    service_id = COALESCE(EXCLUDED.service_id, catalog_assets.service_id),
+    database_name = EXCLUDED.database_name,
+    schema_name = EXCLUDED.schema_name,
+    name = EXCLUDED.name,
+    table_type = COALESCE(EXCLUDED.table_type, catalog_assets.table_type),
+    asset_type = EXCLUDED.asset_type,
+    domain_id = COALESCE(catalog_assets.domain_id, EXCLUDED.domain_id),
+    description = CASE
+        WHEN 'description' = ANY(catalog_assets.manual_overrides) THEN catalog_assets.description
+        WHEN COALESCE(EXCLUDED.description, '') <> '' THEN EXCLUDED.description
+        ELSE catalog_assets.description
+    END,
+    source_origin = (
+        SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
+        FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
+    ),
+    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
+    ddl = COALESCE(NULLIF(EXCLUDED.ddl, ''), catalog_assets.ddl),
+    last_altered_at = COALESCE(EXCLUDED.last_altered_at, catalog_assets.last_altered_at),
+    deleted_in_source_at = NULL,
+    last_seen_run_id = EXCLUDED.last_seen_run_id,
+    updated_at = now()
+RETURNING id, (xmax = 0) AS inserted, source_origin
+`
+
+type UpsertPowerbiAssetParams struct {
+	AssetKey        string             `json:"asset_key"`
+	ServiceName     string             `json:"service_name"`
+	ServiceID       pgtype.UUID        `json:"service_id"`
+	DatabaseName    string             `json:"database_name"`
+	SchemaName      string             `json:"schema_name"`
+	Name            string             `json:"name"`
+	AssetType       string             `json:"asset_type"`
+	TableType       pgtype.Text        `json:"table_type"`
+	DomainID        pgtype.UUID        `json:"domain_id"`
+	ManualOverrides []string           `json:"manual_overrides"`
+	Description     string             `json:"description"`
+	Meta            []byte             `json:"meta"`
+	Ddl             string             `json:"ddl"`
+	LastAlteredAt   pgtype.Timestamptz `json:"last_altered_at"`
+	RunID           pgtype.Text        `json:"run_id"`
+}
+
+type UpsertPowerbiAssetRow struct {
+	ID           pgtype.UUID `json:"id"`
+	Inserted     bool        `json:"inserted"`
+	SourceOrigin []string    `json:"source_origin"`
+}
+
+// ============================================================
+// Power BI asset upsert, stub & tags
+// ============================================================
+func (q *Queries) UpsertPowerbiAsset(ctx context.Context, arg UpsertPowerbiAssetParams) (UpsertPowerbiAssetRow, error) {
+	row := q.db.QueryRow(ctx, upsertPowerbiAsset,
+		arg.AssetKey,
+		arg.ServiceName,
+		arg.ServiceID,
+		arg.DatabaseName,
+		arg.SchemaName,
+		arg.Name,
+		arg.AssetType,
+		arg.TableType,
+		arg.DomainID,
+		arg.ManualOverrides,
+		arg.Description,
+		arg.Meta,
+		arg.Ddl,
+		arg.LastAlteredAt,
+		arg.RunID,
+	)
+	var i UpsertPowerbiAssetRow
+	err := row.Scan(&i.ID, &i.Inserted, &i.SourceOrigin)
+	return i, err
+}
+
+const upsertPowerbiStubAsset = `-- name: UpsertPowerbiStubAsset :one
+INSERT INTO catalog_assets (
+    asset_key, platform, service_name, service_id, database_name, schema_name, name,
+    asset_type, domain_id, description, source_origin, meta, last_seen_run_id
+) VALUES (
+    $1, $2, $3, $4, $5, $6, $7,
+    $8, $9, '', ARRAY['powerbi']::text[], $10::jsonb, $11
+)
+ON CONFLICT (asset_key) DO UPDATE SET
+    source_origin = (
+        SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
+        FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
+    ),
+    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
+    updated_at = now()
+RETURNING id
+`
+
+type UpsertPowerbiStubAssetParams struct {
+	AssetKey     string      `json:"asset_key"`
+	Platform     string      `json:"platform"`
+	ServiceName  string      `json:"service_name"`
+	ServiceID    pgtype.UUID `json:"service_id"`
+	DatabaseName string      `json:"database_name"`
+	SchemaName   string      `json:"schema_name"`
+	Name         string      `json:"name"`
+	AssetType    string      `json:"asset_type"`
+	DomainID     pgtype.UUID `json:"domain_id"`
+	Meta         []byte      `json:"meta"`
+	RunID        pgtype.Text `json:"run_id"`
+}
+
+func (q *Queries) UpsertPowerbiStubAsset(ctx context.Context, arg UpsertPowerbiStubAssetParams) (pgtype.UUID, error) {
+	row := q.db.QueryRow(ctx, upsertPowerbiStubAsset,
+		arg.AssetKey,
+		arg.Platform,
+		arg.ServiceName,
+		arg.ServiceID,
+		arg.DatabaseName,
+		arg.SchemaName,
+		arg.Name,
+		arg.AssetType,
+		arg.DomainID,
+		arg.Meta,
+		arg.RunID,
+	)
+	var id pgtype.UUID
+	err := row.Scan(&id)
+	return id, err
+}
+
+const upsertPowerbiTag = `-- name: UpsertPowerbiTag :one
+INSERT INTO tags (group_id, slug, fqn, name, description, color_key, source)
+SELECT g.id, $1, 'powerbi.' || $1, $2, $3, 'amber', 'powerbi'
+FROM tag_groups g WHERE g.slug = 'powerbi'
+ON CONFLICT (fqn) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description
+RETURNING id, group_id, slug, fqn, name, description, color_key, source
+`
+
+type UpsertPowerbiTagParams struct {
+	Slug        string `json:"slug"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+}
+
+type UpsertPowerbiTagRow struct {
+	ID          pgtype.UUID `json:"id"`
+	GroupID     pgtype.UUID `json:"group_id"`
+	Slug        string      `json:"slug"`
+	Fqn         string      `json:"fqn"`
+	Name        string      `json:"name"`
+	Description string      `json:"description"`
+	ColorKey    string      `json:"color_key"`
+	Source      string      `json:"source"`
+}
+
+func (q *Queries) UpsertPowerbiTag(ctx context.Context, arg UpsertPowerbiTagParams) (UpsertPowerbiTagRow, error) {
+	row := q.db.QueryRow(ctx, upsertPowerbiTag, arg.Slug, arg.Name, arg.Description)
+	var i UpsertPowerbiTagRow
+	err := row.Scan(
+		&i.ID,
+		&i.GroupID,
+		&i.Slug,
+		&i.Fqn,
+		&i.Name,
+		&i.Description,
+		&i.ColorKey,
+		&i.Source,
+	)
+	return i, err
 }
 
 const upsertSnowflakeAsset = `-- name: UpsertSnowflakeAsset :one

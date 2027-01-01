@@ -380,9 +380,11 @@ LIMIT 1;
 
 -- name: GetIngestionRunWithService :one
 SELECT r.run_id, r.status, r.service_id,
-       s.connection_config, s.name AS service_name, s.platform, s.is_enabled, s.secrets_enc
+       s.connection_config, s.name AS service_name, s.platform, s.is_enabled, s.secrets_enc,
+       ts.name AS target_service_name
 FROM ingestion_runs r
 JOIN services s ON s.id = r.service_id
+LEFT JOIN services ts ON ts.id = s.target_service_id
 WHERE r.run_id = $1;
 
 -- name: GetServiceLineageWatermarks :one
@@ -495,3 +497,79 @@ SELECT id
 FROM catalog_assets
 WHERE service_id = @service_id::uuid
   AND last_seen_run_id = @run_id::text;
+
+-- ============================================================
+-- Power BI asset upsert, stub & tags
+-- ============================================================
+
+-- name: UpsertPowerbiAsset :one
+INSERT INTO catalog_assets (
+    asset_key, platform, service_name, service_id, database_name, schema_name, name,
+    asset_type, table_type, domain_id, description, source_origin, meta,
+    ddl, last_altered_at, deleted_in_source_at, last_seen_run_id
+) VALUES (
+    @asset_key, 'powerbi', @service_name, @service_id, @database_name, @schema_name, @name,
+    @asset_type, @table_type, @domain_id,
+    CASE WHEN 'description' = ANY(COALESCE(@manual_overrides::text[], '{}')) THEN '' ELSE @description::text END,
+    ARRAY['powerbi']::text[], @meta::jsonb,
+    NULLIF(@ddl::text, ''), @last_altered_at, NULL, @run_id
+)
+ON CONFLICT (asset_key) DO UPDATE SET
+    platform = 'powerbi',
+    service_name = CASE WHEN catalog_assets.service_name = '' THEN EXCLUDED.service_name ELSE catalog_assets.service_name END,
+    service_id = COALESCE(EXCLUDED.service_id, catalog_assets.service_id),
+    database_name = EXCLUDED.database_name,
+    schema_name = EXCLUDED.schema_name,
+    name = EXCLUDED.name,
+    table_type = COALESCE(EXCLUDED.table_type, catalog_assets.table_type),
+    asset_type = EXCLUDED.asset_type,
+    domain_id = COALESCE(catalog_assets.domain_id, EXCLUDED.domain_id),
+    description = CASE
+        WHEN 'description' = ANY(catalog_assets.manual_overrides) THEN catalog_assets.description
+        WHEN COALESCE(EXCLUDED.description, '') <> '' THEN EXCLUDED.description
+        ELSE catalog_assets.description
+    END,
+    source_origin = (
+        SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
+        FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
+    ),
+    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
+    ddl = COALESCE(NULLIF(EXCLUDED.ddl, ''), catalog_assets.ddl),
+    last_altered_at = COALESCE(EXCLUDED.last_altered_at, catalog_assets.last_altered_at),
+    deleted_in_source_at = NULL,
+    last_seen_run_id = EXCLUDED.last_seen_run_id,
+    updated_at = now()
+RETURNING id, (xmax = 0) AS inserted, source_origin;
+
+-- name: UpsertPowerbiStubAsset :one
+INSERT INTO catalog_assets (
+    asset_key, platform, service_name, service_id, database_name, schema_name, name,
+    asset_type, domain_id, description, source_origin, meta, last_seen_run_id
+) VALUES (
+    @asset_key, @platform, @service_name, @service_id, @database_name, @schema_name, @name,
+    @asset_type, @domain_id, '', ARRAY['powerbi']::text[], @meta::jsonb, @run_id
+)
+ON CONFLICT (asset_key) DO UPDATE SET
+    source_origin = (
+        SELECT COALESCE(array_agg(DISTINCT x ORDER BY x), '{}'::text[])
+        FROM unnest(catalog_assets.source_origin || EXCLUDED.source_origin) AS x
+    ),
+    meta = merge_asset_meta(catalog_assets.meta, EXCLUDED.meta),
+    updated_at = now()
+RETURNING id;
+
+-- name: UpsertPowerbiTag :one
+INSERT INTO tags (group_id, slug, fqn, name, description, color_key, source)
+SELECT g.id, @slug, 'powerbi.' || @slug, @name, @description, 'amber', 'powerbi'
+FROM tag_groups g WHERE g.slug = 'powerbi'
+ON CONFLICT (fqn) DO UPDATE SET name = EXCLUDED.name, description = EXCLUDED.description
+RETURNING id, group_id, slug, fqn, name, description, color_key, source;
+
+-- name: DeletePowerbiTagAssignmentsForAsset :execrows
+DELETE FROM tag_assignments ta
+USING tags t, tag_groups g
+WHERE ta.tag_id = t.id
+  AND t.group_id = g.id
+  AND g.slug = 'powerbi'
+  AND ta.asset_id = @asset_id
+  AND ta.source = 'powerbi';

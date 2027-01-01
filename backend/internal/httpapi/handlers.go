@@ -31,6 +31,7 @@ type Server struct {
 	pingEnqueue         func(ctx context.Context, userID uuid.UUID) (PingResult, error)
 	dbtUploadEnqueue    func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
 	snowflakeRunEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.SnowflakeIngestArgs) (int64, error)
+	powerbiRunEnqueue   func(ctx context.Context, tx pgx.Tx, args jobs.PowerbiIngestArgs) (int64, error)
 	ingest              *IngestionHandler
 }
 
@@ -50,9 +51,10 @@ type Deps struct {
 	OIDCClient  *auth.OIDCClient
 	Logger      *slog.Logger
 	PingEnqueue func(ctx context.Context, userID uuid.UUID) (PingResult, error)
-	DbtUploadEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
+	DbtUploadEnqueue    func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
 	SnowflakeRunEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.SnowflakeIngestArgs) (int64, error)
-	Ingestion   *IngestionHandler
+	PowerbiRunEnqueue   func(ctx context.Context, tx pgx.Tx, args jobs.PowerbiIngestArgs) (int64, error)
+	Ingestion           *IngestionHandler
 }
 
 func NewServer(d Deps) *Server {
@@ -86,6 +88,7 @@ func NewServer(d Deps) *Server {
 		pingEnqueue:         d.PingEnqueue,
 		dbtUploadEnqueue:    d.DbtUploadEnqueue,
 		snowflakeRunEnqueue: d.SnowflakeRunEnqueue,
+		powerbiRunEnqueue:   d.PowerbiRunEnqueue,
 		ingest:              d.Ingestion,
 	}
 }

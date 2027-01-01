@@ -28,6 +28,7 @@ import { formatDateTime, relativeTime } from '@/lib/utils'
 type ProgressInfo = {
   phase?: string
   phases_done?: string[]
+  workspaces_total?: number
   tables_total?: number
   columns_total?: number
   tags_total?: number
@@ -87,6 +88,14 @@ function progressSummary(p: ProgressInfo): { label: string; percent?: number } {
   if (phase === 'sending' && p.events_total) {
     const pct = Math.min(100, Math.round(((p.events_sent ?? 0) / p.events_total) * 100))
     return { label: `Sending events ${p.events_sent ?? 0}/${p.events_total}`, percent: pct }
+  }
+  if (phase === 'authenticating') return { label: 'Authenticating with Microsoft Entra ID' }
+  if (phase === 'discover_workspaces') return { label: 'Discovering Power BI workspaces' }
+  if (phase === 'scan_workspaces') {
+    return { label: p.workspaces_total ? `Scanning ${p.workspaces_total} Power BI workspace(s)` : 'Scanning Power BI workspaces' }
+  }
+  if (phase === 'extract' && p.workspaces_total) {
+    return { label: `Extracting Power BI metadata (${p.workspaces_total} workspace(s))` }
   }
   if (phase === 'extract') return { label: `Extracting metadata (${p.tables_total ?? 0} tables · ${p.columns_total ?? 0} columns)` }
   if (phase === 'tags') return { label: `Attaching object tags (${p.tables_total ?? 0} tables)` }
@@ -248,7 +257,9 @@ function RunRow({ run, onRetried }: { run: IngestionRun; onRetried?: () => void 
   const toast = useToast()
   const copy = useCopy()
   const warnings = (run.warnings ?? []) as string[]
-  const resumable = run.source_type === 'snowflake' && (run.status === 'failed' || run.status === 'partial')
+  const resumable =
+    (run.source_type === 'snowflake' || run.source_type === 'powerbi') &&
+    (run.status === 'failed' || run.status === 'partial')
   const retry = useMutation({
     mutationFn: () => api.ingestionRunRetry(run.run_id),
     onSuccess: () => {

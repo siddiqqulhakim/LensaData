@@ -121,7 +121,7 @@ func (s *Scheduler) Tick(ctx context.Context) (int, error) {
 		}
 		nextTS := pgtype.Timestamptz{Time: nextRun.UTC(), Valid: true}
 
-		if row.ServicePlatform != "snowflake" {
+		if row.ServicePlatform != "snowflake" && row.ServicePlatform != "powerbi" {
 			reason := fmt.Sprintf("Skipped: scheduled runs are not supported for platform %q", row.ServicePlatform)
 			_, _ = q.MarkIngestionScheduleSkipped(ctx, sqlcdb.MarkIngestionScheduleSkippedParams{
 				NextRunAt:  nextTS,
@@ -159,16 +159,22 @@ func (s *Scheduler) Tick(ctx context.Context) (int, error) {
 			continue
 		}
 
-		runID := "sf-" + uuid.NewString()
+		runPrefix := "sf-"
+		if row.ServicePlatform == "powerbi" {
+			runPrefix = "pbi-"
+		}
+		runID := runPrefix + uuid.NewString()
 		cfg := map[string]any{}
 		if len(row.ConnectionConfig) > 0 {
 			_ = json.Unmarshal(row.ConnectionConfig, &cfg)
 		}
-		if row.QueryHistoryWatermark.Valid {
-			cfg["query_history_watermark"] = row.QueryHistoryWatermark.Time.UTC().Format(time.RFC3339)
-		}
-		if row.AccessHistoryWatermark.Valid {
-			cfg["access_history_watermark"] = row.AccessHistoryWatermark.Time.UTC().Format(time.RFC3339)
+		if row.ServicePlatform == "snowflake" {
+			if row.QueryHistoryWatermark.Valid {
+				cfg["query_history_watermark"] = row.QueryHistoryWatermark.Time.UTC().Format(time.RFC3339)
+			}
+			if row.AccessHistoryWatermark.Valid {
+				cfg["access_history_watermark"] = row.AccessHistoryWatermark.Time.UTC().Format(time.RFC3339)
+			}
 		}
 		summaryJSON, _ := json.Marshal(map[string]any{
 			"trigger":       "schedule",
@@ -179,7 +185,7 @@ func (s *Scheduler) Tick(ctx context.Context) (int, error) {
 		})
 
 		if _, cerr := q.CreateScheduledServiceIngestionRun(ctx, sqlcdb.CreateScheduledServiceIngestionRunParams{
-			SourceType:  "snowflake",
+			SourceType:  row.ServicePlatform,
 			RunID:       runID,
 			Producer:    "lensadata-scheduler",
 			Status:      "running",
@@ -191,17 +197,34 @@ func (s *Scheduler) Tick(ctx context.Context) (int, error) {
 			return 0, fmt.Errorf("create scheduled ingestion run: %w", cerr)
 		}
 
-		args := SnowflakeIngestArgs{
-			RunID:       runID,
-			ServiceID:   svcID,
-			ServiceName: row.ServiceName,
-			Config:      cfg,
-			SecretsEnc:  base64.StdEncoding.EncodeToString(row.SecretsEnc),
-			Fresh:       false,
+		var jobArgs river.JobArgs
+		if row.ServicePlatform == "powerbi" {
+			targetSvcName := ""
+			if row.TargetServiceName.Valid {
+				targetSvcName = row.TargetServiceName.String
+			}
+			jobArgs = PowerbiIngestArgs{
+				RunID:             runID,
+				ServiceID:         svcID,
+				ServiceName:       row.ServiceName,
+				TargetServiceName: targetSvcName,
+				Config:            cfg,
+				SecretsEnc:        base64.StdEncoding.EncodeToString(row.SecretsEnc),
+				Fresh:             false,
+			}
+		} else {
+			jobArgs = SnowflakeIngestArgs{
+				RunID:       runID,
+				ServiceID:   svcID,
+				ServiceName: row.ServiceName,
+				Config:      cfg,
+				SecretsEnc:  base64.StdEncoding.EncodeToString(row.SecretsEnc),
+				Fresh:       false,
+			}
 		}
-		jobRes, jerr := s.Client.InsertTx(ctx, tx, args, nil)
+		jobRes, jerr := s.Client.InsertTx(ctx, tx, jobArgs, nil)
 		if jerr != nil {
-			return 0, fmt.Errorf("enqueue scheduled snowflake job: %w", jerr)
+			return 0, fmt.Errorf("enqueue scheduled %s job: %w", row.ServicePlatform, jerr)
 		}
 
 		if _, uerr := q.MarkIngestionScheduleTriggered(ctx, sqlcdb.MarkIngestionScheduleTriggeredParams{

@@ -27,6 +27,14 @@ export function typeBadgeClass(type?: string | null): string {
       return 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800'
     case 'semantic_view':
       return 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800'
+    case 'dataset':
+      return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+    case 'report':
+      return 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
+    case 'dashboard':
+      return 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800'
+    case 'dataflow':
+      return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
     default:
       return GRAY
   }
@@ -122,11 +130,12 @@ export const piiBadgeClass = ROSE
 export const keyBadgeClass =
   'bg-[#A7D129]/20 text-[#1A1A1A] border-[#A7D129] dark:bg-[#A7D129]/25 dark:text-lime-100 dark:border-[#A7D129]'
 
-/** Source origin badge: dbt is blue-ish, anything else gray. */
+/** Source origin badge: dbt is sky, powerbi is amber, anything else gray. */
 export function sourceOriginBadgeClass(origin?: string | null): string {
-  return (origin ?? '').toLowerCase() === 'dbt'
-    ? 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
-    : GRAY
+  const o = (origin ?? '').toLowerCase()
+  if (o === 'dbt') return 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800'
+  if (o === 'powerbi') return AMBER
+  return GRAY
 }
 
 /** Certification status: none=gray, verified=emerald, deprecated=amber. */
@@ -259,6 +268,10 @@ export function edgeSourceLabel(source?: string | null): string {
       return 'Snowflake ACCESS_HISTORY'
     case 'snowflake_semantic_view':
       return 'Semantic View'
+    case 'powerbi_lineage':
+      return 'Power BI Lineage'
+    case 'powerbi_datasource':
+      return 'Power BI Datasource'
     case 'query_history':
       return 'Query History'
     default:
@@ -274,6 +287,10 @@ export function edgeSourceBadgeClass(source?: string | null): string {
       return 'bg-cyan-50 text-cyan-700 border-cyan-200 dark:bg-cyan-950/40 dark:text-cyan-300 dark:border-cyan-800'
     case 'snowflake_semantic_view':
       return 'bg-teal-50 text-teal-700 border-teal-200 dark:bg-teal-950/40 dark:text-teal-300 dark:border-teal-800'
+    case 'powerbi_lineage':
+      return 'bg-amber-50 text-amber-800 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
+    case 'powerbi_datasource':
+      return 'bg-orange-50 text-orange-700 border-orange-200 dark:bg-orange-950/40 dark:text-orange-300 dark:border-orange-800'
     case 'snowflake_dependency':
       return 'bg-indigo-50 text-indigo-700 border-indigo-200 dark:bg-indigo-950/40 dark:text-indigo-300 dark:border-indigo-800'
     case 'snowflake_get_lineage':

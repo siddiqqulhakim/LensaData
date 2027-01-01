@@ -92,14 +92,17 @@ func (s *Server) handleTestService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load service")
 		return
 	}
-	if row.Platform != "snowflake" {
-		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Connection test is only supported for snowflake services")
+	if row.Platform != "snowflake" && row.Platform != "powerbi" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Connection test is only supported for snowflake and powerbi services")
 		return
 	}
 	var cfg map[string]any
 	_ = json.Unmarshal(row.ConnectionConfig, &cfg)
 	cfg = s.workerConfig(cfg, s.loadSecrets(ctx, row.ID))
-	res := s.runWorkerTest(ctx, cfg, row.Name, uuidString(row.ID))
+	if row.Platform == "powerbi" {
+		s.injectPowerbiEnvCredentials(cfg)
+	}
+	res := s.runWorkerTest(ctx, row.Platform, cfg, row.Name, uuidString(row.ID))
 	testStatus := "error"
 	var msgText string
 	if res.OK {
@@ -140,8 +143,8 @@ func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request)
 	if platform == "" {
 		platform = "snowflake"
 	}
-	if platform != "snowflake" {
-		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Connection test is only supported for snowflake services")
+	if platform != "snowflake" && platform != "powerbi" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Connection test is only supported for snowflake and powerbi services")
 		return
 	}
 	cfg, cfgErr := parseConnectionConfig(req.ConnectionConfig)
@@ -158,9 +161,16 @@ func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	cfg = sanitizeServiceConfig(cfg)
-	if msg := validateSnowflakeConfig(cfg); msg != "" {
-		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
-		return
+	if platform == "snowflake" {
+		if msg := validateSnowflakeConfig(cfg); msg != "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+			return
+		}
+	} else {
+		if msg := validatePowerbiConfig(cfg, s.powerbiEnvAvailable()); msg != "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+			return
+		}
 	}
 	reusedStored := false
 	if len(creds) == 0 && strings.TrimSpace(req.ServiceID) != "" {
@@ -183,25 +193,46 @@ func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request)
 		normField := func(m map[string]any, k string) string {
 			return strings.ToLower(strings.TrimSpace(asString(m[k])))
 		}
-		if normField(cfg, "account") != normField(storedCfg, "account") ||
-			normField(cfg, "username") != normField(storedCfg, "username") ||
-			normField(cfg, "auth_type") != normField(storedCfg, "auth_type") {
-			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error",
-				"Stored credentials cannot be reused when account, username, or auth_type differs; please re-enter credentials")
-			return
+		if platform == "snowflake" {
+			if normField(cfg, "account") != normField(storedCfg, "account") ||
+				normField(cfg, "username") != normField(storedCfg, "username") ||
+				normField(cfg, "auth_type") != normField(storedCfg, "auth_type") {
+				WriteError(w, r, http.StatusUnprocessableEntity, "validation_error",
+					"Stored credentials cannot be reused when account, username, or auth_type differs; please re-enter credentials")
+				return
+			}
+		} else {
+			if useEnv, _ := cfg["use_env_credentials"].(bool); !useEnv {
+				if normField(cfg, "tenant_id") != normField(storedCfg, "tenant_id") ||
+					normField(cfg, "client_id") != normField(storedCfg, "client_id") {
+					WriteError(w, r, http.StatusUnprocessableEntity, "validation_error",
+						"Stored credentials cannot be reused when tenant_id or client_id differs; please re-enter client_secret")
+					return
+				}
+			}
 		}
 		creds = s.decryptServiceCredentials(s.loadSecrets(r.Context(), pgUUID(sid)))
 		reusedStored = true
 	}
-	if msg := validateCredentialsForAuth(cfg, creds, nil); msg != "" {
-		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
-		return
+	if platform == "snowflake" {
+		if msg := validateCredentialsForAuth(cfg, creds, nil); msg != "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+			return
+		}
+	} else {
+		if msg := validatePowerbiCredentials(cfg, creds, nil, s.powerbiEnvAvailable()); msg != "" {
+			WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", msg)
+			return
+		}
 	}
 	// Ephemeral test: credentials are passed in memory to the worker only.
 	for k, v := range creds {
 		cfg[k] = v
 	}
-	res := s.runWorkerTest(r.Context(), cfg, strings.TrimSpace(req.Name), strings.TrimSpace(req.ServiceID))
+	if platform == "powerbi" {
+		s.injectPowerbiEnvCredentials(cfg)
+	}
+	res := s.runWorkerTest(r.Context(), platform, cfg, strings.TrimSpace(req.Name), strings.TrimSpace(req.ServiceID))
 	if reusedStored {
 		_, _ = s.pool.Queries.InsertAuditLog(r.Context(), insertAuditParams(&user.ID, "service.config_tested", "service", strings.TrimSpace(req.ServiceID), map[string]any{
 			"ok":                        res.OK,
@@ -211,9 +242,33 @@ func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request)
 	WriteJSON(w, http.StatusOK, res)
 }
 
-func (s *Server) runWorkerTest(ctx context.Context, cfg map[string]any, name, serviceID string) serviceTestResponse {
+func (s *Server) injectPowerbiEnvCredentials(cfg map[string]any) {
+	if cfg == nil || s.cfg == nil {
+		return
+	}
+	useEnv, _ := cfg["use_env_credentials"].(bool)
+	if !useEnv {
+		return
+	}
+	tid, cid, csec, _ := s.cfg.EffectivePowerBIEnvCredentials()
+	if tid != "" && strings.TrimSpace(asString(cfg["tenant_id"])) == "" {
+		cfg["tenant_id"] = tid
+	}
+	if cid != "" && strings.TrimSpace(asString(cfg["client_id"])) == "" {
+		cfg["client_id"] = cid
+	}
+	if csec != "" && strings.TrimSpace(asString(cfg["client_secret"])) == "" {
+		cfg["client_secret"] = csec
+	}
+}
+
+func (s *Server) runWorkerTest(ctx context.Context, platform string, cfg map[string]any, name, serviceID string) serviceTestResponse {
 	t0 := time.Now()
-	status, respBody, callErr := s.callWorker(ctx, "/internal/test-snowflake", map[string]any{
+	workerPath := "/internal/test-snowflake"
+	if platform == "powerbi" {
+		workerPath = "/internal/test-powerbi"
+	}
+	status, respBody, callErr := s.callWorker(ctx, workerPath, map[string]any{
 		"service_id":        serviceID,
 		"name":              name,
 		"connection_config": cfg,
@@ -287,15 +342,19 @@ func (s *Server) handleRunService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load service")
 		return
 	}
-	if row.Platform != "snowflake" {
-		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Run Now is only supported for snowflake services (use Upload Artifacts for dbt)")
+	if row.Platform != "snowflake" && row.Platform != "powerbi" {
+		WriteError(w, r, http.StatusUnprocessableEntity, "validation_error", "Run Now is only supported for snowflake and powerbi services (use Upload Artifacts for dbt)")
 		return
 	}
 	if !row.IsEnabled {
 		WriteError(w, r, http.StatusConflict, "conflict", "Service is disabled")
 		return
 	}
-	if s.snowflakeRunEnqueue == nil {
+	if row.Platform == "snowflake" && s.snowflakeRunEnqueue == nil {
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
+		return
+	}
+	if row.Platform == "powerbi" && s.powerbiRunEnqueue == nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Job enqueue is not configured")
 		return
 	}
@@ -321,7 +380,11 @@ func (s *Server) handleRunService(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Resume: reuse a failed/partial run of this service and continue from its checkpoint.
-	runID := "sf-" + uuid.NewString()
+	runPrefix := "sf-"
+	if row.Platform == "powerbi" {
+		runPrefix = "pbi-"
+	}
+	runID := runPrefix + uuid.NewString()
 	status := "running"
 	fresh := false
 	if reqBody.Resume {
@@ -337,7 +400,7 @@ func (s *Server) handleRunService(w http.ResponseWriter, r *http.Request) {
 	}
 	if !fresh {
 		if _, cerr := q.CreateServiceIngestionRun(ctx, sqlcdb.CreateServiceIngestionRunParams{
-			SourceType: "snowflake", RunID: runID, Producer: "lensadata-ui", Status: "running",
+			SourceType: row.Platform, RunID: runID, Producer: "lensadata-ui", Status: "running",
 			ServiceID: row.ID, TriggeredBy: pgUUID(user.ID), Summary: []byte("{}"),
 		}); cerr != nil {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to record ingestion run")
@@ -346,13 +409,29 @@ func (s *Server) handleRunService(w http.ResponseWriter, r *http.Request) {
 	}
 	var cfg map[string]any
 	_ = json.Unmarshal(row.ConnectionConfig, &cfg)
-	s.attachLineageWatermarks(ctx, row.ID, cfg)
-	args := jobs.SnowflakeIngestArgs{
-		RunID: runID, ServiceID: uuidString(row.ID), ServiceName: row.Name,
-		Config: cfg, SecretsEnc: base64.StdEncoding.EncodeToString(s.loadSecrets(ctx, row.ID)),
-		Fresh: fresh,
+	var jobID int64
+	var jerr error
+	if row.Platform == "powerbi" {
+		targetName := ""
+		if row.TargetServiceName.Valid {
+			targetName = row.TargetServiceName.String
+		}
+		args := jobs.PowerbiIngestArgs{
+			RunID: runID, ServiceID: uuidString(row.ID), ServiceName: row.Name,
+			TargetServiceName: targetName,
+			Config:            cfg, SecretsEnc: base64.StdEncoding.EncodeToString(s.loadSecrets(ctx, row.ID)),
+			Fresh: fresh,
+		}
+		jobID, jerr = s.powerbiRunEnqueue(ctx, tx, args)
+	} else {
+		s.attachLineageWatermarks(ctx, row.ID, cfg)
+		args := jobs.SnowflakeIngestArgs{
+			RunID: runID, ServiceID: uuidString(row.ID), ServiceName: row.Name,
+			Config: cfg, SecretsEnc: base64.StdEncoding.EncodeToString(s.loadSecrets(ctx, row.ID)),
+			Fresh: fresh,
+		}
+		jobID, jerr = s.snowflakeRunEnqueue(ctx, tx, args)
 	}
-	jobID, jerr := s.snowflakeRunEnqueue(ctx, tx, args)
 	if jerr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to enqueue ingestion job")
 		return

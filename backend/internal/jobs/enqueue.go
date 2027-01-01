@@ -91,6 +91,15 @@ func (e *Enqueuer) EnqueueSnowflakeIngestTx(ctx context.Context, tx pgx.Tx, args
 	return res.Job.ID, nil
 }
 
+// EnqueuePowerbiIngestTx inserts a powerbi_ingest job inside the caller's transaction.
+func (e *Enqueuer) EnqueuePowerbiIngestTx(ctx context.Context, tx pgx.Tx, args PowerbiIngestArgs) (int64, error) {
+	res, err := e.client.InsertTx(ctx, tx, args, nil)
+	if err != nil {
+		return 0, fmt.Errorf("insert powerbi ingest job: %w", err)
+	}
+	return res.Job.ID, nil
+}
+
 // EnqueueDbtUploadTx inserts a dbt_upload_ingest job inside the caller's transaction.
 func (e *Enqueuer) EnqueueDbtUploadTx(ctx context.Context, tx pgx.Tx, args DbtUploadIngestArgs) (int64, error) {
 	res, err := e.client.InsertTx(ctx, tx, args, nil)
@@ -111,6 +120,10 @@ func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 	})
 	river.AddWorker(workers, &SnowflakeIngestWorker{
 		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
+		SecretsKey: secrets.DeriveKey(cfg.EffectiveSecretsKey()), HTTPClient: &http.Client{}, Logger: logger,
+	})
+	river.AddWorker(workers, &PowerbiIngestWorker{
+		Cfg: cfg, DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
 		SecretsKey: secrets.DeriveKey(cfg.EffectiveSecretsKey()), HTTPClient: &http.Client{}, Logger: logger,
 	})
 

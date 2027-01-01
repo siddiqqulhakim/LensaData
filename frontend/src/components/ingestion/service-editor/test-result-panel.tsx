@@ -4,7 +4,7 @@ import type { IngestionRunLogEntry, ServiceTestResult } from '@/api/client'
 import { Badge } from '@/components/ui'
 import { StructuredLogViewer } from '@/components/ingestion/structured-log-viewer'
 
-const CAPABILITY_ROWS: { key: string; label: string; help: string }[] = [
+const SNOWFLAKE_CAPABILITY_ROWS: { key: string; label: string; help: string }[] = [
   { key: 'get_ddl_accessible', label: 'GET_DDL', help: 'Object DDL for SQL preview and lineage parsing' },
   { key: 'tag_references_accessible', label: 'TAG_REFERENCES', help: 'Snowflake object tags for governance' },
   { key: 'object_dependencies', label: 'OBJECT_DEPENDENCIES', help: 'Snowsight-style table lineage (ACCOUNT_USAGE)' },
@@ -14,6 +14,12 @@ const CAPABILITY_ROWS: { key: string; label: string; help: string }[] = [
   { key: 'policy_references_accessible', label: 'POLICY_REFERENCES', help: 'Masking, row access, aggregation, and tag-based policies' },
   { key: 'grants_accessible', label: 'GRANTS_TO_ROLES', help: 'Object grants and role privileges from ACCOUNT_USAGE' },
   { key: 'internal_marketplace_accessible', label: 'INTERNAL MARKETPLACE', help: 'Snowflake Organizational Listings (SHOW AVAILABLE LISTINGS / INFORMATION_SCHEMA.LISTINGS)' },
+]
+
+const POWERBI_CAPABILITY_ROWS: { key: string; label: string; help: string }[] = [
+  { key: 'oauth_token_ok', label: 'ENTRA ID OAUTH2', help: 'Service Principal client_credentials token acquired for Power BI API' },
+  { key: 'scanner_api_accessible', label: 'ADMIN SCANNER API', help: 'Read-only Admin APIs (/admin/workspaces/modified & getInfo) for full metadata & lineage' },
+  { key: 'workspace_api_accessible', label: 'WORKSPACE API', help: 'Standard Workspace REST API (/groups) fallback for assigned workspaces' },
 ]
 
 function capabilityStatus(value: unknown): 'ok' | 'fail' | 'unknown' {
@@ -31,6 +37,8 @@ export function TestResultPanel({
 }) {
   const [showLogs, setShowLogs] = useState(Boolean(defaultShowLogs))
   const caps = result.capabilities ?? {}
+  const isPowerbi = caps.platform === 'powerbi' || 'oauth_token_ok' in caps || 'scanner_api_accessible' in caps
+  const capabilityRows = isPowerbi ? POWERBI_CAPABILITY_ROWS : SNOWFLAKE_CAPABILITY_ROWS
   const logs = result.logs ?? []
   const warnings = (caps.warnings as unknown[] | undefined) ?? []
   return (
@@ -46,9 +54,9 @@ export function TestResultPanel({
             {result.message}
           </div>
 
-          {result.ok && (
+          {(result.ok || isPowerbi) && (
             <div className="grid grid-cols-1 gap-x-4 gap-y-1.5 sm:grid-cols-2">
-              {CAPABILITY_ROWS.map((row) => {
+              {capabilityRows.map((row) => {
                 const status = capabilityStatus(caps[row.key])
                 return (
                   <div key={row.key} className="flex items-start gap-1.5" title={row.help}>
@@ -74,6 +82,15 @@ export function TestResultPanel({
               <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Databases found</span>
               {(caps.databases_found as string[]).map((d) => (
                 <Badge key={d} variant="outline" className="!text-[10px]">{d}</Badge>
+              ))}
+            </div>
+          )}
+
+          {Array.isArray(caps.workspaces_found) && (caps.workspaces_found as string[]).length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-slate-500">Workspaces found</span>
+              {(caps.workspaces_found as string[]).map((w) => (
+                <Badge key={w} variant="outline" className="!text-[10px]">{w}</Badge>
               ))}
             </div>
           )}

@@ -41,8 +41,8 @@ export function ScheduleEditorDrawer({
   onSaved: () => void
 }) {
   const toast = useToast()
-  const snowflakeServices = useMemo(
-    () => services.filter((s) => s.platform === 'snowflake'),
+  const schedulableServices = useMemo(
+    () => services.filter((s) => s.platform === 'snowflake' || s.platform === 'powerbi'),
     [services],
   )
 
@@ -71,9 +71,9 @@ export function ScheduleEditorDrawer({
       setPreset(parseCronToPreset(editing.cron_expr))
     } else {
       const initialSvcId =
-        defaultServiceId && snowflakeServices.some((s) => s.id === defaultServiceId)
+        defaultServiceId && schedulableServices.some((s) => s.id === defaultServiceId)
           ? defaultServiceId
-          : (snowflakeServices[0]?.id ?? '')
+          : (schedulableServices[0]?.id ?? '')
       setServiceId(initialSvcId)
       setName('')
       setDescription('')
@@ -88,7 +88,7 @@ export function ScheduleEditorDrawer({
         customCron: '0 2 * * *',
       })
     }
-  }, [open, editing, defaultServiceId, snowflakeServices])
+  }, [open, editing, defaultServiceId, schedulableServices])
 
   const cronExpr = useMemo(() => buildCronFromPreset(preset), [preset])
   const debouncedCron = useDebouncedValue(cronExpr, 250)
@@ -109,13 +109,13 @@ export function ScheduleEditorDrawer({
 
   const serviceOptions = useMemo(
     () =>
-      snowflakeServices.map((s) => ({
+      schedulableServices.map((s) => ({
         value: s.id,
         label: s.display_name,
         description: s.name,
-        badge: s.is_enabled ? 'snowflake' : 'disabled',
+        badge: s.is_enabled ? s.platform : 'disabled',
       })),
-    [snowflakeServices],
+    [schedulableServices],
   )
 
   const tzOptions = useMemo(() => timezoneOptions(timezone), [timezone])
@@ -196,7 +196,7 @@ export function ScheduleEditorDrawer({
               {editing ? `Edit Schedule — ${editing.name}` : 'Add Ingestion Schedule'}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Automatically trigger recurring Snowflake ingestion runs with single-flight overlap protection.
+              Automatically trigger recurring Snowflake or Power BI ingestion runs with single-flight overlap protection.
             </p>
           </div>
           <Button variant="ghost" size="icon" onClick={onClose} aria-label="Close">
@@ -206,16 +206,16 @@ export function ScheduleEditorDrawer({
 
         {/* Body */}
         <div className="flex-1 space-y-4 overflow-y-auto px-6 py-5">
-          <SectionCard title="Target & Identity" description="Choose the Snowflake service and name this schedule.">
+          <SectionCard title="Target & Identity" description="Choose the connector service and name this schedule.">
             <div className="space-y-3">
-              <Field label="Snowflake Service" hint={editing ? 'Target service cannot be changed after creation.' : 'Scheduled runs use this service’s saved configuration and encrypted credentials.'}>
+              <Field label="Service" hint={editing ? 'Target service cannot be changed after creation.' : 'Scheduled runs use this service’s saved configuration and encrypted credentials.'}>
                 <SearchableCombobox
                   value={serviceId}
                   onValueChange={setServiceId}
                   options={serviceOptions}
-                  placeholder={snowflakeServices.length === 0 ? 'No Snowflake services configured' : 'Select Snowflake service…'}
-                  ariaLabel="Target Snowflake service"
-                  disabled={Boolean(editing) || snowflakeServices.length === 0}
+                  placeholder={schedulableServices.length === 0 ? 'No Snowflake or Power BI services configured' : 'Select service…'}
+                  ariaLabel="Target service"
+                  disabled={Boolean(editing) || schedulableServices.length === 0}
                 />
               </Field>
               <div className="grid gap-3 sm:grid-cols-2">
@@ -416,7 +416,7 @@ export function ScheduleEditorDrawer({
           <SectionCard title="Activation" description="Paused schedules remain saved but do not enqueue automatic runs.">
             <ToggleRow
               label="Schedule enabled"
-              description="Automatically enqueue Snowflake ingestion runs at each scheduled occurrence."
+              description="Automatically enqueue ingestion runs at each scheduled occurrence."
               checked={isEnabled}
               onChange={setIsEnabled}
             />
