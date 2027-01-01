@@ -1,6 +1,6 @@
-# Verified false positives from historical integration test FQN fixtures (asset_key / haulKey).
-ade3567e497e830c35637537419f0dd635e40723:backend/internal/integration/fase4c_test.go:generic-api-key:128
-ade3567e497e830c35637537419f0dd635e40723:backend/internal/integration/fase4b_test.go:generic-api-key:51
-abad0758b3291f736473489bf5cf5cb45d8e5c83:backend/internal/integration/fase4a_test.go:generic-api-key:197
-abad0758b3291f736473489bf5cf5cb45d8e5c83:backend/internal/integration/fase4a_test.go:generic-api-key:346
-abad0758b3291f736473489bf5cf5cb45d8e5c83:backend/internal/integration/fase4a_test.go:generic-api-key:399
+# Verified false positives from integration test FQN fixtures (asset_key / haulKey / key2 / keyB).
+02f2ac270c558644330792467bff7ca101c62727:backend/internal/integration/fase4c_test.go:generic-api-key:147
+02f2ac270c558644330792467bff7ca101c62727:backend/internal/integration/fase4b_test.go:generic-api-key:51
+02f2ac270c558644330792467bff7ca101c62727:backend/internal/integration/fase4a_test.go:generic-api-key:275
+02f2ac270c558644330792467bff7ca101c62727:backend/internal/integration/fase4a_test.go:generic-api-key:424
+02f2ac270c558644330792467bff7ca101c62727:backend/internal/integration/fase4a_test.go:generic-api-key:477
