@@ -1,5 +1,11 @@
 # LensaData
 
+[![Release](https://img.shields.io/github/v/release/siddiqqulhakim/LensaData?style=flat-square&color=38BDF8&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/releases)
+[![License](https://img.shields.io/badge/License-Apache--2.0-34D399?style=flat-square&labelColor=0F172A)](LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/siddiqqulhakim/LensaData?style=flat-square&color=FBBF24&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/stargazers)
+[![CI](https://img.shields.io/github/actions/workflow/status/siddiqqulhakim/LensaData/ci.yml?branch=master&label=CI&style=flat-square&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/actions/workflows/ci.yml)
+[![Security](https://img.shields.io/github/actions/workflow/status/siddiqqulhakim/LensaData/security.yml?branch=master&label=Security&style=flat-square&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/actions/workflows/security.yml)
+
 **Bahasa Indonesia** | [English](README.en.md)
 
 **LensaData** adalah platform internal **Metadata Management & Data Governance** untuk membantu tim data dan bisnis menemukan aset data, memahami asal-usul data (*lineage*), menjaga kualitas data, dan mengelola tata kelola data dalam satu tempat.
@@ -156,3 +162,12 @@ Jika Anda ingin mengekspos LensaData secara aman lewat domain Cloudflare (misaln
 - **Spesifikasi REST API (OpenAPI 3.1):** [api/openapi.yaml](api/openapi.yaml)
 - **Kontrak Event Ingestion (JSON Schema):** [api/ingestion-schema.json](api/ingestion-schema.json)
 - **Panduan Teknis Mendalam (Arsitektur, Migrasi, Invarian RBAC & Lineage):** [MEMORY.md](MEMORY.md)
+- **Riwayat Perubahan (Changelog):** [CHANGELOG.md](CHANGELOG.md)
+- **Panduan Kontribusi:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Kebijakan Keamanan:** [SECURITY.md](SECURITY.md)
+
+---
+
+## Lisensi
+
+Proyek ini dirilis di bawah lisensi **Apache License 2.0** — lihat berkas [LICENSE](LICENSE) untuk detail lengkap.

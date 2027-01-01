@@ -1,5 +1,11 @@
 # LensaData
 
+[![Release](https://img.shields.io/github/v/release/siddiqqulhakim/LensaData?style=flat-square&color=38BDF8&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/releases)
+[![License](https://img.shields.io/badge/License-Apache--2.0-34D399?style=flat-square&labelColor=0F172A)](LICENSE)
+[![GitHub Stars](https://img.shields.io/github/stars/siddiqqulhakim/LensaData?style=flat-square&color=FBBF24&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/stargazers)
+[![CI](https://img.shields.io/github/actions/workflow/status/siddiqqulhakim/LensaData/ci.yml?branch=master&label=CI&style=flat-square&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/actions/workflows/ci.yml)
+[![Security](https://img.shields.io/github/actions/workflow/status/siddiqqulhakim/LensaData/security.yml?branch=master&label=Security&style=flat-square&labelColor=0F172A)](https://github.com/siddiqqulhakim/LensaData/actions/workflows/security.yml)
+
 [Bahasa Indonesia](README.md) | **English**
 
 **LensaData** is an internal **Metadata Management & Data Governance** platform that helps data and business teams discover data assets, trace data lineage, monitor data quality, and manage governance workflows in one place.
@@ -156,3 +162,12 @@ To expose LensaData securely over HTTPS through a Cloudflare domain (e.g., from 
 - **REST API Spec (OpenAPI 3.1):** [api/openapi.yaml](api/openapi.yaml)
 - **Ingestion Event Contract (JSON Schema):** [api/ingestion-schema.json](api/ingestion-schema.json)
 - **Deep Technical Reference (Architecture, Migrations, RBAC & Lineage Invariants):** [MEMORY.md](MEMORY.md)
+- **Changelog:** [CHANGELOG.md](CHANGELOG.md)
+- **Contributing Guidelines:** [CONTRIBUTING.md](CONTRIBUTING.md)
+- **Security Policy:** [SECURITY.md](SECURITY.md)
+
+---
+
+## License
+
+This project is licensed under the **Apache License 2.0** — see the [LICENSE](LICENSE) file for details.
