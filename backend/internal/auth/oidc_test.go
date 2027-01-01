@@ -67,14 +67,14 @@ func TestValidateReturnTo(t *testing.T) {
 }
 
 func TestIsEmailDomainAllowed(t *testing.T) {
-	if !IsEmailDomainAllowed("alice@amman.co.id", nil) {
+	if !IsEmailDomainAllowed("alice@example.com", nil) {
 		t.Errorf("empty allowlist should allow valid email")
 	}
 	if IsEmailDomainAllowed("not-an-email", nil) {
 		t.Errorf("invalid email must be rejected")
 	}
-	allowed := []string{"@Amman.co.id", "partner.com"}
-	if !IsEmailDomainAllowed("Alice@AMMAN.CO.ID", allowed) {
+	allowed := []string{"@Example.com", "partner.com"}
+	if !IsEmailDomainAllowed("Alice@EXAMPLE.COM", allowed) {
 		t.Errorf("case-insensitive allowed domain should pass")
 	}
 	if !IsEmailDomainAllowed("bob@partner.com", allowed) {
@@ -83,7 +83,7 @@ func TestIsEmailDomainAllowed(t *testing.T) {
 	if IsEmailDomainAllowed("eve@gmail.com", allowed) {
 		t.Errorf("disallowed domain must be rejected")
 	}
-	if IsEmailDomainAllowed("eve@evil-amman.co.id", allowed) {
+	if IsEmailDomainAllowed("eve@evil-example.com", allowed) {
 		t.Errorf("suffix-spoofed domain must be rejected")
 	}
 }
@@ -214,7 +214,7 @@ func TestVerifyIDToken_MockJWKS(t *testing.T) {
 		"nonce":          "nonce-abc",
 		"exp":            now.Add(10 * time.Minute).Unix(),
 		"iat":            now.Unix(),
-		"email":          "siti@amman.co.id",
+		"email":          "siti@example.com",
 		"email_verified": true,
 		"name":           "Siti Rahma",
 		"groups":         []string{"data-stewards", "mining"},
@@ -223,7 +223,7 @@ func TestVerifyIDToken_MockJWKS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("valid RS256 failed: %v", err)
 	}
-	if got.Subject != "oidc-sub-001" || got.Email != "siti@amman.co.id" || got.Name != "Siti Rahma" || len(got.Groups) != 2 {
+	if got.Subject != "oidc-sub-001" || got.Email != "siti@example.com" || got.Name != "Siti Rahma" || len(got.Groups) != 2 {
 		t.Fatalf("unexpected claims: %+v", got)
 	}
 
@@ -234,14 +234,14 @@ func TestVerifyIDToken_MockJWKS(t *testing.T) {
 		"aud":                []string{"lensadata-client"},
 		"nonce":              "nonce-ec",
 		"exp":                now.Add(10 * time.Minute).Unix(),
-		"preferred_username": "budi@amman.co.id",
+		"preferred_username": "budi@example.com",
 		"name":               "Budi Santoso",
 	}
 	gotEC, err := client.VerifyIDToken(ctx, signES256JWT(t, ecKey, "ec-1", entraClaims), "nonce-ec")
 	if err != nil {
 		t.Fatalf("valid ES256 Entra-style failed: %v", err)
 	}
-	if gotEC.Email != "budi@amman.co.id" || gotEC.EmailVerified != nil {
+	if gotEC.Email != "budi@example.com" || gotEC.EmailVerified != nil {
 		t.Fatalf("unexpected entra claims: %+v", gotEC)
 	}
 

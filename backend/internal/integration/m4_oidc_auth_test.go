@@ -225,7 +225,7 @@ func startMockOIDCLogin(t *testing.T, env *testEnv, returnTo string) (state, non
 
 func TestM4_OIDC_FullFlow_Replay_Domain_Inactive_Placeholder_ProdFailClosed(t *testing.T) {
 	mock := newMockOIDCServer(t)
-	env := setupOIDCEnv(t, "production", "oidc", mock, []string{"amman.co.id"})
+	env := setupOIDCEnv(t, "production", "oidc", mock, []string{"example.com"})
 	ctx := context.Background()
 
 	// Ensure no stale default role interferes with the zero-binding provisioning check,
@@ -236,7 +236,7 @@ func TestM4_OIDC_FullFlow_Replay_Domain_Inactive_Placeholder_ProdFailClosed(t *t
 
 	// Cleanup any synthetic test users & oauth states created by this test.
 	t.Cleanup(func() {
-		_, _ = env.pool.Exec(context.Background(), `DELETE FROM users WHERE email LIKE 'm4test-%@amman.co.id' OR email = 'm4test-ph@placeholder.local'`)
+		_, _ = env.pool.Exec(context.Background(), `DELETE FROM users WHERE email LIKE 'm4test-%@example.com' OR email = 'm4test-ph@placeholder.local'`)
 		_, _ = env.pool.Exec(context.Background(), `DELETE FROM auth_oauth_states`)
 		if prevDefaultID != nil && *prevDefaultID != "" {
 			_, _ = env.pool.Exec(context.Background(), `UPDATE roles SET is_default = TRUE WHERE id = $1::uuid`, *prevDefaultID)
@@ -270,7 +270,7 @@ func TestM4_OIDC_FullFlow_Replay_Domain_Inactive_Placeholder_ProdFailClosed(t *t
 
 	// 3. Full OIDC login -> callback -> cookie -> /api/v1/me (new user with 0 permissions).
 	state, nonce, challenge := startMockOIDCLogin(t, env, "/marketplace")
-	newEmail := "m4test-new@amman.co.id"
+	newEmail := "m4test-new@example.com"
 	mock.issueCode("code-new-1", challenge, map[string]any{
 		"iss":            mock.server.URL,
 		"sub":            "sub-m4-new-1",
@@ -280,7 +280,7 @@ func TestM4_OIDC_FullFlow_Replay_Domain_Inactive_Placeholder_ProdFailClosed(t *t
 		"email":          newEmail,
 		"email_verified": true,
 		"name":           "M4 New User",
-		"groups":         []string{"amman-business"},
+		"groups":         []string{"corp-business"},
 	})
 	cbRec := env.do(http.MethodGet, "/api/v1/auth/callback?code=code-new-1&state="+url.QueryEscape(state), nil, nil, nil)
 	if cbRec.Code != http.StatusFound || cbRec.Header().Get("Location") != "/marketplace" {
@@ -347,7 +347,7 @@ func TestM4_OIDC_FullFlow_Replay_Domain_Inactive_Placeholder_ProdFailClosed(t *t
 	// 6. Inactive user is rejected.
 	if _, err := env.pool.Exec(ctx, `
 		INSERT INTO users (email, display_name, oidc_subject, is_active, auth_provider)
-		VALUES ('m4test-inactive@amman.co.id', 'Inactive User', 'sub-m4-inactive', false, 'oidc')
+		VALUES ('m4test-inactive@example.com', 'Inactive User', 'sub-m4-inactive', false, 'oidc')
 		ON CONFLICT (email) DO UPDATE SET is_active = false, oidc_subject = 'sub-m4-inactive'`); err != nil {
 		t.Fatalf("seed inactive user: %v", err)
 	}
@@ -358,7 +358,7 @@ func TestM4_OIDC_FullFlow_Replay_Domain_Inactive_Placeholder_ProdFailClosed(t *t
 		"aud":   "lensadata-test-client",
 		"nonce": nonce3,
 		"exp":   time.Now().UTC().Add(10 * time.Minute).Unix(),
-		"email": "m4test-inactive@amman.co.id",
+		"email": "m4test-inactive@example.com",
 		"name":  "Inactive User",
 	})
 	inactRec := env.do(http.MethodGet, "/api/v1/auth/callback?code=code-inactive&state="+url.QueryEscape(state3), nil, nil, map[string]string{"Accept": "application/json"})
@@ -415,14 +415,14 @@ func TestM4_OIDC_FullFlow_Replay_Domain_Inactive_Placeholder_ProdFailClosed(t *t
 
 func TestDefaultRole_SingleDefaultEnforced_And_OIDCAutoAssign(t *testing.T) {
 	mock := newMockOIDCServer(t)
-	env := setupOIDCEnv(t, "development", "both", mock, []string{"amman.co.id"})
+	env := setupOIDCEnv(t, "development", "both", mock, []string{"example.com"})
 	ctx := context.Background()
 
 	// Preserve any pre-existing default role in dev DB and clean up all test records afterwards.
 	var prevDefaultID *string
 	_ = env.pool.QueryRow(ctx, `SELECT id::text FROM roles WHERE is_default = TRUE LIMIT 1`).Scan(&prevDefaultID)
 	t.Cleanup(func() {
-		_, _ = env.pool.Exec(context.Background(), `DELETE FROM users WHERE email LIKE 'defrole-%@amman.co.id'`)
+		_, _ = env.pool.Exec(context.Background(), `DELETE FROM users WHERE email LIKE 'defrole-%@example.com'`)
 		_, _ = env.pool.Exec(context.Background(), `DELETE FROM roles WHERE name IN ('new_user_def_test', 'new_user_alt_test')`)
 		_, _ = env.pool.Exec(context.Background(), `UPDATE roles SET is_default = FALSE WHERE is_default = TRUE`)
 		if prevDefaultID != nil && *prevDefaultID != "" {
@@ -490,7 +490,7 @@ func TestDefaultRole_SingleDefaultEnforced_And_OIDCAutoAssign(t *testing.T) {
 		"aud":            "lensadata-test-client",
 		"nonce":          nonce,
 		"exp":            time.Now().UTC().Add(10 * time.Minute).Unix(),
-		"email":          "defrole-user1@amman.co.id",
+		"email":          "defrole-user1@example.com",
 		"email_verified": true,
 		"name":           "Default Role User",
 	})
@@ -540,7 +540,7 @@ func TestDefaultRole_SingleDefaultEnforced_And_OIDCAutoAssign(t *testing.T) {
 		"aud":            "lensadata-test-client",
 		"nonce":          nonce2,
 		"exp":            time.Now().UTC().Add(10 * time.Minute).Unix(),
-		"email":          "defrole-user2@amman.co.id",
+		"email":          "defrole-user2@example.com",
 		"email_verified": true,
 		"name":           "No Default User",
 	})

@@ -7,21 +7,21 @@ import (
 
 func TestFormatMissingMarketplaceAssetsWarning(t *testing.T) {
 	msg := formatMissingMarketplaceAssetsWarning(
-		"MORS Analytics",
-		"GZ1MAZ8IT7S",
+		"Operations Analytics",
+		"LISTING001",
 		[]string{
-			"amman_edwh.details.sos_asset_current_status",
-			"amman_edwh.details.sos_asset_history",
-			"amman_edwh.mvp.aida_sensor_tag_config",
-			"amman_edwh.mvp.feat_cc_refined_1h",
+			"analytics_dw.details.asset_current_status",
+			"analytics_dw.details.asset_history",
+			"analytics_dw.mvp.sensor_tag_config",
+			"analytics_dw.mvp.feature_metrics_1h",
 		},
-		map[string]struct{}{"amman_edwh": {}},
+		map[string]struct{}{"analytics_dw": {}},
 	)
 	for _, want := range []string{
-		`"MORS Analytics" (GZ1MAZ8IT7S)`,
+		`"Operations Analytics" (LISTING001)`,
 		"4 member asset(s)",
-		"database(s) [amman_edwh]",
-		"amman_edwh.details.sos_asset_current_status",
+		"database(s) [analytics_dw]",
+		"analytics_dw.details.asset_current_status",
 		"(+1 more)",
 	} {
 		if !strings.Contains(msg, want) {
