@@ -13,7 +13,6 @@ import {
   PanelLeftOpen,
   Search,
   Settings,
-  ShieldCheck,
   Store,
   Sun,
   X,
@@ -24,6 +23,7 @@ import {
 import { hasAnyPermission, NAV_PERMS, useAuth } from '@/hooks/auth'
 import { useQuery } from '@tanstack/react-query'
 import { CommandPalette } from '@/components/command-palette'
+import { BrandLogo } from '@/components/brand-logo'
 import { api } from '@/api/client'
 import { Button, Badge } from '@/components/ui'
 import { cn } from '@/lib/utils'
@@ -116,8 +116,8 @@ export function AppShell() {
           mobileOpen ? 'translate-x-0' : '-translate-x-full lg:translate-x-0',
         )}
       >
-        <div className="flex h-14 items-center gap-2 border-b border-slate-200 px-4 dark:border-slate-800">
-          <ShieldCheck className="h-6 w-6 shrink-0 text-emerald-600" />
+        <div className="flex h-14 items-center gap-2.5 border-b border-slate-200 px-4 dark:border-slate-800">
+          <BrandLogo className="h-7 w-7 shrink-0" />
           {!collapsed && (
             <div className="min-w-0">
               <div className="truncate text-sm font-bold">LensaData</div>

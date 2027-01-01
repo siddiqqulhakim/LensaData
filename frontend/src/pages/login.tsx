@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { AlertCircle, LogIn, ShieldCheck } from 'lucide-react'
+import { AlertCircle, LogIn } from 'lucide-react'
+import { BrandLogo } from '@/components/brand-logo'
 import { api } from '@/api/client'
 import { useAuth } from '@/hooks/auth'
 import { Button, Card, CardContent, CardHeader, CardTitle, Badge } from '@/components/ui'
@@ -70,8 +71,8 @@ export default function LoginPage() {
     <div className="flex min-h-screen items-center justify-center bg-slate-50 p-4 dark:bg-slate-950">
       <Card className="w-full max-w-lg">
         <CardHeader>
-          <div className="flex items-center gap-2">
-            <ShieldCheck className="h-6 w-6 text-emerald-600" />
+          <div className="flex items-center gap-2.5">
+            <BrandLogo className="h-8 w-8 shrink-0" />
             <CardTitle>Sign in to LensaData</CardTitle>
           </div>
           <p className="text-sm text-slate-500">
