@@ -1,7 +1,7 @@
 # MEMORY.md — LensaData Technical Handoff for AI Agents
 
 > **Purpose:** Durable, current-state technical reference for the LensaData repository. Read before modifying code.
-> **Current State (2027-01-02):** Fase 0–4F + Milestones M0–M4 + Documentation Tab (`00026`) + Granular RBAC & Role Editor (`00027`) + Default Role, Strict Marketplace Guard & Dynamic Nav (`00028`) + Ingestion Scheduler (`00029`) + Microsoft Power BI Connector (`00030`) + Glossary Groups, `/explore` Filter Bar & Column Search, Snowflake `ACCOUNT_USAGE` Supplement (`00031`) — plus post-00031 additions: Service Delete with optional asset & orphan stub purge, ACCOUNT_USAGE table/column/lineage supplement, Explore disjunctive facets & column search, Glossary Groups & direct term management — all complete across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00031`).
+> **Current State (2027-01-02):** Fase 0–4F + Milestones M0–M4 + Documentation Tab (`00026`) + Granular RBAC & Role Editor (`00027`) + Default Role, Strict Marketplace Guard & Dynamic Nav (`00028`) + Ingestion Scheduler (`00029`) + Microsoft Power BI Connector (`00030`) + Glossary Groups, `/explore` Filter Bar & Column Search, Snowflake `ACCOUNT_USAGE` Supplement (`00031`) + Comprehensive Append-Only Audit Log & Diffs (`00032`) + PII Masking Policy Gap Detection & Webhook Alerting (`00033`) + 100% Local ParadeDB pgvector Engine (`00034`) — all complete across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00034`).
 
 ---
 
@@ -14,7 +14,7 @@
 | Backend API & Worker | Go 1.26 (`go.mod` `go 1.26.0`, CI `go-version: '1.26'`), `chi/v5 v5.5.0`, `pgx/v5 v5.14.1`, `google/uuid v1.6.0`, `goose/v3 v3.24.3`, `river v0.27.0` (`riverpgxv5`), `jsonschema/v6 v6.0.1` |
 | SQL Codegen | `sqlc v1.30.0` (config at `backend/db/sqlc.yaml`; run `sqlc generate` from `backend/db`; generated files in `backend/internal/db/` are committed) |
 | Database | `paradedb/paradedb:0.28.4-pg17` (**pinned**, never `latest-pg17`) with `pg_search`, `vector`, `pg_trgm` |
-| Ingestion Worker | Python 3.12, `uv`, `httpx`, `jsonschema`, `cryptography`, `snowflake-connector-python`, `sqlglot>=30.41.0`, `pytest` |
+| Ingestion Worker | Python 3.12, `uv`, `httpx`, `jsonschema`, `cryptography`, `snowflake-connector-python`, `sqlglot>=30.41.0`, `fastembed>=0.4.2` (CPU ONNX local embeddings), `pytest` |
 | Frontend | React 19, TypeScript ~5.7, Vite 6, Tailwind CSS v4 (`@tailwindcss/vite`), TanStack Query v5, React Router v7, `@radix-ui/react-select` + `react-popover`, `@xyflow/react`, `@dagrejs/dagre`, `lucide-react`, `openapi-typescript` |
 | Reverse Proxy | `nginxinc/nginx-unprivileged:alpine` (`/etc/nginx/templates/default.conf.template` via `NGINX_RESOLVER` default `127.0.0.11` and `API_UPSTREAM` default `http://api:8080`; preserves incoming `X-Forwarded-Proto` via `map`; `client_max_body_size 2m` default, `105m` for `/api/v1/ingestion/dbt/upload`, `30m` for documentation upload routes; gzip, SPA fallback) |
 
@@ -33,10 +33,10 @@ backend/
   Dockerfile                                # builder → runtime(api|worker|migrate) + test; creates /data/uploads (uid 10001)
   cmd/{api,migrate,worker}/main.go
   db/
-    sqlc.yaml                               # run `sqlc generate` from backend/db
-    migrations/00001..00031_*.sql           # 31 goose migrations
-    queries/                                # admin_domains, admin_roles, auth_oidc, auth_rbac, catalog, documentation,
-                                            # dq_scores, governance, ingestion_schedules, marketplace, run_logs,
+    sqlc.yaml                               # run `sqlc generate` from backend/db (maps `vector` -> pgtype.Text)
+    migrations/00001..00034_*.sql           # 34 goose migrations
+    queries/                                # admin_domains, admin_roles, audit_logs, auth_oidc, auth_rbac, catalog, documentation,
+                                            # dq_scores, governance, ingestion_schedules, marketplace, pii_gaps, run_logs,
                                             # sample_data, services, tags
   internal/
     auth/                                   # session.go (HMAC cookie), auth.go (single-query RBAC loader, middleware, BearerToken), oidc.go (PKCE, JWKS, ID token verify)
@@ -46,18 +46,19 @@ backend/
     db/                                     # sqlc generated — do NOT edit by hand
     secrets/                                # AES-256-GCM service credential encryption (key from SECRETS_ENCRYPTION_KEY or SESSION_SECRET)
     schedule/                               # 5-field standard cron parser + IANA timezone (embedded tzdata)
-    jobs/                                   # enqueue.go, ping.go, dbt_upload.go, snowflake_ingest.go, powerbi_ingest.go, scheduler.go, run_helpers.go
+    jobs/                                   # enqueue.go, ping.go, dbt_upload.go, snowflake_ingest.go, powerbi_ingest.go,
+                                            # pii_gap_alert.go, embed_sync.go, scheduler.go, run_helpers.go
     catalog/
       dbt_types.go, dbt_ingest.go, catalog_upsert.go
       snowflake_types.go, snowflake_ingest.go, snowflake_asset.go
       powerbi_types.go, powerbi_ingest.go
-      dq_score.go, marketplace.go, propagation.go, queries.go, tagsync.go
+      dq_score.go, marketplace.go, pii_gap_detector.go, propagation.go, queries.go, tagsync.go
     httpapi/
-      routes.go, handlers.go, helpers.go, errors.go, middleware.go, audit.go
+      routes.go, handlers.go, helpers.go, errors.go, middleware.go, audit.go, audit_recorder.go, audit_logs.go
       admin_domains.go, admin_users.go, admin_roles.go, nuke.go
       auth_oidc.go
-      catalog_list.go, catalog_facets.go, catalog_columns_search.go, catalog_detail.go, lineage_graph.go
-      glossary.go, governance_requests.go, governance_propagation.go, approvals.go, classifications.go
+      catalog_list.go, catalog_facets.go, catalog_columns_search.go, catalog_detail.go, lineage_graph.go, vector_search.go
+      glossary.go, governance_requests.go, governance_propagation.go, pii_gaps.go, approvals.go, classifications.go
       impact.go, asset_edits.go, quality.go, profile.go, dq_scores.go, sample_data.go, tags.go
       documentation.go, hackolade_parser.go (+ test)
       marketplace_types.go, marketplace_handlers.go, marketplace_lineage.go
@@ -79,25 +80,25 @@ frontend/
       auth-provider.tsx, layout.tsx, command-palette.tsx, modal.tsx, platform-icon.tsx,
       brand-logo.tsx, safe-markdown.tsx, sample-data-table.tsx, toast.tsx, ui.tsx, ui/pickers.tsx,
       lineage-flow.tsx (lazy), quality-explorer.tsx (lazy),
-      asset-detail/{types,schema-tab,properties-tab,profile-tab,semantic-view-panel,security-tab,sample-data-tab,sample-queries-panel}.tsx,
+      asset-detail/{types,schema-tab,properties-tab,profile-tab,semantic-view-panel,security-tab,sample-data-tab,sample-queries-panel,history-tab}.tsx,
       documentation/{documentation-tab,markdown-editor,pdf-viewer,hackolade-erd-viewer,types}.tsx,
       explore/{explore-helpers.ts,platform-rail.tsx,top-filter-bar.tsx},
       ingestion/{dbt-upload-drawer,service-editor-drawer,schedule-editor-drawer,schedule-helpers,services-tab,schedules-tab,runs-tab,structured-log-viewer}.tsx,
       ingestion/service-editor/{service-form-types,form-primitives,test-result-panel,snowflake-config-sections,powerbi-config-sections}.tsx,
       quality/{quality-helpers,quality-pills,test-detail-drawer}.tsx,
       marketplace/{overview-tab,assets-tab,dictionary-tab,sample-queries-tab,sample-data-tab,dq-metrics-tab}.tsx,
-      settings/{permission-groups.ts,roles-permissions-tab.tsx}
+      settings/{permission-groups.ts,roles-permissions-tab.tsx,audit-logs-tab.tsx}
     pages/
       login, home, discover (Explore), asset-detail, domains, glossary, glossary-detail,
-      tags, approvals, approval-detail, quality, marketplace, marketplace-detail,
+      tags, approvals, approval-detail, pii-gaps, duplicates, quality, marketplace, marketplace-detail,
       settings, settings-users, ingestion, docs, errors
 
 worker/
-  Dockerfile                                # context = repo root (uses root .dockerignore)
+  Dockerfile                                # context = repo root (uses root .dockerignore); creates /data/uploads & /data/models (uid 10001)
   pyproject.toml, uv.lock
   src/metadata_worker/
-    main.py, client.py (persistent httpx.Client), internal_server.py (:8090),
-    dbt_parser.py, sql_lineage.py, query_history_parser.py, runlog.py,
+    main.py, client.py (persistent httpx.Client), internal_server.py (:8090, incl. /internal/embed),
+    embeddings.py (FastEmbed ONNX CPU singleton), dbt_parser.py, sql_lineage.py, query_history_parser.py, runlog.py,
     snowflake_checkpoint.py, snowflake_extractor.py (backward-compatible facade),
     snowflake/{common,connection,catalog,security,sampling,marketplace,
                lineage_ddl,lineage_core,lineage_history,events,orchestrator}.py,
@@ -111,7 +112,7 @@ deploy/docker-compose.tunnel.yaml           # optional Cloudflare Tunnel (`cloud
 
 ---
 
-## 3. Database Migrations (`00001`–`00031`)
+## 3. Database Migrations (`00001`–`00034`)
 
 | Migration | Summary |
 |---|---|
@@ -129,6 +130,9 @@ deploy/docker-compose.tunnel.yaml           # optional Cloudflare Tunnel (`cloud
 | `00029` | Ingestion Scheduler: `ingestion_schedules` (cron + IANA timezone, enabled flag, next/last run, skip reason) + `ingestion_runs.schedule_id` |
 | `00030` | Power BI Connector: `powerbi` system tag group |
 | `00031` | Glossary Groups (`glossary_groups` + default `general` system group + `business_glossary_terms.group_id` backfill) + lowercase `database_name`/`schema_name` normalization |
+| `00032` | Comprehensive Audit Log: `audit_logs` enriched (`actor_email`, `actor_display_name`, `before_state`, `after_state`, `diff`, `request_id`, `ip_address`, `user_agent`, `status`) + append-only trigger `trg_audit_logs_append_only` |
+| `00033` | PII Masking Policy Gaps: `pii_policy_gaps` table + unique target index (`asset_id`, `lower(column_name)`, `classification_id`) & status/waiver indexes |
+| `00034` | ParadeDB Local Vector Engine: `embedding vector(384)`, `embedding_text_hash`, `embedded_at` + HNSW cosine indexes on `catalog_assets`, `catalog_columns`, `business_glossary_terms`, `tags` |
 
 River queue tables (`river_job`, etc.) are migrated automatically by `rivermigrate` inside `cmd/migrate`.
 
@@ -165,7 +169,9 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 ### Governance, Tags & Approvals
 - **Inline edits (`POST /catalog/assets/{id}/edits`)**: `admin` global or `data_owner` of asset domain → `mode: applied`; `data_steward`, `data_engineer`, `custodian` → ticket `asset_metadata_edit` with `status=pending_owner` (Step 1 steward skipped); optimistic lock via `base_edit_version` (`409`).
 - **Glossary & governance requests**: 2-stage approval (`data_steward` → `data_owner`; checked by role binding, NOT `glossary:approve` permission). One active pending ticket per `(target_id, request_type)` (`409`). Request types include `glossary_create`, `glossary_update`, `glossary_deprecate`, `asset_metadata_edit`. **Glossary Groups (`00031`)**: terms belong to a group (`general` system group by default; CRUD on `/glossary/groups`, system groups cannot be deleted `409`); **direct term management** is available for privileged users (`glossary:manage`/`metadata:write`/`admin:manage` — handlers accept these) via `POST/PATCH/DELETE /glossary/terms`, while standard users use `propose-update`/`propose-deprecate`/`links`.
-- **Classification/Tag propagation**: `severity >= 2` (`confidential`, `restricted`, `pii`) propagates synchronously down `lineage_edges` & `lineage_column_edges` (`source='propagated'`, never overwrites `manual`), mirrored to `tag_assignments`, and reconciled on new lineage ingest or manual removal.
+- **Classification/Tag propagation & PII Masking Policy Gaps (`00033`)**: `severity >= 2` (`confidential`, `restricted`, `pii`) propagates synchronously down `lineage_edges` & `lineage_column_edges` (`source='propagated'`, never overwrites `manual`), mirrored to `tag_assignments`, and reconciled on new lineage ingest or manual removal. `catalog.ReconcilePiiPolicyGaps` runs automatically after ingestion (`ProcessEvent`) and classification changes, flagging unprotected Snowflake columns (`severity >= 2` lacking active `MASKING_POLICY` or `is_masked=true`), auto-resolving once protected, auto-reopening expired waivers (`waived_until <= now()`), and enqueueing non-blocking River `pii_gap_alert` webhooks (`ALERT_WEBHOOK_URL`). Endpoints: `GET /governance/pii-gaps`, `/summary`, `POST /scan`, `POST /{id}/action` (`acknowledge|waive|reopen`); UI at `/compliance/pii-gaps` + banners in Asset Detail Schema/Security tabs.
+- **Comprehensive Append-Only Audit Log (`00032`)**: `RecordAudit` / `recordAuditQ` capture actor snapshot, `before_state`, `after_state`, field-level `diff`, `request_id`, `ip_address`, `user_agent`, and redact secrets (`password`, `private_key`, `client_secret`, `token`, etc.). Trigger `trg_audit_logs_append_only` blocks `DELETE` and arbitrary `UPDATE` (allowing only PostgreSQL FK `ON DELETE SET NULL` on `actor_user_id`). Endpoints: `GET /audit-logs`, `/audit-logs/facets`, `/audit-logs/export?format=csv|json` (with CSV formula injection guard), `/catalog/assets/{id}/history`. UI: **Settings → Audit Logs** tab + Asset Detail **History** tab.
+- **100% Local ParadeDB Vector Engine (`00034`, Zero External AI)**: CPU-only `fastembed` (`intfloat/multilingual-e5-small`, 384-dim, ID+EN, cached in `EMBEDDING_CACHE_DIR=/data/models`, toggleable via `VECTOR_SEARCH_ENABLED=true|false`) exposed via authenticated `POST /internal/embed` on `ingestion-worker`. Asynchronous River `embed_sync` job computes SHA-256 `embedding_text_hash` (skipping unchanged rows) and populates `catalog_assets`, `catalog_columns`, `business_glossary_terms`, and `tags`. Go API provides a 500-entry/10-min LRU query cache with 1.5s timeout fallback to BM25-only and 5 domain-RBAC-enforced features: (1) Hybrid Search (BM25 + pgvector via RRF) on `/catalog/assets`, (2) Similar Assets `GET /catalog/assets/{id}/similar`, (3) Duplicate & Redundancy Radar `GET /governance/duplicates` (`/governance/duplicates` UI), (4) Auto-Suggest Glossary & Tags `GET /catalog/assets/{id}/suggestions`, (5) Semantic Column Search on `/catalog/columns/search`; plus admin `GET /admin/embeddings/status` & `POST /admin/embeddings/backfill` (UI in **Settings → Diagnostics**).
 - **Documentation Tab (`00026`)**: `POST/GET /catalog/assets/{id}/documentation`, `/marketplace/products/{slug}/documentation`, plus `GET/PATCH/DELETE /documentation/{id}` and `GET /documentation/{id}/file`. Supports `markdown` (inline/SafeMarkdown), `pdf` (multipart, ≤25 MiB, served with PDF mime), and `hackolade_erd` (multipart JSON, ≤20 MiB, parsed into interactive ERD). Files stored under `UPLOADS_DIR/docs`. Permissions `asset_docs:read/write/delete`, `marketplace_docs:read/write/delete`, with marketplace read additionally obeying product visibility/domain scope.
 
 ### Lineage, DQ, Security, Sampling & Marketplace
@@ -187,7 +193,7 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 
 ### Docker Compose Startup Sequence
 1. `postgres` → `pg_isready` healthy (`127.0.0.1:5432`)
-2. `migrate` → goose (`00001`–`00031`) → River migrate → verify `pg_search`, `vector`, `pg_trgm` → exit 0
+2. `migrate` → goose (`00001`–`00034`) → River migrate → verify `pg_search`, `vector`, `pg_trgm` → exit 0
 3. `api` (`127.0.0.1:8080`, healthcheck `/readyz`) & `job-worker` → start after `migrate` succeeds
 4. `ingestion-worker` (`:8090` internal) → starts after `api` healthy → schema self-check + `/healthz` → optional `DBT_AUTO_INGEST` → internal HTTP server + idle loop
 5. `frontend` (`:3000`) → starts after `api` healthy
