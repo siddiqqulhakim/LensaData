@@ -14,7 +14,9 @@ import {
   GitBranch,
   Layers,
   Lock,
+  Plus,
   Shield,
+  Sparkles,
   Table2,
   TriangleAlert,
 } from 'lucide-react'
@@ -181,6 +183,20 @@ export default function AssetDetailPage() {
     enabled: Boolean(id) && tab === 'sql',
     retry: false,
   })
+  const similarAssets = useQuery({
+    queryKey: ['asset-similar', id],
+    queryFn: () => api.catalogAssetSimilar(id!, 5),
+    enabled: Boolean(id),
+    staleTime: 2 * 60_000,
+    retry: false,
+  })
+  const assetSuggestions = useQuery({
+    queryKey: ['asset-suggestions', id],
+    queryFn: () => api.catalogAssetSuggestions(id!),
+    enabled: Boolean(id),
+    staleTime: 2 * 60_000,
+    retry: false,
+  })
 
   useEffect(() => {
     setEdits(emptyEdits)
@@ -228,6 +244,7 @@ export default function AssetDetailPage() {
     },
     onSuccess: async () => {
       await queryClient.invalidateQueries({ queryKey: ['catalog-asset-by-fqn', fqn] })
+      await queryClient.invalidateQueries({ queryKey: ['asset-suggestions', id] })
       await queryClient.invalidateQueries({ queryKey: ['tag-groups'] })
       toast.success('Tags updated.')
     },
@@ -910,6 +927,105 @@ export default function AssetDetailPage() {
               <p className="text-[11px] text-slate-400">Column-level terms are edited inline in the Schema table.</p>
             </CardContent>
           </Card>
+
+          {assetSuggestions.data?.vector_ready &&
+            (assetSuggestions.data.glossary_terms.length > 0 || assetSuggestions.data.tags.length > 0) && (
+              <Card>
+                <CardHeader className="pb-2">
+                  <CardTitle className="flex items-center gap-1.5 text-sm font-semibold text-slate-600 dark:text-slate-300">
+                    <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                    Suggested Glossary &amp; Tags
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-3">
+                  {assetSuggestions.data.tags.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-medium text-slate-500">Suggested tags</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {assetSuggestions.data.tags.map((st) => (
+                          <button
+                            key={st.id}
+                            type="button"
+                            disabled={!canEdit || tagMutation.isPending}
+                            onClick={() => assignTag(null, { id: st.id, mutually_exclusive: false })}
+                            title={`${st.fqn} (${Math.round(st.similarity_score * 100)}% match)${st.description ? ` — ${st.description}` : ''}`}
+                            className="inline-flex items-center gap-1 rounded-full border border-dashed border-emerald-300 bg-emerald-50/50 px-2 py-0.5 text-[11px] font-medium text-emerald-800 transition-colors hover:border-emerald-500 hover:bg-emerald-50 disabled:cursor-default disabled:opacity-60 dark:border-emerald-800 dark:bg-emerald-950/30 dark:text-emerald-300"
+                          >
+                            {canEdit && <Plus className="h-2.5 w-2.5" />}
+                            <span>{st.name}</span>
+                            <span className="text-[10px] opacity-70">{Math.round(st.similarity_score * 100)}%</span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  {assetSuggestions.data.glossary_terms.length > 0 && (
+                    <div className="space-y-1.5">
+                      <div className="text-[11px] font-medium text-slate-500">Suggested glossary terms</div>
+                      <div className="flex flex-wrap gap-1.5">
+                        {assetSuggestions.data.glossary_terms.map((gt) => {
+                          const alreadyQueued = edits.glossary_add.some((g) => !g.column_name && g.term_id === gt.id)
+                          return (
+                            <button
+                              key={gt.id}
+                              type="button"
+                              disabled={!canEdit || alreadyQueued}
+                              onClick={() => toggleGlossary(gt.id, '')}
+                              title={`${gt.definition} (${Math.round(gt.similarity_score * 100)}% match)`}
+                              className="inline-flex items-center gap-1 rounded-full border border-dashed border-indigo-300 bg-indigo-50/50 px-2 py-0.5 text-[11px] font-medium text-indigo-800 transition-colors hover:border-indigo-500 hover:bg-indigo-50 disabled:cursor-default disabled:opacity-60 dark:border-indigo-800 dark:bg-indigo-950/30 dark:text-indigo-300"
+                            >
+                              {canEdit && !alreadyQueued && <Plus className="h-2.5 w-2.5" />}
+                              <span>{gt.name}</span>
+                              <span className="text-[10px] opacity-70">
+                                {alreadyQueued ? 'queued' : `${Math.round(gt.similarity_score * 100)}%`}
+                              </span>
+                            </button>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+            )}
+
+          {similarAssets.data?.vector_ready && similarAssets.data.items.length > 0 && (
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-1.5 text-sm font-semibold text-slate-600 dark:text-slate-300">
+                  <Sparkles className="h-3.5 w-3.5 text-emerald-600" />
+                  Similar Assets
+                </CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-2">
+                {similarAssets.data.items.map((sa) => (
+                  <Link
+                    key={sa.id}
+                    to={`/table/${encodeURIComponent(sa.fqn || sa.asset_key)}/schema`}
+                    className="block rounded-lg border border-slate-200/80 p-2 transition-colors hover:border-emerald-400 hover:bg-slate-50 dark:border-slate-800 dark:hover:border-emerald-700 dark:hover:bg-slate-800/40"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex min-w-0 items-center gap-1.5 text-xs font-semibold text-emerald-700 dark:text-emerald-400">
+                        <PlatformIcon platform={sa.platform} className="h-3 w-3 shrink-0" />
+                        <span className="truncate">{sa.name}</span>
+                      </span>
+                      <span className="shrink-0 rounded-full bg-emerald-50 px-1.5 py-0.5 text-[10px] font-semibold tabular-nums text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300">
+                        {Math.round(sa.similarity_score * 100)}%
+                      </span>
+                    </div>
+                    <div className="mt-0.5 truncate font-mono text-[10px] text-slate-400">{sa.asset_key}</div>
+                    {sa.domain_slug && (
+                      <div className="mt-1">
+                        <Badge variant="palette" className={`${domainBadgeClass(sa.domain_slug)} !px-1.5 !py-0 !text-[10px]`}>
+                          {sa.domain_name || sa.domain_slug}
+                        </Badge>
+                      </div>
+                    )}
+                  </Link>
+                ))}
+              </CardContent>
+            </Card>
+          )}
 
           {!canEdit && <p className="text-xs text-slate-500">Your role has read-only access to this asset.</p>}
         </aside>

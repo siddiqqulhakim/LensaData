@@ -15,6 +15,7 @@ import (
 	"lensadata/backend/internal/auth"
 	"lensadata/backend/internal/catalog"
 	sqlcdb "lensadata/backend/internal/db"
+	"lensadata/backend/internal/jobs"
 )
 
 // tagItemDTO is the structured tag assignment shape attached to assets/columns.
@@ -475,6 +476,7 @@ func (s *Server) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
 	}
+	s.enqueueEmbedAsync(ctx, jobs.EmbedEntityTags, []string{uuidString(created.ID)}, false)
 	tag, _ := s.pool.Queries.GetTagByID(ctx, created.ID)
 	WriteJSON(w, http.StatusCreated, map[string]any{
 		"id": uuidString(tag.ID), "group_id": uuidString(tag.GroupID), "group_slug": tag.GroupSlug, "group_name": tag.GroupName,
@@ -558,6 +560,7 @@ func (s *Server) handlePatchTag(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
 	}
+	s.enqueueEmbedAsync(ctx, jobs.EmbedEntityTags, []string{tagID.String()}, false)
 	tag, _ := s.pool.Queries.GetTagByID(ctx, pgUUID(tagID))
 	usage, _ := s.pool.Queries.ListUsageByTag(ctx, tag.ID)
 	WriteJSON(w, http.StatusOK, map[string]any{

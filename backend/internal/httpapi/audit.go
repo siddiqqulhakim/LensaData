@@ -20,6 +20,7 @@ import (
 type AuditWriter struct {
 	pool               *database.Pool
 	piiGapAlertEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.PiiGapAlertArgs) (int64, error)
+	embedSyncEnqueue   func(ctx context.Context, tx pgx.Tx, args jobs.EmbedSyncArgs) (int64, error)
 }
 
 func NewAuditWriter(pool *database.Pool) *AuditWriter { return &AuditWriter{pool: pool} }
@@ -28,6 +29,12 @@ func NewAuditWriter(pool *database.Pool) *AuditWriter { return &AuditWriter{pool
 // newly detected PII masking policy gaps during ingestion.
 func (a *AuditWriter) SetPiiGapAlertEnqueue(fn func(ctx context.Context, tx pgx.Tx, args jobs.PiiGapAlertArgs) (int64, error)) {
 	a.piiGapAlertEnqueue = fn
+}
+
+// SetEmbedSyncEnqueue attaches an optional async River enqueuer for local vector
+// embeddings after ingestion batches upsert catalog assets/columns.
+func (a *AuditWriter) SetEmbedSyncEnqueue(fn func(ctx context.Context, tx pgx.Tx, args jobs.EmbedSyncArgs) (int64, error)) {
+	a.embedSyncEnqueue = fn
 }
 
 // AppendRunLog appends one entry to the run's execution log (best-effort).
@@ -142,6 +149,18 @@ func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, paylo
 				Gaps:    gapRes.NewlyOpened,
 			})
 		}
+	}
+
+	// Trigger incremental local vector embedding sync when assets were upserted.
+	if assets > 0 && a.embedSyncEnqueue != nil {
+		_, _ = a.embedSyncEnqueue(ctx, tx, jobs.EmbedSyncArgs{
+			EntityType:   jobs.EmbedEntityAssets,
+			FullBackfill: false,
+		})
+		_, _ = a.embedSyncEnqueue(ctx, tx, jobs.EmbedSyncArgs{
+			EntityType:   jobs.EmbedEntityColumns,
+			FullBackfill: false,
+		})
 	}
 
 	if err := tx.Commit(ctx); err != nil {

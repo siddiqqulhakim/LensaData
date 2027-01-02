@@ -33,6 +33,8 @@ type Server struct {
 	snowflakeRunEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.SnowflakeIngestArgs) (int64, error)
 	powerbiRunEnqueue   func(ctx context.Context, tx pgx.Tx, args jobs.PowerbiIngestArgs) (int64, error)
 	piiGapAlertEnqueue  func(ctx context.Context, tx pgx.Tx, args jobs.PiiGapAlertArgs) (int64, error)
+	embedSyncEnqueue    func(ctx context.Context, args jobs.EmbedSyncArgs) (int64, error)
+	embedCache          *queryEmbedCache
 	ingest              *IngestionHandler
 }
 
@@ -56,6 +58,7 @@ type Deps struct {
 	SnowflakeRunEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.SnowflakeIngestArgs) (int64, error)
 	PowerbiRunEnqueue   func(ctx context.Context, tx pgx.Tx, args jobs.PowerbiIngestArgs) (int64, error)
 	PiiGapAlertEnqueue  func(ctx context.Context, tx pgx.Tx, args jobs.PiiGapAlertArgs) (int64, error)
+	EmbedSyncEnqueue    func(ctx context.Context, args jobs.EmbedSyncArgs) (int64, error)
 	Ingestion           *IngestionHandler
 }
 
@@ -92,6 +95,8 @@ func NewServer(d Deps) *Server {
 		snowflakeRunEnqueue: d.SnowflakeRunEnqueue,
 		powerbiRunEnqueue:   d.PowerbiRunEnqueue,
 		piiGapAlertEnqueue:  d.PiiGapAlertEnqueue,
+		embedSyncEnqueue:    d.EmbedSyncEnqueue,
+		embedCache:          newQueryEmbedCache(defaultQueryEmbedCacheMax, defaultQueryEmbedCacheTTL),
 		ingest:              d.Ingestion,
 	}
 }

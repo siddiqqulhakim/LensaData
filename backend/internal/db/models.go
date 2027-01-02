@@ -159,20 +159,23 @@ type AuthOauthState struct {
 }
 
 type BusinessGlossaryTerm struct {
-	ID            pgtype.UUID        `json:"id"`
-	Slug          string             `json:"slug"`
-	Name          string             `json:"name"`
-	Definition    string             `json:"definition"`
-	Synonyms      []string           `json:"synonyms"`
-	DomainID      pgtype.UUID        `json:"domain_id"`
-	Status        string             `json:"status"`
-	OwnerUserID   pgtype.UUID        `json:"owner_user_id"`
-	StewardUserID pgtype.UUID        `json:"steward_user_id"`
-	Version       int32              `json:"version"`
-	CreatedBy     pgtype.UUID        `json:"created_by"`
-	CreatedAt     pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt     pgtype.Timestamptz `json:"updated_at"`
-	GroupID       pgtype.UUID        `json:"group_id"`
+	ID                pgtype.UUID        `json:"id"`
+	Slug              string             `json:"slug"`
+	Name              string             `json:"name"`
+	Definition        string             `json:"definition"`
+	Synonyms          []string           `json:"synonyms"`
+	DomainID          pgtype.UUID        `json:"domain_id"`
+	Status            string             `json:"status"`
+	OwnerUserID       pgtype.UUID        `json:"owner_user_id"`
+	StewardUserID     pgtype.UUID        `json:"steward_user_id"`
+	Version           int32              `json:"version"`
+	CreatedBy         pgtype.UUID        `json:"created_by"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	GroupID           pgtype.UUID        `json:"group_id"`
+	Embedding         pgtype.Text        `json:"embedding"`
+	EmbeddingTextHash pgtype.Text        `json:"embedding_text_hash"`
+	EmbeddedAt        pgtype.Timestamptz `json:"embedded_at"`
 }
 
 type CatalogAsset struct {
@@ -213,25 +216,31 @@ type CatalogAsset struct {
 	LastSeenRunID       pgtype.Text        `json:"last_seen_run_id"`
 	IsSecure            bool               `json:"is_secure"`
 	SnowflakeOwnerRole  pgtype.Text        `json:"snowflake_owner_role"`
+	Embedding           pgtype.Text        `json:"embedding"`
+	EmbeddingTextHash   pgtype.Text        `json:"embedding_text_hash"`
+	EmbeddedAt          pgtype.Timestamptz `json:"embedded_at"`
 }
 
 type CatalogColumn struct {
-	ID              pgtype.UUID        `json:"id"`
-	AssetID         pgtype.UUID        `json:"asset_id"`
-	Name            string             `json:"name"`
-	OrdinalPosition pgtype.Int4        `json:"ordinal_position"`
-	DataType        pgtype.Text        `json:"data_type"`
-	Description     string             `json:"description"`
-	Tags            []string           `json:"tags"`
-	Meta            []byte             `json:"meta"`
-	CreatedAt       pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
-	IsNullable      pgtype.Bool        `json:"is_nullable"`
-	DefaultValue    pgtype.Text        `json:"default_value"`
-	IsPrimaryKey    bool               `json:"is_primary_key"`
-	IsForeignKey    bool               `json:"is_foreign_key"`
-	ForeignKeyRef   []byte             `json:"foreign_key_ref"`
-	IsMasked        bool               `json:"is_masked"`
+	ID                pgtype.UUID        `json:"id"`
+	AssetID           pgtype.UUID        `json:"asset_id"`
+	Name              string             `json:"name"`
+	OrdinalPosition   pgtype.Int4        `json:"ordinal_position"`
+	DataType          pgtype.Text        `json:"data_type"`
+	Description       string             `json:"description"`
+	Tags              []string           `json:"tags"`
+	Meta              []byte             `json:"meta"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	IsNullable        pgtype.Bool        `json:"is_nullable"`
+	DefaultValue      pgtype.Text        `json:"default_value"`
+	IsPrimaryKey      bool               `json:"is_primary_key"`
+	IsForeignKey      bool               `json:"is_foreign_key"`
+	ForeignKeyRef     []byte             `json:"foreign_key_ref"`
+	IsMasked          bool               `json:"is_masked"`
+	Embedding         pgtype.Text        `json:"embedding"`
+	EmbeddingTextHash pgtype.Text        `json:"embedding_text_hash"`
+	EmbeddedAt        pgtype.Timestamptz `json:"embedded_at"`
 }
 
 type Classification struct {
@@ -535,16 +544,19 @@ type Service struct {
 }
 
 type Tag struct {
-	ID          pgtype.UUID        `json:"id"`
-	GroupID     pgtype.UUID        `json:"group_id"`
-	Slug        string             `json:"slug"`
-	Fqn         string             `json:"fqn"`
-	Name        string             `json:"name"`
-	Description string             `json:"description"`
-	ColorKey    string             `json:"color_key"`
-	Source      string             `json:"source"`
-	CreatedAt   pgtype.Timestamptz `json:"created_at"`
-	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+	ID                pgtype.UUID        `json:"id"`
+	GroupID           pgtype.UUID        `json:"group_id"`
+	Slug              string             `json:"slug"`
+	Fqn               string             `json:"fqn"`
+	Name              string             `json:"name"`
+	Description       string             `json:"description"`
+	ColorKey          string             `json:"color_key"`
+	Source            string             `json:"source"`
+	CreatedAt         pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	Embedding         pgtype.Text        `json:"embedding"`
+	EmbeddingTextHash pgtype.Text        `json:"embedding_text_hash"`
+	EmbeddedAt        pgtype.Timestamptz `json:"embedded_at"`
 }
 
 type TagAssignment struct {

@@ -119,6 +119,7 @@ async function requestForm<T>(path: string, method: 'POST' | 'PATCH', form: Form
 
 export interface CatalogListParams {
   q?: string
+  search_mode?: 'hybrid' | 'lexical' | 'semantic'
   domain?: string
   asset_type?: string
   platform?: string
@@ -266,6 +267,7 @@ export const api = {
     request<CatalogFacetsResponse>(`/catalog/facets${toQuery({ ...params })}`),
   catalogColumnsSearch: (p: {
     q?: string
+    search_mode?: 'hybrid' | 'lexical' | 'semantic'
     platform?: string
     domain?: string
     data_product?: string
@@ -275,6 +277,22 @@ export const api = {
     limit?: number
     offset?: number
   } = {}) => request<CatalogColumnSearchResponse>(`/catalog/columns/search${toQuery({ ...p })}`),
+  catalogAssetSimilar: (id: string, limit = 5) =>
+    request<SimilarAssetsResponse>(`/catalog/assets/${id}/similar${toQuery({ limit })}`),
+  catalogAssetSuggestions: (id: string) =>
+    request<AssetSuggestionsResponse>(`/catalog/assets/${id}/suggestions`),
+  governanceDuplicates: (p: {
+    min_similarity?: number
+    limit?: number
+    exclude_lineage?: boolean
+    cross_domain_only?: boolean
+  } = {}) => request<DuplicatesResponse>(`/governance/duplicates${toQuery({ ...p })}`),
+  adminEmbeddingsStatus: () => request<EmbeddingsStatusResponse>('/admin/embeddings/status'),
+  adminEmbeddingsBackfill: (entity_type?: string) =>
+    request<{ accepted: boolean; job_id: number; entity_type: string }>('/admin/embeddings/backfill', {
+      method: 'POST',
+      body: JSON.stringify(entity_type ? { entity_type } : {}),
+    }),
   catalogAssetDetail: (id: string, depth = 5) =>
     request<CatalogAssetDetail>(`/catalog/assets/${id}${toQuery({ depth })}`),
   catalogAssetByFqn: (fqn: string, depth = 5) =>
@@ -575,4 +593,14 @@ export type TagGroupCreate = Schema['TagGroupCreate']
 export type TagGroupPatch = Schema['TagGroupPatch']
 export type TagCreate = Schema['TagCreate']
 export type TagPatch = Schema['TagPatch']
+export type EmbeddingEntityStatus = Schema['EmbeddingEntityStatus']
+export type EmbeddingsStatusResponse = Schema['EmbeddingsStatusResponse']
+export type SimilarAssetItem = Schema['SimilarAssetItem']
+export type SimilarAssetsResponse = Schema['SimilarAssetsResponse']
+export type DuplicateAssetRef = Schema['DuplicateAssetRef']
+export type DuplicatePairItem = Schema['DuplicatePairItem']
+export type DuplicatesResponse = Schema['DuplicatesResponse']
+export type SuggestedGlossaryTerm = Schema['SuggestedGlossaryTerm']
+export type SuggestedTag = Schema['SuggestedTag']
+export type AssetSuggestionsResponse = Schema['AssetSuggestionsResponse']
 

@@ -33,7 +33,8 @@ COPY worker/src ./src
 COPY api/ingestion-schema.json /app/ingestion-schema.json
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app/src" \
-    INGESTION_SCHEMA_PATH="/app/ingestion-schema.json"
-RUN useradd -r -u 10001 appuser && mkdir -p /data/uploads && chown -R appuser:appuser /data
+    INGESTION_SCHEMA_PATH="/app/ingestion-schema.json" \
+    EMBEDDING_CACHE_DIR="/data/models"
+RUN useradd -r -u 10001 appuser && mkdir -p /data/uploads /data/models && chown -R appuser:appuser /data
 USER appuser
 CMD ["python", "-m", "metadata_worker.main"]

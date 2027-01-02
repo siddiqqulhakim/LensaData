@@ -118,6 +118,24 @@ func (e *Enqueuer) EnqueuePiiGapAlertTx(ctx context.Context, tx pgx.Tx, args Pii
 	return res.Job.ID, nil
 }
 
+// EnqueueEmbedSyncTx inserts an asynchronous embed_sync job inside tx.
+func (e *Enqueuer) EnqueueEmbedSyncTx(ctx context.Context, tx pgx.Tx, args EmbedSyncArgs) (int64, error) {
+	res, err := e.client.InsertTx(ctx, tx, args, nil)
+	if err != nil {
+		return 0, fmt.Errorf("insert embed sync job: %w", err)
+	}
+	return res.Job.ID, nil
+}
+
+// EnqueueEmbedSync inserts an asynchronous embed_sync job using the pool directly.
+func (e *Enqueuer) EnqueueEmbedSync(ctx context.Context, args EmbedSyncArgs) (int64, error) {
+	res, err := e.client.Insert(ctx, args, nil)
+	if err != nil {
+		return 0, fmt.Errorf("insert embed sync job: %w", err)
+	}
+	return res.Job.ID, nil
+}
+
 // StartWorker creates and starts the River worker client that processes the
 // registered jobs (including `ping`).
 func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *slog.Logger, errCh chan<- error) (*river.Client[pgx.Tx], error) {
@@ -150,6 +168,14 @@ func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 	river.AddWorker(workers, &PiiGapAlertWorker{
 		WebhookURL: webhookURL,
 		HTTPClient: &http.Client{Timeout: 10 * time.Second},
+		Logger:     logger,
+	})
+	river.AddWorker(workers, &EmbedSyncWorker{
+		Pool:       pool,
+		WorkerURL:  cfg.IngestionWorkerURL,
+		Token:      cfg.IngestionServiceToken,
+		Enabled:    cfg == nil || cfg.VectorSearchEnabled,
+		HTTPClient: &http.Client{Timeout: defaultEmbedHTTPTimeout},
 		Logger:     logger,
 	})
 

@@ -29,6 +29,8 @@ type Config struct {
 	SchedulerEnabled      bool
 	SchedulerPollInterval time.Duration
 	AlertWebhookURL       string
+	VectorSearchEnabled   bool
+	EmbeddingModel        string
 
 	// Auth / OIDC (M4)
 	AuthMode           string
@@ -84,7 +86,11 @@ func Load() (*Config, error) {
 		PowerBIClientID:       strings.TrimSpace(os.Getenv("POWERBI_CLIENT_ID")),
 		PowerBIClientSecret:   strings.TrimSpace(os.Getenv("POWERBI_CLIENT_SECRET")),
 		AlertWebhookURL:       strings.TrimSpace(os.Getenv("ALERT_WEBHOOK_URL")),
+		EmbeddingModel:        strings.TrimSpace(envOr("EMBEDDING_MODEL", "intfloat/multilingual-e5-small")),
 	}
+
+	vecEnabled := strings.ToLower(strings.TrimSpace(envOr("VECTOR_SEARCH_ENABLED", "true")))
+	cfg.VectorSearchEnabled = vecEnabled != "false" && vecEnabled != "0" && vecEnabled != "no" && vecEnabled != "off"
 
 	ttlHours := envOr("SESSION_TTL_HOURS", "24")
 	hours, err := strconv.Atoi(ttlHours)

@@ -16,6 +16,7 @@ import (
 
 	"lensadata/backend/internal/auth"
 	sqlcdb "lensadata/backend/internal/db"
+	"lensadata/backend/internal/jobs"
 )
 
 type glossaryGroupDTO struct {
@@ -694,6 +695,7 @@ func (s *Server) handleGlossaryCreate(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 			return
 		}
+		s.enqueueEmbedAsync(ctx, jobs.EmbedEntityGlossary, []string{uuid.UUID(term.ID.Bytes).String()}, false)
 		full, _ := s.pool.Queries.GetGlossaryTerm(ctx, term.ID)
 		WriteJSON(w, http.StatusCreated, map[string]any{
 			"term_id": uuid.UUID(term.ID.Bytes).String(),
@@ -901,6 +903,7 @@ func (s *Server) handleGlossaryTermPatch(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
 	}
+	s.enqueueEmbedAsync(ctx, jobs.EmbedEntityGlossary, []string{termID.String()}, false)
 	updated, _ := s.pool.Queries.GetGlossaryTerm(ctx, pgUUID(termID))
 	links, _ := s.pool.Queries.ListLinksForTerm(ctx, pgUUID(termID))
 	WriteJSON(w, http.StatusOK, toGlossaryDTO(updated, len(links)))

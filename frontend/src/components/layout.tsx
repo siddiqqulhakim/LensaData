@@ -5,6 +5,7 @@ import {
   BookMarked,
   BookOpen,
   Compass,
+  CopyCheck,
   Database,
   LayoutDashboard,
   Menu,
@@ -42,6 +43,7 @@ const governItems = [
   { to: '/tags', label: 'Tags', icon: Tags, perms: NAV_PERMS.tags },
   { to: '/approvals', label: 'Approvals', icon: GitPullRequest, perms: NAV_PERMS.approvals },
   { to: '/compliance/pii-gaps', label: 'PII Gaps', icon: ShieldAlert, perms: NAV_PERMS.piiGaps },
+  { to: '/governance/duplicates', label: 'Duplicates', icon: CopyCheck, perms: NAV_PERMS.duplicates },
 ]
 
 function navLinkClass(isActive: boolean): string {
