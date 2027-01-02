@@ -550,12 +550,24 @@ func (s *Server) handleCreateDocumentationForTarget(w http.ResponseWriter, r *ht
 	}
 
 	docIDStr := uuid.UUID(created.ID.Bytes).String()
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "documentation.created", "documentation_item", docIDStr, map[string]any{
-		"target_type": targetType,
-		"target_id":   targetID.String(),
-		"doc_type":    docType,
-		"title":       title,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "documentation.created",
+		ResourceType: "documentation_item",
+		ResourceID:   docIDStr,
+		After: map[string]any{
+			"target_type": targetType,
+			"target_id":   targetID.String(),
+			"doc_type":    docType,
+			"title":       title,
+		},
+		Metadata: map[string]any{
+			"target_type": targetType,
+			"target_id":   targetID.String(),
+			"doc_type":    docType,
+			"title":       title,
+		},
+	})
 
 	WriteJSON(w, http.StatusCreated, toDocDTO(
 		created.ID, created.TargetType, created.TargetID, created.DocType, created.Title, created.Description,
@@ -742,12 +754,24 @@ func (s *Server) handlePatchDocumentationItem(w http.ResponseWriter, r *http.Req
 		s.removeDocFileIfSafe(oldFilePath)
 	}
 
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "documentation.updated", "documentation_item", docID.String(), map[string]any{
-		"target_type": updated.TargetType,
-		"target_id":   uuid.UUID(updated.TargetID.Bytes).String(),
-		"doc_type":    updated.DocType,
-		"title":       updated.Title,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "documentation.updated",
+		ResourceType: "documentation_item",
+		ResourceID:   docID.String(),
+		After: map[string]any{
+			"target_type": updated.TargetType,
+			"target_id":   uuid.UUID(updated.TargetID.Bytes).String(),
+			"doc_type":    updated.DocType,
+			"title":       updated.Title,
+		},
+		Metadata: map[string]any{
+			"target_type": updated.TargetType,
+			"target_id":   uuid.UUID(updated.TargetID.Bytes).String(),
+			"doc_type":    updated.DocType,
+			"title":       updated.Title,
+		},
+	})
 
 	WriteJSON(w, http.StatusOK, toDocDTO(
 		updated.ID, updated.TargetType, updated.TargetID, updated.DocType, updated.Title, updated.Description,
@@ -791,12 +815,24 @@ func (s *Server) handleDeleteDocumentationItem(w http.ResponseWriter, r *http.Re
 	if deleted.FilePath.Valid {
 		s.removeDocFileIfSafe(deleted.FilePath.String)
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "documentation.deleted", "documentation_item", docID.String(), map[string]any{
-		"target_type": deleted.TargetType,
-		"target_id":   uuid.UUID(deleted.TargetID.Bytes).String(),
-		"doc_type":    deleted.DocType,
-		"title":       deleted.Title,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "documentation.deleted",
+		ResourceType: "documentation_item",
+		ResourceID:   docID.String(),
+		Before: map[string]any{
+			"target_type": deleted.TargetType,
+			"target_id":   uuid.UUID(deleted.TargetID.Bytes).String(),
+			"doc_type":    deleted.DocType,
+			"title":       deleted.Title,
+		},
+		Metadata: map[string]any{
+			"target_type": deleted.TargetType,
+			"target_id":   uuid.UUID(deleted.TargetID.Bytes).String(),
+			"doc_type":    deleted.DocType,
+			"title":       deleted.Title,
+		},
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
 

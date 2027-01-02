@@ -452,6 +452,129 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/audit-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Query filterable, paginated audit logs
+         * @description Requires permission `audit:read` or `admin:manage`.
+         */
+        get: {
+            parameters: {
+                query?: {
+                    actor_email?: string;
+                    actor_user_id?: string;
+                    action?: string;
+                    resource_type?: string;
+                    resource_id?: string;
+                    status?: "success" | "denied" | "failed";
+                    from?: string;
+                    to?: string;
+                    q?: string;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Paginated audit log entries */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AuditLogListResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit-logs/facets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Distinct actions, resource types, and statuses for Audit Log filters */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Audit log facets */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AuditLogFacetsResponse"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/audit-logs/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Export filtered audit logs as CSV or JSON (max 10,000 rows) */
+        get: {
+            parameters: {
+                query?: {
+                    format?: "csv" | "json";
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Exported audit log file */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/admin/overview": {
         parameters: {
             query?: never;
@@ -2317,6 +2440,47 @@ export interface paths {
                     };
                     content: {
                         "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalog/assets/{id}/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Asset-scoped audit history timeline */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Asset audit history */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AssetAuditHistoryResponse"];
                     };
                 };
             };
@@ -5205,14 +5369,49 @@ export interface components {
             id: string;
             /** Format: uuid */
             actor_user_id?: string | null;
+            actor_email?: string | null;
+            actor_display_name?: string | null;
             action: string;
             resource_type: string;
             resource_id?: string | null;
+            /** @enum {string} */
+            status: "success" | "denied" | "failed";
             metadata?: {
                 [key: string]: unknown;
             };
+            before_state?: {
+                [key: string]: unknown;
+            } | null;
+            after_state?: {
+                [key: string]: unknown;
+            } | null;
+            diff?: {
+                [key: string]: unknown;
+            } | null;
+            request_id?: string | null;
+            ip_address?: string | null;
+            user_agent?: string | null;
             /** Format: date-time */
             created_at: string;
+        };
+        AuditLogListResponse: {
+            items: components["schemas"]["AuditLog"][];
+            total: number;
+            limit: number;
+            offset: number;
+        };
+        AuditLogFacetsResponse: {
+            actions: string[];
+            resource_types: string[];
+            statuses: string[];
+        };
+        AssetAuditHistoryResponse: {
+            /** Format: uuid */
+            asset_id: string;
+            items: components["schemas"]["AuditLog"][];
+            total: number;
+            limit: number;
+            offset: number;
         };
         AdminOverview: {
             environment: string;

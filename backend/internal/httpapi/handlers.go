@@ -149,7 +149,13 @@ func (s *Server) handleDevLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	auth.SetSessionCookie(w, token, s.cfg.SessionTTL, s.cfg.CookieSecure)
-	_, _ = s.pool.Queries.InsertAuditLog(r.Context(), insertAuditParams(nil, "auth.dev_login", "user", user.ID.String(), map[string]any{"email": user.Email}))
+	_ = RecordAudit(r.Context(), s.pool.Pool, AuditEntry{
+		Actor:        user,
+		Action:       "auth.dev_login",
+		ResourceType: "user",
+		ResourceID:   user.ID.String(),
+		Metadata:     map[string]any{"email": user.Email},
+	})
 	s.writeMe(w, r, user)
 }
 
@@ -266,13 +272,22 @@ func (s *Server) writeMe(w http.ResponseWriter, r *http.Request, user *auth.DBUs
 // --- Admin (requires admin:manage) ---
 
 type auditLogDTO struct {
-	ID           string          `json:"id"`
-	ActorUserID  *string         `json:"actor_user_id"`
-	Action       string          `json:"action"`
-	ResourceType string          `json:"resource_type"`
-	ResourceID   *string         `json:"resource_id"`
-	Metadata     json.RawMessage `json:"metadata"`
-	CreatedAt    time.Time       `json:"created_at"`
+	ID               string          `json:"id"`
+	ActorUserID      *string         `json:"actor_user_id"`
+	ActorEmail       *string         `json:"actor_email,omitempty"`
+	ActorDisplayName *string         `json:"actor_display_name,omitempty"`
+	Action           string          `json:"action"`
+	ResourceType     string          `json:"resource_type"`
+	ResourceID       *string         `json:"resource_id"`
+	Status           string          `json:"status"`
+	Metadata         json.RawMessage `json:"metadata"`
+	BeforeState      json.RawMessage `json:"before_state,omitempty"`
+	AfterState       json.RawMessage `json:"after_state,omitempty"`
+	Diff             json.RawMessage `json:"diff,omitempty"`
+	RequestID        *string         `json:"request_id,omitempty"`
+	IPAddress        *string         `json:"ip_address,omitempty"`
+	UserAgent        *string         `json:"user_agent,omitempty"`
+	CreatedAt        time.Time       `json:"created_at"`
 }
 
 func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {

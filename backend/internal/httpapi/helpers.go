@@ -375,45 +375,28 @@ func rawOrNullJSON(b []byte) json.RawMessage {
 	return json.RawMessage(b)
 }
 
-func insertAuditParams(actor *uuid.UUID, action, resourceType, resourceID string, metadata map[string]any) sqlcdb.InsertAuditLogParams {
-	var actorPg pgtype.UUID
-	if actor != nil {
-		actorPg = pgtype.UUID{Bytes: *actor, Valid: true}
-	}
-	resID := pgtype.Text{String: resourceID, Valid: resourceID != ""}
-	meta := []byte("{}")
-	if metadata != nil {
-		if b, err := json.Marshal(metadata); err == nil {
-			meta = b
-		}
-	}
-	return sqlcdb.InsertAuditLogParams{
-		ActorUserID:  actorPg,
-		Action:       action,
-		ResourceType: resourceType,
-		ResourceID:   resID,
-		Metadata:     meta,
-	}
-}
-
 func toAuditDTO(l sqlcdb.AuditLog) auditLogDTO {
+	status := strings.TrimSpace(l.Status)
+	if status == "" {
+		status = "success"
+	}
 	dto := auditLogDTO{
-		ID:           uuid.UUID(l.ID.Bytes).String(),
-		Action:       l.Action,
-		ResourceType: l.ResourceType,
-		Metadata:     json.RawMessage(l.Metadata),
-		CreatedAt:    l.CreatedAt.Time,
-	}
-	if l.ActorUserID.Valid {
-		s := uuid.UUID(l.ActorUserID.Bytes).String()
-		dto.ActorUserID = &s
-	}
-	if l.ResourceID.Valid {
-		s := l.ResourceID.String
-		dto.ResourceID = &s
-	}
-	if len(dto.Metadata) == 0 {
-		dto.Metadata = json.RawMessage("{}")
+		ID:               uuid.UUID(l.ID.Bytes).String(),
+		ActorUserID:      uuidPtrFromPg(l.ActorUserID),
+		ActorEmail:       nullableText(l.ActorEmail),
+		ActorDisplayName: nullableText(l.ActorDisplayName),
+		Action:           l.Action,
+		ResourceType:     l.ResourceType,
+		ResourceID:       nullableText(l.ResourceID),
+		Status:           status,
+		Metadata:         rawOrEmptyObject(l.Metadata),
+		BeforeState:      rawOrNullJSON(l.BeforeState),
+		AfterState:       rawOrNullJSON(l.AfterState),
+		Diff:             rawOrNullJSON(l.Diff),
+		RequestID:        nullableText(l.RequestID),
+		IPAddress:        nullableText(l.IpAddress),
+		UserAgent:        nullableText(l.UserAgent),
+		CreatedAt:        l.CreatedAt.Time,
 	}
 	return dto
 }

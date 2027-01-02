@@ -514,9 +514,22 @@ func (s *Server) handleCreateService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create service")
 		return
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.created", "service", uuidString(created), map[string]any{
-		"name": name, "platform": platform,
-	}))
+	_ = RecordAudit(ctx, s.pool.Pool, AuditEntry{
+		Actor:        user,
+		Action:       "service.created",
+		ResourceType: "service",
+		ResourceID:   uuidString(created),
+		After: map[string]any{
+			"name":              name,
+			"display_name":      displayName,
+			"platform":          platform,
+			"description":       strings.TrimSpace(req.Description),
+			"is_enabled":        enabled,
+			"target_service_id": uuidPtrFromPg(targetID),
+			"connection_config": cfg,
+		},
+		Metadata: map[string]any{"name": name, "platform": platform},
+	})
 	row, qerr := s.pool.Queries.GetServiceByID(ctx, created)
 	if qerr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to reload service")
@@ -685,9 +698,34 @@ func (s *Server) handlePatchService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update service")
 		return
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.updated", "service", uuidString(cur.ID), map[string]any{
-		"name": cur.Name,
-	}))
+	var curCfgMap map[string]any
+	_ = json.Unmarshal(cur.ConnectionConfig, &curCfgMap)
+	_ = RecordAudit(ctx, s.pool.Pool, AuditEntry{
+		Actor:        user,
+		Action:       "service.updated",
+		ResourceType: "service",
+		ResourceID:   uuidString(cur.ID),
+		Before: map[string]any{
+			"display_name":      cur.DisplayName,
+			"platform":          cur.Platform,
+			"description":       cur.Description,
+			"is_enabled":        cur.IsEnabled,
+			"target_service_id": uuidPtrFromPg(cur.TargetServiceID),
+			"connection_config": curCfgMap,
+		},
+		After: map[string]any{
+			"display_name":      displayName,
+			"platform":          platform,
+			"description":       description,
+			"is_enabled":        enabled,
+			"target_service_id": uuidPtrFromPg(targetID),
+			"connection_config": updatedCfg,
+		},
+		Metadata: map[string]any{
+			"name":                cur.Name,
+			"credentials_updated": len(newCreds) > 0,
+		},
+	})
 	row, _ := s.pool.Queries.GetServiceByID(ctx, pgUUID(id))
 	dto := serviceDTOFromRow(row)
 	dto.CredentialsSet = s.credentialsConfigured(secretsEnc)
@@ -837,13 +875,25 @@ func (s *Server) handleDeleteService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusNotFound, "not_found", "Service not found")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.deleted", "service", uuidString(row.ID), map[string]any{
-		"name":                  row.Name,
-		"platform":              row.Platform,
-		"delete_assets":         deleteAssets,
-		"assets_deleted":        assetsDeleted,
-		"data_products_deleted": dataProductsDeleted,
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "service.deleted",
+		ResourceType: "service",
+		ResourceID:   uuidString(row.ID),
+		Before: map[string]any{
+			"name":         row.Name,
+			"display_name": row.DisplayName,
+			"platform":     row.Platform,
+			"is_enabled":   row.IsEnabled,
+		},
+		Metadata: map[string]any{
+			"name":                  row.Name,
+			"platform":              row.Platform,
+			"delete_assets":         deleteAssets,
+			"assets_deleted":        assetsDeleted,
+			"data_products_deleted": dataProductsDeleted,
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit service deletion")
 		return

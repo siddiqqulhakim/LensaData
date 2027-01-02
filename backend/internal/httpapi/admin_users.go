@@ -244,9 +244,18 @@ func (s *Server) handleAdminUserCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to save role bindings")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "user.created", "user", uuidString(row.ID), map[string]any{
-		"email": req.Email, "display_name": req.DisplayName, "is_active": active, "bindings": len(bindings),
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "user.created",
+		ResourceType: "user",
+		ResourceID:   uuidString(row.ID),
+		After: map[string]any{
+			"email": req.Email, "display_name": req.DisplayName, "is_active": active, "bindings_count": len(bindings),
+		},
+		Metadata: map[string]any{
+			"email": req.Email, "display_name": req.DisplayName, "is_active": active, "bindings": len(bindings),
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -406,9 +415,21 @@ func (s *Server) handleAdminUserPatch(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&actor.ID, "user.updated", "user", userID.String(), map[string]any{
-		"email": email, "display_name": displayName, "is_active": active, "bindings_replaced": bindingsProvided,
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        actor,
+		Action:       "user.updated",
+		ResourceType: "user",
+		ResourceID:   userID.String(),
+		Before: map[string]any{
+			"email": cur.Email, "display_name": cur.DisplayName, "is_active": cur.IsActive,
+		},
+		After: map[string]any{
+			"email": email, "display_name": displayName, "is_active": active,
+		},
+		Metadata: map[string]any{
+			"email": email, "display_name": displayName, "is_active": active, "bindings_replaced": bindingsProvided,
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -487,9 +508,21 @@ func (s *Server) handleAdminUserDelete(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to revoke role bindings")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&actor.ID, "user.deleted", "user", userID.String(), map[string]any{
-		"email": cur.Email, "soft_delete": true,
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        actor,
+		Action:       "user.deleted",
+		ResourceType: "user",
+		ResourceID:   userID.String(),
+		Before: map[string]any{
+			"email": cur.Email, "display_name": cur.DisplayName, "is_active": cur.IsActive,
+		},
+		After: map[string]any{
+			"email": cur.Email, "display_name": cur.DisplayName, "is_active": false,
+		},
+		Metadata: map[string]any{
+			"email": cur.Email, "soft_delete": true,
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return

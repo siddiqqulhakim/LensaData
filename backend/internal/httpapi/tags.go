@@ -209,7 +209,14 @@ func (s *Server) handleCreateTagGroup(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create tag group")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "tag_group.created", "tag_group", uuidString(created.ID), map[string]any{"slug": req.Slug}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "tag_group.created",
+		ResourceType: "tag_group",
+		ResourceID:   uuidString(created.ID),
+		After:        map[string]any{"slug": req.Slug, "name": req.Name},
+		Metadata:     map[string]any{"slug": req.Slug},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -283,7 +290,15 @@ func (s *Server) handlePatchTagGroup(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update tag group")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "tag_group.updated", "tag_group", groupID.String(), map[string]any{"slug": cur.Slug}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "tag_group.updated",
+		ResourceType: "tag_group",
+		ResourceID:   groupID.String(),
+		Before:       map[string]any{"slug": cur.Slug, "name": cur.Name, "description": cur.Description, "mutually_exclusive": cur.MutuallyExclusive},
+		After:        map[string]any{"slug": cur.Slug, "name": name, "description": desc, "mutually_exclusive": exclusive},
+		Metadata:     map[string]any{"slug": cur.Slug},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -327,7 +342,14 @@ func (s *Server) handleDeleteTagGroup(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete tag group")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "tag_group.deleted", "tag_group", groupID.String(), map[string]any{"slug": cur.Slug}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "tag_group.deleted",
+		ResourceType: "tag_group",
+		ResourceID:   groupID.String(),
+		Before:       map[string]any{"slug": cur.Slug, "name": cur.Name},
+		Metadata:     map[string]any{"slug": cur.Slug},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -441,7 +463,14 @@ func (s *Server) handleCreateTag(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create tag")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "tag.created", "tag", uuidString(created.ID), map[string]any{"fqn": fqn, "group_slug": group.Slug}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "tag.created",
+		ResourceType: "tag",
+		ResourceID:   uuidString(created.ID),
+		After:        map[string]any{"fqn": fqn, "group_slug": group.Slug, "name": req.Name},
+		Metadata:     map[string]any{"fqn": fqn, "group_slug": group.Slug},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -516,7 +545,15 @@ func (s *Server) handlePatchTag(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update tag")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "tag.updated", "tag", tagID.String(), map[string]any{"fqn": cur.Fqn}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "tag.updated",
+		ResourceType: "tag",
+		ResourceID:   tagID.String(),
+		Before:       map[string]any{"fqn": cur.Fqn, "name": cur.Name, "description": cur.Description, "color_key": cur.ColorKey},
+		After:        map[string]any{"fqn": cur.Fqn, "name": name, "description": desc, "color_key": colorKey},
+		Metadata:     map[string]any{"fqn": cur.Fqn},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -566,7 +603,14 @@ func (s *Server) handleDeleteTag(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusNotFound, "not_found", "Tag not found")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "tag.deleted", "tag", tagID.String(), map[string]any{"fqn": cur.Fqn}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "tag.deleted",
+		ResourceType: "tag",
+		ResourceID:   tagID.String(),
+		Before:       map[string]any{"fqn": cur.Fqn, "name": cur.Name},
+		Metadata:     map[string]any{"fqn": cur.Fqn},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -742,9 +786,16 @@ func (s *Server) handleAssetTagAssign(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "tag.assigned", "catalog_asset", assetID.String(), map[string]any{
-		"tag_fqn": tag.Fqn, "tag_group": tag.GroupSlug, "column_name": col, "replace_in_group": req.ReplaceInGroup,
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "tag.assigned",
+		ResourceType: "catalog_asset",
+		ResourceID:   assetID.String(),
+		After:        map[string]any{"tag_fqn": tag.Fqn, "column_name": col},
+		Metadata: map[string]any{
+			"asset_id": assetID.String(), "tag_fqn": tag.Fqn, "tag_group": tag.GroupSlug, "column_name": col, "replace_in_group": req.ReplaceInGroup,
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -830,9 +881,16 @@ func (s *Server) handleAssetTagUnassign(w http.ResponseWriter, r *http.Request) 
 	_, _ = q.DeleteTagAssignmentByTarget(ctx, sqlcdb.DeleteTagAssignmentByTargetParams{
 		AssetID: pgUUID(assetID), ColumnName: col, TagID: tag.ID,
 	})
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "tag.unassigned", "catalog_asset", assetID.String(), map[string]any{
-		"tag_fqn": tag.Fqn, "column_name": col,
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "tag.unassigned",
+		ResourceType: "catalog_asset",
+		ResourceID:   assetID.String(),
+		Before:       map[string]any{"tag_fqn": tag.Fqn, "column_name": col},
+		Metadata: map[string]any{
+			"asset_id": assetID.String(), "tag_fqn": tag.Fqn, "column_name": col,
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return

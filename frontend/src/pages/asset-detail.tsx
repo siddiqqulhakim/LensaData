@@ -29,6 +29,7 @@ import { SampleDataTab } from '@/components/asset-detail/sample-data-tab'
 import { SampleQueriesPanel } from '@/components/asset-detail/sample-queries-panel'
 import { SchemaTab } from '@/components/asset-detail/schema-tab'
 import { SecurityTab } from '@/components/asset-detail/security-tab'
+import { HistoryTab } from '@/components/asset-detail/history-tab'
 import { DocumentationTab } from '@/components/documentation/documentation-tab'
 import { cloneEdits, emptyEdits, tagIdOf, type DbtMeta, type Edits } from '@/components/asset-detail/types'
 import { useAuth, useHasPermissionAnywhere, hasRoleBinding } from '@/hooks/auth'
@@ -52,8 +53,8 @@ import { ForbiddenPage } from '@/pages/errors'
 const LineageFlowExplorer = lazy(() => import('@/components/lineage-flow'))
 const QualityExplorer = lazy(() => import('@/components/quality-explorer'))
 
-type Tab = 'schema' | 'quality' | 'profile' | 'properties' | 'sql' | 'lineage' | 'security' | 'sample-data' | 'documentation'
-const TAB_KEYS: Tab[] = ['schema', 'quality', 'profile', 'properties', 'sql', 'lineage', 'security', 'sample-data', 'documentation']
+type Tab = 'schema' | 'quality' | 'profile' | 'properties' | 'sql' | 'lineage' | 'security' | 'sample-data' | 'documentation' | 'history'
+const TAB_KEYS: Tab[] = ['schema', 'quality', 'profile', 'properties', 'sql', 'lineage', 'security', 'sample-data', 'documentation', 'history']
 
 const tierLabels: Record<string, string> = {
   '': 'No tier',
@@ -620,6 +621,7 @@ export default function AssetDetailPage() {
                 ['security', security && security.policy_count > 0 ? `Security (${security.policy_count})` : 'Security', Shield],
                 ['sample-data', 'Sample Data', FileCode2],
                 ['documentation', 'Documentation', BookOpenText],
+                ['history', 'History', Clock],
               ] as [Tab, string, typeof Table2][]
             ).map(([key, label, Icon]) => (
               <button
@@ -811,6 +813,8 @@ export default function AssetDetailPage() {
           {tab === 'security' && <SecurityTab security={securityDetail} />}
 
           {tab === 'sample-data' && <SampleDataTab sampleData={sampleData} />}
+
+          {tab === 'history' && <HistoryTab assetId={asset.id} />}
 
           {tab === 'documentation' && (
             <DocumentationTab

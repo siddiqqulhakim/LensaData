@@ -213,7 +213,14 @@ func (s *Server) handleGlossaryGroupCreate(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create glossary group")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary_group.created", "glossary_group", uuidString(created.ID), map[string]any{"slug": req.Slug}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "glossary_group.created",
+		ResourceType: "glossary_group",
+		ResourceID:   uuidString(created.ID),
+		After:        map[string]any{"slug": req.Slug, "name": req.Name},
+		Metadata:     map[string]any{"slug": req.Slug},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -303,7 +310,15 @@ func (s *Server) handleGlossaryGroupPatch(w http.ResponseWriter, r *http.Request
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update glossary group")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary_group.updated", "glossary_group", groupID.String(), map[string]any{"slug": cur.Slug}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "glossary_group.updated",
+		ResourceType: "glossary_group",
+		ResourceID:   groupID.String(),
+		Before:       map[string]any{"slug": cur.Slug, "name": cur.Name, "description": cur.Description},
+		After:        map[string]any{"slug": cur.Slug, "name": name, "description": desc},
+		Metadata:     map[string]any{"slug": cur.Slug},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -356,7 +371,14 @@ func (s *Server) handleGlossaryGroupDelete(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to delete glossary group")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary_group.deleted", "glossary_group", groupID.String(), map[string]any{"slug": cur.Slug}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "glossary_group.deleted",
+		ResourceType: "glossary_group",
+		ResourceID:   groupID.String(),
+		Before:       map[string]any{"slug": cur.Slug, "name": cur.Name},
+		Metadata:     map[string]any{"slug": cur.Slug},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -660,7 +682,14 @@ func (s *Server) handleGlossaryCreate(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create term")
 			return
 		}
-		_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.created.direct", "glossary_term", uuid.UUID(term.ID.Bytes).String(), map[string]any{"slug": term.Slug, "status": initialStatus}))
+		_ = recordAuditQ(ctx, q, AuditEntry{
+			Actor:        user,
+			Action:       "glossary.created.direct",
+			ResourceType: "glossary_term",
+			ResourceID:   uuid.UUID(term.ID.Bytes).String(),
+			After:        map[string]any{"slug": term.Slug, "name": term.Name, "status": initialStatus},
+			Metadata:     map[string]any{"slug": term.Slug, "status": initialStatus},
+		})
 		if err := tx.Commit(ctx); err != nil {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 			return
@@ -705,7 +734,14 @@ func (s *Server) handleGlossaryCreate(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create approval request")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.create.requested", "glossary_term", uuid.UUID(term.ID.Bytes).String(), map[string]any{"slug": term.Slug, "request_id": uuid.UUID(reqRow.ID.Bytes).String()}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "glossary.create.requested",
+		ResourceType: "glossary_term",
+		ResourceID:   uuid.UUID(term.ID.Bytes).String(),
+		After:        map[string]any{"slug": term.Slug, "name": term.Name},
+		Metadata:     map[string]any{"slug": term.Slug, "request_id": uuid.UUID(reqRow.ID.Bytes).String()},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -852,7 +888,15 @@ func (s *Server) handleGlossaryTermPatch(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update term")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.updated.direct", "glossary_term", termID.String(), map[string]any{"slug": cur.Slug, "status": status}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "glossary.updated.direct",
+		ResourceType: "glossary_term",
+		ResourceID:   termID.String(),
+		Before:       map[string]any{"slug": cur.Slug, "name": cur.Name, "definition": cur.Definition, "status": cur.Status},
+		After:        map[string]any{"slug": cur.Slug, "name": name, "definition": def, "status": status},
+		Metadata:     map[string]any{"slug": cur.Slug, "status": status},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -904,7 +948,14 @@ func (s *Server) handleGlossaryTermDelete(w http.ResponseWriter, r *http.Request
 		WriteError(w, r, http.StatusNotFound, "not_found", "Term not found")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.deleted", "glossary_term", termID.String(), map[string]any{"slug": cur.Slug}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "glossary.deleted",
+		ResourceType: "glossary_term",
+		ResourceID:   termID.String(),
+		Before:       map[string]any{"slug": cur.Slug, "name": cur.Name, "status": cur.Status},
+		Metadata:     map[string]any{"slug": cur.Slug},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -1017,7 +1068,13 @@ func (s *Server) handleGlossaryProposeUpdate(w http.ResponseWriter, r *http.Requ
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create approval request")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.update.requested", "glossary_term", termID.String(), map[string]any{"request_id": uuid.UUID(reqRow.ID.Bytes).String()}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "glossary.update.requested",
+		ResourceType: "glossary_term",
+		ResourceID:   termID.String(),
+		Metadata:     map[string]any{"request_id": uuid.UUID(reqRow.ID.Bytes).String()},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -1084,7 +1141,13 @@ func (s *Server) handleGlossaryProposeDeprecate(w http.ResponseWriter, r *http.R
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create approval request")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.deprecate.requested", "glossary_term", termID.String(), map[string]any{"request_id": uuid.UUID(reqRow.ID.Bytes).String()}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "glossary.deprecate.requested",
+		ResourceType: "glossary_term",
+		ResourceID:   termID.String(),
+		Metadata:     map[string]any{"request_id": uuid.UUID(reqRow.ID.Bytes).String()},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -1182,7 +1245,14 @@ func (s *Server) handleGlossaryAddLink(w http.ResponseWriter, r *http.Request) {
 		}
 		linkID = uuid.UUID(existing.ID.Bytes)
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.link.added", "glossary_term", termID.String(), map[string]any{"link_id": linkID.String(), "asset_id": assetID.String(), "column_name": col}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "glossary.link.added",
+		ResourceType: "glossary_term",
+		ResourceID:   termID.String(),
+		After:        map[string]any{"asset_id": assetID.String(), "column_name": col},
+		Metadata:     map[string]any{"link_id": linkID.String(), "asset_id": assetID.String(), "column_name": col},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -1239,6 +1309,12 @@ func (s *Server) handleGlossaryRemoveLink(w http.ResponseWriter, r *http.Request
 		WriteError(w, r, http.StatusNotFound, "not_found", "Link not found")
 		return
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "glossary.link.removed", "glossary_term", termID.String(), map[string]any{"link_id": linkID.String()}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "glossary.link.removed",
+		ResourceType: "glossary_term",
+		ResourceID:   termID.String(),
+		Metadata:     map[string]any{"link_id": linkID.String()},
+	})
 	w.WriteHeader(http.StatusNoContent)
 }

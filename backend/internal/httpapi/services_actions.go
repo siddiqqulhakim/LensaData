@@ -118,9 +118,15 @@ func (s *Server) handleTestService(w http.ResponseWriter, r *http.Request) {
 		Status: pgtype.Text{String: testStatus, Valid: true}, Message: pgtype.Text{String: msgText, Valid: msgText != ""},
 		LastTestResult: testResultJSON, ID: row.ID,
 	})
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.tested", "service", uuidString(row.ID), map[string]any{
-		"status": testStatus,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "service.tested",
+		ResourceType: "service",
+		ResourceID:   uuidString(row.ID),
+		Metadata: map[string]any{
+			"status": testStatus,
+		},
+	})
 	WriteJSON(w, http.StatusOK, res)
 }
 
@@ -234,10 +240,16 @@ func (s *Server) handleTestServiceConfig(w http.ResponseWriter, r *http.Request)
 	}
 	res := s.runWorkerTest(r.Context(), platform, cfg, strings.TrimSpace(req.Name), strings.TrimSpace(req.ServiceID))
 	if reusedStored {
-		_, _ = s.pool.Queries.InsertAuditLog(r.Context(), insertAuditParams(&user.ID, "service.config_tested", "service", strings.TrimSpace(req.ServiceID), map[string]any{
-			"ok":                        res.OK,
-			"reused_stored_credentials": true,
-		}))
+		_ = recordAuditQ(r.Context(), s.pool.Queries, AuditEntry{
+			Actor:        user,
+			Action:       "service.config_tested",
+			ResourceType: "service",
+			ResourceID:   strings.TrimSpace(req.ServiceID),
+			Metadata: map[string]any{
+				"ok":                        res.OK,
+				"reused_stored_credentials": true,
+			},
+		})
 	}
 	WriteJSON(w, http.StatusOK, res)
 }
@@ -436,9 +448,15 @@ func (s *Server) handleRunService(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to enqueue ingestion job")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "service.run_requested", "service", uuidString(row.ID), map[string]any{
-		"run_id": runID, "job_id": jobID, "resume": reqBody.Resume,
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "service.run_requested",
+		ResourceType: "service",
+		ResourceID:   uuidString(row.ID),
+		Metadata: map[string]any{
+			"run_id": runID, "job_id": jobID, "resume": reqBody.Resume,
+		},
+	})
 	if cerr := tx.Commit(ctx); cerr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
