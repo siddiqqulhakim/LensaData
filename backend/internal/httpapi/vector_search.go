@@ -470,6 +470,22 @@ func (s *Server) handleAdminEmbeddingsStatus(w http.ResponseWriter, r *http.Requ
 
 // --- Feature 1: Hybrid Search for Catalog Assets (BM25 + pgvector via RRF) ---
 
+func (s *Server) listCatalogAssetsRowsOnly(ctx context.Context, p sqlcdb.ListCatalogAssetsParams, ip sqlcdb.ListCatalogAssetsILikeParams) ([]sqlcdb.ListCatalogAssetsRow, error) {
+	rows, err := s.pool.Queries.ListCatalogAssets(ctx, p)
+	if err == nil {
+		return rows, nil
+	}
+	ilikeRows, ierr := s.pool.Queries.ListCatalogAssetsILike(ctx, ip)
+	if ierr != nil {
+		return nil, ierr
+	}
+	out := make([]sqlcdb.ListCatalogAssetsRow, 0, len(ilikeRows))
+	for _, r := range ilikeRows {
+		out = append(out, sqlcdb.ListCatalogAssetsRow(r))
+	}
+	return out, nil
+}
+
 func (s *Server) searchCatalogAssetsHybrid(
 	ctx context.Context,
 	p sqlcdb.ListCatalogAssetsParams,
@@ -477,21 +493,46 @@ func (s *Server) searchCatalogAssetsHybrid(
 	requestedMode string,
 	lim, off int,
 ) ([]catalogAssetItem, int, string, bool, error) {
-	if !p.Q.Valid || strings.TrimSpace(p.Q.String) == "" || requestedMode == "lexical" || !s.vectorSearchEnabled() {
+	qTrim := strings.TrimSpace(p.Q.String)
+	if !p.Q.Valid || qTrim == "" || requestedMode == "lexical" || !s.vectorSearchEnabled() {
+		return nil, 0, "lexical", false, nil
+	}
+	// Very short 1-2 character prefixes (e.g. while typing in Ctrl+K) are better served by instant lexical search.
+	if len([]rune(qTrim)) < 3 && requestedMode != "semantic" {
 		return nil, 0, "lexical", false, nil
 	}
 
-	queryVec, ok := s.embedQuery(ctx, p.Q.String)
+	candidateK := max(100, off+lim*2)
+	if candidateK > 250 {
+		candidateK = 250
+	}
+
+	// Run lexical BM25/ILIKE concurrently with query embedding + HNSW vector search for minimal tail latency.
+	type bm25Res struct {
+		rows []sqlcdb.ListCatalogAssetsRow
+		err  error
+	}
+	var bm25Ch chan bm25Res
+	if requestedMode != "semantic" {
+		bm25Ch = make(chan bm25Res, 1)
+		bm25Params := p
+		bm25Params.Lim = int32(candidateK)
+		bm25Params.Off = 0
+		bm25Ilike := ip
+		bm25Ilike.Lim = int32(candidateK)
+		bm25Ilike.Off = 0
+		go func() {
+			rows, lerr := s.listCatalogAssetsRowsOnly(ctx, bm25Params, bm25Ilike)
+			bm25Ch <- bm25Res{rows: rows, err: lerr}
+		}()
+	}
+
+	queryVec, ok := s.embedQuery(ctx, qTrim)
 	if !ok {
 		return nil, 0, "lexical_fallback", false, nil
 	}
 
 	vecLit := jobs.FormatVectorLiteral(queryVec)
-	candidateK := max(200, off+lim*2)
-	if candidateK > 500 {
-		candidateK = 500
-	}
-
 	vecIDs, vecScores, err := s.vectorSearchAssetIDs(ctx, p, vecLit, candidateK)
 	if err != nil {
 		s.logger.Debug("vector_search_assets_failed_fallback", "error", err)
@@ -515,18 +556,12 @@ func (s *Server) searchCatalogAssetsHybrid(
 		orderedIDs = vecIDs
 	} else {
 		effectiveMode = "hybrid"
-		bm25Params := p
-		bm25Params.Lim = int32(candidateK)
-		bm25Params.Off = 0
-		bm25Ilike := ip
-		bm25Ilike.Lim = int32(candidateK)
-		bm25Ilike.Off = 0
-		bm25Rows, _, _, lerr := s.listCatalogAssets(ctx, bm25Params, bm25Ilike)
-		if lerr != nil {
-			return nil, 0, "lexical_fallback", false, lerr
+		br := <-bm25Ch
+		if br.err != nil {
+			return nil, 0, "lexical_fallback", false, br.err
 		}
-		bm25Ranks := make(map[string]int, len(bm25Rows))
-		for i, r := range bm25Rows {
+		bm25Ranks := make(map[string]int, len(br.rows))
+		for i, r := range br.rows {
 			bm25Ranks[uuid.UUID(r.ID.Bytes).String()] = i + 1
 		}
 		fused := FuseRRF(bm25Ranks, vectorRanks, defaultRRFK)
@@ -574,43 +609,45 @@ func (s *Server) vectorSearchAssetIDs(ctx context.Context, p sqlcdb.ListCatalogA
 	}
 
 	const q = `
-		SELECT a.id, (1 - (a.embedding <=> $1::vector))::float8 AS similarity
-		FROM catalog_assets a
-		LEFT JOIN domains d ON d.id = a.domain_id
-		WHERE a.embedding IS NOT NULL
-		  AND ($2::bool OR a.domain_id = ANY($3::uuid[]))
-		  AND (cardinality($4::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY($4::text[]))
-		  AND (cardinality($5::text[]) = 0 OR lower(a.asset_type) = ANY($5::text[]))
-		  AND (cardinality($6::text[]) = 0
-		       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY($6::text[])))
-		       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY($6::text[])))
-		  AND (cardinality($7::text[]) = 0 OR lower(a.service_name) = ANY($7::text[]))
-		  AND (cardinality($8::text[]) = 0 OR lower(a.database_name) = ANY($8::text[]))
-		  AND (cardinality($9::text[]) = 0 OR lower(a.schema_name) = ANY($9::text[]))
-		  AND (cardinality($10::text[]) = 0
-		       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY($10::text[])
-		       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
-		                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY($10::text[]) OR lower(dp.title) = ANY($10::text[]))))
-		  AND (cardinality($11::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY($11::text[]))
-		  AND (cardinality($12::text[]) = 0
-		       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY($12::text[]))
-		       OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-		                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY($12::text[]) OR lower(t.slug) = ANY($12::text[]))))
-		  AND (cardinality($13::text[]) = 0 OR lower(a.certification_status) = ANY($13::text[]))
-		  AND (cardinality($14::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY($14::text[]))
-		  AND (cardinality($15::text[]) = 0
-		       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY($15::text[]))
-		       OR ('unassigned' = ANY($15::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
-		  AND (cardinality($16::text[]) = 0
-		       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
-		                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY($16::text[]) OR gt.id::text = ANY($16::text[]))))
-		  AND ($17::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $17::bool)
-		  AND ($18::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies ap WHERE ap.asset_id = a.id)) = $18::bool)
-		  AND (cardinality($19::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies ap WHERE ap.asset_id = a.id AND upper(ap.policy_kind) = ANY($19::text[])))
-		  AND ($20::bool IS NULL OR a.is_secure = $20::bool)
-		  AND (1 - (a.embedding <=> $1::vector)) >= $21::float8
-		ORDER BY a.embedding <=> $1::vector ASC
-		LIMIT $22`
+		WITH ranked AS (
+			SELECT a.id, (1 - (a.embedding <=> $1::vector))::float8 AS similarity
+			FROM catalog_assets a
+			LEFT JOIN domains d ON d.id = a.domain_id
+			WHERE a.embedding IS NOT NULL
+			  AND ($2::bool OR a.domain_id = ANY($3::uuid[]))
+			  AND (cardinality($4::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY($4::text[]))
+			  AND (cardinality($5::text[]) = 0 OR lower(a.asset_type) = ANY($5::text[]))
+			  AND (cardinality($6::text[]) = 0
+			       OR (cardinality(a.source_origin) > 0 AND EXISTS (SELECT 1 FROM unnest(a.source_origin) AS so WHERE lower(so) = ANY($6::text[])))
+			       OR (cardinality(a.source_origin) = 0 AND lower(a.platform) = ANY($6::text[])))
+			  AND (cardinality($7::text[]) = 0 OR lower(a.service_name) = ANY($7::text[]))
+			  AND (cardinality($8::text[]) = 0 OR lower(a.database_name) = ANY($8::text[]))
+			  AND (cardinality($9::text[]) = 0 OR lower(a.schema_name) = ANY($9::text[]))
+			  AND (cardinality($10::text[]) = 0
+			       OR lower(COALESCE(a.meta->>'data_product', '')) = ANY($10::text[])
+			       OR EXISTS (SELECT 1 FROM data_product_assets dpa JOIN data_products dp ON dp.id = dpa.product_id
+			                  WHERE dpa.asset_id = a.id AND (lower(dp.slug) = ANY($10::text[]) OR lower(dp.title) = ANY($10::text[]))))
+			  AND (cardinality($11::text[]) = 0 OR lower(COALESCE(a.latest_run_status, '')) = ANY($11::text[]))
+			  AND (cardinality($12::text[]) = 0
+			       OR EXISTS (SELECT 1 FROM unnest(a.tags) AS lt WHERE lower(lt) = ANY($12::text[]))
+			       OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
+			                  WHERE ta.asset_id = a.id AND (lower(t.fqn) = ANY($12::text[]) OR lower(t.slug) = ANY($12::text[]))))
+			  AND (cardinality($13::text[]) = 0 OR lower(a.certification_status) = ANY($13::text[]))
+			  AND (cardinality($14::text[]) = 0 OR lower(COALESCE(a.tier, '')) = ANY($14::text[]))
+			  AND (cardinality($15::text[]) = 0
+			       OR (COALESCE(a.owner_user_id, d.default_owner_user_id)::text = ANY($15::text[]))
+			       OR ('unassigned' = ANY($15::text[]) AND COALESCE(a.owner_user_id, d.default_owner_user_id) IS NULL))
+			  AND (cardinality($16::text[]) = 0
+			       OR EXISTS (SELECT 1 FROM asset_glossary_links agl JOIN business_glossary_terms gt ON gt.id = agl.term_id
+			                  WHERE agl.asset_id = a.id AND (lower(gt.slug) = ANY($16::text[]) OR gt.id::text = ANY($16::text[]))))
+			  AND ($17::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_classifications ac JOIN classifications cl ON cl.id = ac.classification_id WHERE ac.asset_id = a.id AND cl.code = 'pii') OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags tg ON tg.id = ta.tag_id JOIN tag_groups gp ON gp.id = tg.group_id WHERE ta.asset_id = a.id AND gp.slug = 'pii')) = $17::bool)
+			  AND ($18::bool IS NULL OR (EXISTS (SELECT 1 FROM asset_policies ap WHERE ap.asset_id = a.id)) = $18::bool)
+			  AND (cardinality($19::text[]) = 0 OR EXISTS (SELECT 1 FROM asset_policies ap WHERE ap.asset_id = a.id AND upper(ap.policy_kind) = ANY($19::text[])))
+			  AND ($20::bool IS NULL OR a.is_secure = $20::bool)
+			ORDER BY a.embedding <=> $1::vector ASC
+			LIMIT $22
+		)
+		SELECT id, similarity FROM ranked WHERE similarity >= $21::float8`
 
 	rows, err := s.pool.Query(ctx, q,
 		vecLit, p.IncludeAll, domainIDs, p.DomainSlugs, p.AssetTypes, p.Platforms,
@@ -1233,24 +1270,34 @@ func (s *Server) searchCatalogColumnsHybrid(
 	if qText == "" || requestedMode == "lexical" || !s.vectorSearchEnabled() {
 		return nil, 0, "lexical", false, nil
 	}
+	if len([]rune(strings.TrimSpace(qText))) < 3 && requestedMode != "semantic" {
+		return nil, 0, "lexical", false, nil
+	}
 	queryVec, ok := s.embedQuery(ctx, qText)
 	if !ok {
 		return nil, 0, "lexical_fallback", false, nil
 	}
 
 	vecLit := jobs.FormatVectorLiteral(queryVec)
-	candidateK := max(200, off+lim*2)
-	if candidateK > 500 {
-		candidateK = 500
+	candidateK := max(100, off+lim*2)
+	if candidateK > 250 {
+		candidateK = 250
 	}
 
 	domainIDs := scopeDomainUUIDs(scope)
 	const vecSQL = `
-		SELECT c.id, (1 - (c.embedding <=> $1::vector))::float8 AS similarity
-		FROM catalog_columns c
-		JOIN catalog_assets a ON a.id = c.asset_id
+		WITH nn AS (
+			SELECT c.id, c.asset_id, c.name, (1 - (c.embedding <=> $1::vector))::float8 AS similarity
+			FROM catalog_columns c
+			WHERE c.embedding IS NOT NULL
+			ORDER BY c.embedding <=> $1::vector ASC
+			LIMIT $11 * 4
+		)
+		SELECT nn.id, nn.similarity
+		FROM nn
+		JOIN catalog_assets a ON a.id = nn.asset_id
 		LEFT JOIN domains d ON d.id = a.domain_id
-		WHERE c.embedding IS NOT NULL
+		WHERE nn.similarity >= $10::float8
 		  AND ($2::bool OR a.domain_id = ANY($3::uuid[]))
 		  AND (cardinality($4::text[]) = 0 OR lower(COALESCE(d.slug, '')) = ANY($4::text[]))
 		  AND (cardinality($5::text[]) = 0
@@ -1266,10 +1313,9 @@ func (s *Server) searchCatalogColumnsHybrid(
 		  AND (cardinality($8::text[]) = 0 OR lower(a.certification_status) = ANY($8::text[]))
 		  AND (cardinality($9::text[]) = 0
 		       OR EXISTS (SELECT 1 FROM tag_assignments ta JOIN tags t ON t.id = ta.tag_id
-		                  WHERE ta.asset_id = a.id AND (ta.column_name IS NULL OR lower(ta.column_name) = lower(c.name))
+		                  WHERE ta.asset_id = a.id AND (ta.column_name IS NULL OR lower(ta.column_name) = lower(nn.name))
 		                    AND (lower(t.fqn) = ANY($9::text[]) OR lower(t.slug) = ANY($9::text[]))))
-		  AND (1 - (c.embedding <=> $1::vector)) >= $10::float8
-		ORDER BY c.embedding <=> $1::vector ASC
+		ORDER BY nn.similarity DESC
 		LIMIT $11`
 
 	vRows, err := s.pool.Query(ctx, vecSQL, vecLit, scope.includeAll, domainIDs, domains, platforms, dataProducts, owners, certs, tags, minHybridVectorSimilarity, candidateK)

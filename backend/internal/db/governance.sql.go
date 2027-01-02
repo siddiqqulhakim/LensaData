@@ -97,7 +97,9 @@ FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
 LEFT JOIN glossary_groups g ON g.id = t.group_id
 WHERE ($1::bool OR t.domain_id = ANY($2::uuid[]))
-  AND ($3::text IS NULL OR t.name ||| $3::text OR t.definition ||| $3::text OR t.slug ||| $3::text OR t.name ILIKE '%' || $3::text || '%' OR t.slug ILIKE '%' || $3::text || '%')
+  AND ($3::text IS NULL
+       OR t.id IN (SELECT bm.id FROM business_glossary_terms bm WHERE bm.name ||| $3::text OR bm.definition ||| $3::text OR bm.slug ||| $3::text)
+       OR t.name ILIKE '%' || $3::text || '%' OR t.slug ILIKE '%' || $3::text || '%')
   AND ($4::text IS NULL OR d.slug = $4::text)
   AND ($5::text IS NULL OR t.status = $5::text)
   AND ($6::text IS NULL OR lower(COALESCE(g.slug, '')) = lower($6::text) OR g.id::text = $6::text)
@@ -1500,7 +1502,9 @@ LEFT JOIN glossary_groups g ON g.id = t.group_id
 LEFT JOIN users ou ON ou.id = t.owner_user_id
 LEFT JOIN users su ON su.id = t.steward_user_id
 WHERE ($1::bool OR t.domain_id = ANY($2::uuid[]))
-  AND ($3::text IS NULL OR t.name ||| $3::text OR t.definition ||| $3::text OR t.slug ||| $3::text OR t.name ILIKE '%' || $3::text || '%' OR t.slug ILIKE '%' || $3::text || '%')
+  AND ($3::text IS NULL
+       OR t.id IN (SELECT bm.id FROM business_glossary_terms bm WHERE bm.name ||| $3::text OR bm.definition ||| $3::text OR bm.slug ||| $3::text)
+       OR t.name ILIKE '%' || $3::text || '%' OR t.slug ILIKE '%' || $3::text || '%')
   AND ($4::text IS NULL OR d.slug = $4::text)
   AND ($5::text IS NULL OR t.status = $5::text)
   AND ($6::text IS NULL OR lower(COALESCE(g.slug, '')) = lower($6::text) OR g.id::text = $6::text)

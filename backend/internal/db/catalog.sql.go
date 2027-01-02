@@ -213,7 +213,8 @@ SELECT count(*)::int AS total
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
-  AND ($3::text IS NULL OR a.name ||| $3::text OR a.description ||| $3::text OR a.asset_key ||| $3::text
+  AND ($3::text IS NULL
+       OR a.id IN (SELECT bm.id FROM catalog_assets bm WHERE bm.name ||| $3::text OR bm.description ||| $3::text OR bm.asset_key ||| $3::text)
        OR a.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR a.asset_key ILIKE '%' || replace($3::text, ' ', '%') || '%'
        OR a.description ILIKE '%' || replace($3::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'))
@@ -1342,7 +1343,8 @@ LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
 LEFT JOIN users su ON su.id = COALESCE(a.steward_user_id, d.default_steward_user_id)
 WHERE ($1::bool OR a.domain_id = ANY($2::uuid[]))
-  AND ($3::text IS NULL OR a.name ||| $3::text OR a.description ||| $3::text OR a.asset_key ||| $3::text
+  AND ($3::text IS NULL
+       OR a.id IN (SELECT bm.id FROM catalog_assets bm WHERE bm.name ||| $3::text OR bm.description ||| $3::text OR bm.asset_key ||| $3::text)
        OR a.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR a.asset_key ILIKE '%' || replace($3::text, ' ', '%') || '%'
        OR a.description ILIKE '%' || replace($3::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'))

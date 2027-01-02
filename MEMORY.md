@@ -1,7 +1,7 @@
 # MEMORY.md — LensaData Technical Handoff for AI Agents
 
 > **Purpose:** Durable, current-state technical reference for the LensaData repository. Read before modifying code.
-> **Current State (2027-01-02):** Fase 0–4F + Milestones M0–M4 + Documentation Tab (`00026`) + Granular RBAC & Role Editor (`00027`) + Default Role, Strict Marketplace Guard & Dynamic Nav (`00028`) + Ingestion Scheduler (`00029`) + Microsoft Power BI Connector (`00030`) + Glossary Groups, `/explore` Filter Bar & Column Search, Snowflake `ACCOUNT_USAGE` Supplement (`00031`) + Comprehensive Append-Only Audit Log & Diffs (`00032`) + PII Masking Policy Gap Detection & Webhook Alerting (`00033`) + 100% Local ParadeDB pgvector Engine (`00034`) — all complete across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00034`).
+> **Current State (2027-01-02):** Fase 0–4F + Milestones M0–M4 + Documentation Tab (`00026`) + Granular RBAC & Role Editor (`00027`) + Default Role, Strict Marketplace Guard & Dynamic Nav (`00028`) + Ingestion Scheduler (`00029`) + Microsoft Power BI Connector (`00030`) + Glossary Groups, `/explore` Filter Bar & Column Search, Snowflake `ACCOUNT_USAGE` Supplement (`00031`) + Comprehensive Append-Only Audit Log & Diffs (`00032`) + PII Masking Policy Gap Detection & Webhook Alerting (`00033`) + 100% Local ParadeDB pgvector Engine (`00034`) — all complete across Go backend, Python worker, React/TS frontend, and ParadeDB PostgreSQL 17 (`00001`–`00035`).
 
 ---
 
@@ -34,7 +34,7 @@ backend/
   cmd/{api,migrate,worker}/main.go
   db/
     sqlc.yaml                               # run `sqlc generate` from backend/db (maps `vector` -> pgtype.Text)
-    migrations/00001..00034_*.sql           # 34 goose migrations
+    migrations/00001..00035_*.sql           # 35 goose migrations
     queries/                                # admin_domains, admin_roles, audit_logs, auth_oidc, auth_rbac, catalog, documentation,
                                             # dq_scores, governance, ingestion_schedules, marketplace, pii_gaps, run_logs,
                                             # sample_data, services, tags
@@ -112,7 +112,7 @@ deploy/docker-compose.tunnel.yaml           # optional Cloudflare Tunnel (`cloud
 
 ---
 
-## 3. Database Migrations (`00001`–`00034`)
+## 3. Database Migrations (`00001`–`00035`)
 
 | Migration | Summary |
 |---|---|
@@ -133,6 +133,7 @@ deploy/docker-compose.tunnel.yaml           # optional Cloudflare Tunnel (`cloud
 | `00032` | Comprehensive Audit Log: `audit_logs` enriched (`actor_email`, `actor_display_name`, `before_state`, `after_state`, `diff`, `request_id`, `ip_address`, `user_agent`, `status`) + append-only trigger `trg_audit_logs_append_only` |
 | `00033` | PII Masking Policy Gaps: `pii_policy_gaps` table + unique target index (`asset_id`, `lower(column_name)`, `classification_id`) & status/waiver indexes |
 | `00034` | ParadeDB Local Vector Engine: `embedding vector(384)`, `embedding_text_hash`, `embedded_at` + HNSW cosine indexes on `catalog_assets`, `catalog_columns`, `business_glossary_terms`, `tags` |
+| `00035` | Search Performance Indexes: `gin_trgm_ops` GIN indexes on `catalog_columns(name, description)` and `catalog_assets(description)` to eliminate 80k-row sequential scans |
 
 River queue tables (`river_job`, etc.) are migrated automatically by `rivermigrate` inside `cmd/migrate`.
 
@@ -193,7 +194,7 @@ River queue tables (`river_job`, etc.) are migrated automatically by `rivermigra
 
 ### Docker Compose Startup Sequence
 1. `postgres` → `pg_isready` healthy (`127.0.0.1:5432`)
-2. `migrate` → goose (`00001`–`00034`) → River migrate → verify `pg_search`, `vector`, `pg_trgm` → exit 0
+2. `migrate` → goose (`00001`–`00035`) → River migrate → verify `pg_search`, `vector`, `pg_trgm` → exit 0
 3. `api` (`127.0.0.1:8080`, healthcheck `/readyz`) & `job-worker` → start after `migrate` succeeds
 4. `ingestion-worker` (`:8090` internal) → starts after `api` healthy → schema self-check + `/healthz` → optional `DBT_AUTO_INGEST` → internal HTTP server + idle loop
 5. `frontend` (`:3000`) → starts after `api` healthy

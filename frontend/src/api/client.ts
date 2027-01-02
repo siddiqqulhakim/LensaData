@@ -261,22 +261,25 @@ export const api = {
   adminRoleDelete: (id: string) => request<void>(`/admin/roles/${id}`, { method: 'DELETE' }),
   adminPermissions: () => request<{ permissions: AdminPermission[] }>('/admin/permissions'),
   ping: () => request<PingJobResponse>('/jobs/ping', { method: 'POST' }),
-  catalogAssets: (params: CatalogListParams = {}) =>
-    request<CatalogAssetListResponse>(`/catalog/assets${toQuery({ ...params })}`),
-  catalogFacets: (params: Omit<CatalogListParams, 'limit' | 'offset' | 'sort'> = {}) =>
-    request<CatalogFacetsResponse>(`/catalog/facets${toQuery({ ...params })}`),
-  catalogColumnsSearch: (p: {
-    q?: string
-    search_mode?: 'hybrid' | 'lexical' | 'semantic'
-    platform?: string
-    domain?: string
-    data_product?: string
-    owner?: string
-    tag?: string
-    certification?: string
-    limit?: number
-    offset?: number
-  } = {}) => request<CatalogColumnSearchResponse>(`/catalog/columns/search${toQuery({ ...p })}`),
+  catalogAssets: (params: CatalogListParams = {}, signal?: AbortSignal) =>
+    request<CatalogAssetListResponse>(`/catalog/assets${toQuery({ ...params })}`, { signal }),
+  catalogFacets: (params: Omit<CatalogListParams, 'limit' | 'offset' | 'sort'> = {}, signal?: AbortSignal) =>
+    request<CatalogFacetsResponse>(`/catalog/facets${toQuery({ ...params })}`, { signal }),
+  catalogColumnsSearch: (
+    p: {
+      q?: string
+      search_mode?: 'hybrid' | 'lexical' | 'semantic'
+      platform?: string
+      domain?: string
+      data_product?: string
+      owner?: string
+      tag?: string
+      certification?: string
+      limit?: number
+      offset?: number
+    } = {},
+    signal?: AbortSignal,
+  ) => request<CatalogColumnSearchResponse>(`/catalog/columns/search${toQuery({ ...p })}`, { signal }),
   catalogAssetSimilar: (id: string, limit = 5) =>
     request<SimilarAssetsResponse>(`/catalog/assets/${id}/similar${toQuery({ limit })}`),
   catalogAssetSuggestions: (id: string) =>
@@ -304,8 +307,10 @@ export const api = {
   glossaryGroupPatch: (id: string, body: GlossaryGroupPatch) =>
     request<GlossaryGroup>(`/glossary/groups/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   glossaryGroupDelete: (id: string) => request<void>(`/glossary/groups/${id}`, { method: 'DELETE' }),
-  glossaryTerms: (p: { q?: string; domain?: string; group?: string; status?: string; limit?: number; offset?: number } = {}) =>
-    request<GlossaryTermList>(`/glossary/terms${toQuery({ ...p })}`),
+  glossaryTerms: (
+    p: { q?: string; domain?: string; group?: string; status?: string; limit?: number; offset?: number } = {},
+    signal?: AbortSignal,
+  ) => request<GlossaryTermList>(`/glossary/terms${toQuery({ ...p })}`, { signal }),
   glossaryTerm: (id: string) => request<GlossaryTermDetail>(`/glossary/terms/${id}`),
   glossaryCreate: (body: GlossaryTermCreate) =>
     request<ApprovalCreated & { term?: GlossaryTerm }>('/glossary/terms', { method: 'POST', body: JSON.stringify(body) }),
@@ -476,8 +481,8 @@ export const api = {
     request<DqScoreListResponse>(`/quality/scores${toQuery({ ...p })}`),
   assetDqScore: (id: string) =>
     request<AssetDqScoreResponse>(`/catalog/assets/${id}/dq-score`),
-  marketplaceProducts: (p: MarketplaceListParams = {}) =>
-    request<MarketplaceProductListResponse>(`/marketplace/products${toQuery({ ...p })}`),
+  marketplaceProducts: (p: MarketplaceListParams = {}, signal?: AbortSignal) =>
+    request<MarketplaceProductListResponse>(`/marketplace/products${toQuery({ ...p })}`, { signal }),
   marketplaceProductDetail: (slug: string) =>
     request<MarketplaceProductDetail>(`/marketplace/products/${encodeURIComponent(slug)}`),
   marketplaceProductLineage: (slug: string) =>

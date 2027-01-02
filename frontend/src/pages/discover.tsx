@@ -478,7 +478,7 @@ export default function DiscoverPage() {
 
   const facetsQuery = useQuery({
     queryKey: ['catalog-facets', sharedFilterParams],
-    queryFn: () => api.catalogFacets(sharedFilterParams),
+    queryFn: ({ signal }) => api.catalogFacets(sharedFilterParams, signal),
     enabled: canRead,
     placeholderData: keepPreviousData,
     retry: false,
@@ -486,7 +486,7 @@ export default function DiscoverPage() {
 
   const list = useQuery({
     queryKey: ['catalog-assets', listParams],
-    queryFn: () => api.catalogAssets(listParams),
+    queryFn: ({ signal }) => api.catalogAssets(listParams, signal),
     enabled: canRead && filterState.entity === 'assets',
     placeholderData: keepPreviousData,
     retry: false,
@@ -494,19 +494,22 @@ export default function DiscoverPage() {
 
   const columnsQuery = useQuery({
     queryKey: ['catalog-columns-search', q, searchMode, filterState.platforms, filterState.domains, filterState.dataProducts, filterState.owners, filterState.tags, filterState.certifications, offset],
-    queryFn: () =>
-      api.catalogColumnsSearch({
-        q: q || undefined,
-        search_mode: q ? searchMode : undefined,
-        platform: filterState.platforms.join(',') || undefined,
-        domain: filterState.domains.join(',') || undefined,
-        data_product: filterState.dataProducts.join(',') || undefined,
-        owner: filterState.owners.join(',') || undefined,
-        tag: filterState.tags.join(',') || undefined,
-        certification: filterState.certifications.join(',') || undefined,
-        limit: pageSize,
-        offset,
-      }),
+    queryFn: ({ signal }) =>
+      api.catalogColumnsSearch(
+        {
+          q: q || undefined,
+          search_mode: q ? searchMode : undefined,
+          platform: filterState.platforms.join(',') || undefined,
+          domain: filterState.domains.join(',') || undefined,
+          data_product: filterState.dataProducts.join(',') || undefined,
+          owner: filterState.owners.join(',') || undefined,
+          tag: filterState.tags.join(',') || undefined,
+          certification: filterState.certifications.join(',') || undefined,
+          limit: pageSize,
+          offset,
+        },
+        signal,
+      ),
     enabled: canRead && filterState.entity === 'columns',
     placeholderData: keepPreviousData,
     retry: false,
@@ -514,13 +517,16 @@ export default function DiscoverPage() {
 
   const glossaryQuery = useQuery({
     queryKey: ['explore-glossary', q, filterState.domains[0] ?? '', offset],
-    queryFn: () =>
-      api.glossaryTerms({
-        q: q || undefined,
-        domain: filterState.domains[0] || undefined,
-        limit: pageSize,
-        offset,
-      }),
+    queryFn: ({ signal }) =>
+      api.glossaryTerms(
+        {
+          q: q || undefined,
+          domain: filterState.domains[0] || undefined,
+          limit: pageSize,
+          offset,
+        },
+        signal,
+      ),
     enabled: canRead && filterState.entity === 'glossary',
     placeholderData: keepPreviousData,
     retry: false,

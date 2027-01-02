@@ -63,7 +63,8 @@ func buildCatalogFacetsSQL(useBM25 bool) string {
          OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'))
          OR EXISTS (SELECT 1 FROM unnest(a.tags) AS t WHERE t ILIKE '%' || replace($3::text, ' ', '%') || '%'))`
 	if useBM25 {
-		searchClause = `($3::text IS NULL OR a.name ||| $3::text OR a.description ||| $3::text OR a.asset_key ||| $3::text
+		searchClause = `($3::text IS NULL
+         OR a.id IN (SELECT bm.id FROM catalog_assets bm WHERE bm.name ||| $3::text OR bm.description ||| $3::text OR bm.asset_key ||| $3::text)
          OR a.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR a.asset_key ILIKE '%' || replace($3::text, ' ', '%') || '%'
          OR a.description ILIKE '%' || replace($3::text, ' ', '%') || '%'
          OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace($3::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace($3::text, ' ', '%') || '%'))

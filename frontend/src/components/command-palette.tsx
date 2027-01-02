@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { BookOpen, CornerDownLeft, Search, Store, X } from 'lucide-react'
 import { api } from '@/api/client'
 import type { CatalogAssetListItem, GlossaryTerm, MarketplaceProductCard } from '@/api/client'
@@ -31,20 +31,23 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
 
   const products = useQuery({
     queryKey: ['palette-products', debounced],
-    queryFn: () => api.marketplaceProducts({ q: debounced, page_size: 5 }),
+    queryFn: ({ signal }) => api.marketplaceProducts({ q: debounced, page_size: 5 }, signal),
     enabled: enabled && canMarketplace,
+    placeholderData: keepPreviousData,
     retry: false,
   })
   const assets = useQuery({
     queryKey: ['palette-assets', debounced],
-    queryFn: () => api.catalogAssets({ q: debounced, limit: 6 }),
+    queryFn: ({ signal }) => api.catalogAssets({ q: debounced, limit: 6 }, signal),
     enabled: enabled && canExplore,
+    placeholderData: keepPreviousData,
     retry: false,
   })
   const terms = useQuery({
     queryKey: ['palette-terms', debounced],
-    queryFn: () => api.glossaryTerms({ q: debounced, limit: 5 }),
+    queryFn: ({ signal }) => api.glossaryTerms({ q: debounced, limit: 5 }, signal),
     enabled: enabled && canGlossary,
+    placeholderData: keepPreviousData,
     retry: false,
   })
 
@@ -167,7 +170,8 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
       onClose()
     }
   }
-  const isLoading = enabled && (products.isLoading || assets.isLoading || terms.isLoading)
+  const isLoading = enabled && results.length === 0 && (products.isLoading || assets.isLoading || terms.isLoading)
+  const isFetching = enabled && (products.isFetching || assets.isFetching || terms.isFetching)
 
   let flatIndex = 0
   let lastGroup = ''
@@ -195,6 +199,11 @@ export function CommandPalette({ open, onClose }: { open: boolean; onClose: () =
             <X className="h-4 w-4" />
           </button>
         </div>
+        {isFetching && results.length > 0 && (
+          <div className="h-0.5 w-full overflow-hidden bg-slate-100 dark:bg-slate-800">
+            <div className="h-full w-1/3 animate-pulse bg-emerald-500" />
+          </div>
+        )}
         <div className="max-h-[55vh] overflow-y-auto p-2">
           {!query.trim() && (
             <p className="px-3 py-6 text-center text-sm text-slate-500">Type to search assets and glossary terms. Press Enter to search Discover.</p>

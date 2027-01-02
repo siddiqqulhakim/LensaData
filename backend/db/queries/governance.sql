@@ -110,7 +110,9 @@ LEFT JOIN glossary_groups g ON g.id = t.group_id
 LEFT JOIN users ou ON ou.id = t.owner_user_id
 LEFT JOIN users su ON su.id = t.steward_user_id
 WHERE (sqlc.arg(include_all)::bool OR t.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
-  AND (sqlc.narg(q)::text IS NULL OR t.name ||| sqlc.narg(q)::text OR t.definition ||| sqlc.narg(q)::text OR t.slug ||| sqlc.narg(q)::text OR t.name ILIKE '%' || sqlc.narg(q)::text || '%' OR t.slug ILIKE '%' || sqlc.narg(q)::text || '%')
+  AND (sqlc.narg(q)::text IS NULL
+       OR t.id IN (SELECT bm.id FROM business_glossary_terms bm WHERE bm.name ||| sqlc.narg(q)::text OR bm.definition ||| sqlc.narg(q)::text OR bm.slug ||| sqlc.narg(q)::text)
+       OR t.name ILIKE '%' || sqlc.narg(q)::text || '%' OR t.slug ILIKE '%' || sqlc.narg(q)::text || '%')
   AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
   AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text)
   AND (sqlc.narg(group_filter)::text IS NULL OR lower(COALESCE(g.slug, '')) = lower(sqlc.narg(group_filter)::text) OR g.id::text = sqlc.narg(group_filter)::text)
@@ -123,7 +125,9 @@ FROM business_glossary_terms t
 JOIN domains d ON d.id = t.domain_id
 LEFT JOIN glossary_groups g ON g.id = t.group_id
 WHERE (sqlc.arg(include_all)::bool OR t.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
-  AND (sqlc.narg(q)::text IS NULL OR t.name ||| sqlc.narg(q)::text OR t.definition ||| sqlc.narg(q)::text OR t.slug ||| sqlc.narg(q)::text OR t.name ILIKE '%' || sqlc.narg(q)::text || '%' OR t.slug ILIKE '%' || sqlc.narg(q)::text || '%')
+  AND (sqlc.narg(q)::text IS NULL
+       OR t.id IN (SELECT bm.id FROM business_glossary_terms bm WHERE bm.name ||| sqlc.narg(q)::text OR bm.definition ||| sqlc.narg(q)::text OR bm.slug ||| sqlc.narg(q)::text)
+       OR t.name ILIKE '%' || sqlc.narg(q)::text || '%' OR t.slug ILIKE '%' || sqlc.narg(q)::text || '%')
   AND (sqlc.narg(domain_slug)::text IS NULL OR d.slug = sqlc.narg(domain_slug)::text)
   AND (sqlc.narg(status)::text IS NULL OR t.status = sqlc.narg(status)::text)
   AND (sqlc.narg(group_filter)::text IS NULL OR lower(COALESCE(g.slug, '')) = lower(sqlc.narg(group_filter)::text) OR g.id::text = sqlc.narg(group_filter)::text);

@@ -160,7 +160,8 @@ LEFT JOIN domains d ON d.id = a.domain_id
 LEFT JOIN users ou ON ou.id = COALESCE(a.owner_user_id, d.default_owner_user_id)
 LEFT JOIN users su ON su.id = COALESCE(a.steward_user_id, d.default_steward_user_id)
 WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
-  AND (sqlc.narg(q)::text IS NULL OR a.name ||| sqlc.narg(q)::text OR a.description ||| sqlc.narg(q)::text OR a.asset_key ||| sqlc.narg(q)::text
+  AND (sqlc.narg(q)::text IS NULL
+       OR a.id IN (SELECT bm.id FROM catalog_assets bm WHERE bm.name ||| sqlc.narg(q)::text OR bm.description ||| sqlc.narg(q)::text OR bm.asset_key ||| sqlc.narg(q)::text)
        OR a.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR a.asset_key ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
        OR a.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
@@ -206,7 +207,8 @@ SELECT count(*)::int AS total
 FROM catalog_assets a
 LEFT JOIN domains d ON d.id = a.domain_id
 WHERE (sqlc.arg(include_all)::bool OR a.domain_id = ANY(sqlc.arg(domain_ids)::uuid[]))
-  AND (sqlc.narg(q)::text IS NULL OR a.name ||| sqlc.narg(q)::text OR a.description ||| sqlc.narg(q)::text OR a.asset_key ||| sqlc.narg(q)::text
+  AND (sqlc.narg(q)::text IS NULL
+       OR a.id IN (SELECT bm.id FROM catalog_assets bm WHERE bm.name ||| sqlc.narg(q)::text OR bm.description ||| sqlc.narg(q)::text OR bm.asset_key ||| sqlc.narg(q)::text)
        OR a.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR a.asset_key ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
        OR a.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'
        OR EXISTS (SELECT 1 FROM catalog_columns c WHERE c.asset_id = a.id AND (c.name ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%' OR c.description ILIKE '%' || replace(sqlc.narg(q)::text, ' ', '%') || '%'))
