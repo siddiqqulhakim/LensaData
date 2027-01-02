@@ -28,8 +28,9 @@ type catalogColumnSearchItem struct {
 	SchemaName          string  `json:"schema_name"`
 	DomainSlug          *string `json:"domain_slug"`
 	DomainName          *string `json:"domain_name"`
-	CertificationStatus string  `json:"certification_status"`
-	OwnerName           *string `json:"owner_name"`
+	CertificationStatus string   `json:"certification_status"`
+	OwnerName           *string  `json:"owner_name"`
+	SimilarityScore     *float64 `json:"similarity_score,omitempty"`
 }
 
 func (s *Server) handleCatalogColumnsSearch(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +52,11 @@ func (s *Server) handleCatalogColumnsSearch(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	qText := strings.Join(strings.Fields(strings.TrimSpace(q.Get("q"))), " ")
+	searchMode, merr := parseSearchMode(q.Get("search_mode"))
+	if merr != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", merr.Error())
+		return
+	}
 	domains := parseCSVParam(q.Get("domain"), false)
 	platforms := parseCSVParam(q.Get("platform"), false)
 	dataProducts := parseCSVParam(q.Get("data_product"), false)
@@ -59,6 +65,24 @@ func (s *Server) handleCatalogColumnsSearch(w http.ResponseWriter, r *http.Reque
 	tags := parseCSVParam(q.Get("tag"), false)
 
 	ctx := r.Context()
+	if qText != "" && searchMode != "lexical" {
+		items, total, effectiveMode, handled, herr := s.searchCatalogColumnsHybrid(
+			ctx, scope, qText, domains, platforms, dataProducts, owners, certs, tags, searchMode, lim, off,
+		)
+		if herr != nil {
+			s.logger.Error("catalog_columns_hybrid_search_failed", "request_id", RequestIDFromContext(ctx), "error", herr)
+		} else if handled {
+			WriteJSON(w, http.StatusOK, map[string]any{
+				"columns":     items,
+				"total":       total,
+				"limit":       lim,
+				"offset":      off,
+				"search_mode": effectiveMode,
+			})
+			return
+		}
+	}
+
 	rows, err := s.pool.Queries.SearchCatalogColumns(ctx, sqlcdb.SearchCatalogColumnsParams{
 		IncludeAll:     scope.includeAll,
 		DomainIds:      scope.domainIDs,
@@ -118,10 +142,14 @@ func (s *Server) handleCatalogColumnsSearch(w http.ResponseWriter, r *http.Reque
 			OwnerName:           nullableText(row.OwnerName),
 		})
 	}
-	WriteJSON(w, http.StatusOK, map[string]any{
+	resp := map[string]any{
 		"columns": items,
 		"total":   int(total),
 		"limit":   lim,
 		"offset":  off,
-	})
+	}
+	if qText != "" {
+		resp["search_mode"] = "lexical"
+	}
+	WriteJSON(w, http.StatusOK, resp)
 }

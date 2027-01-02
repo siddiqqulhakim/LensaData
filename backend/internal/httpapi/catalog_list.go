@@ -93,6 +93,7 @@ type catalogAssetItem struct {
 	StewardSource       string   `json:"steward_source"`
 	IsSecure            bool     `json:"is_secure"`
 	PolicyCount         int      `json:"policy_count"`
+	SimilarityScore     *float64 `json:"similarity_score,omitempty"`
 }
 
 func parseCSVParam(raw string, upper bool) []string {
@@ -195,8 +196,29 @@ func (s *Server) handleCatalogAssets(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 		return
 	}
+	searchMode, merr := parseSearchMode(r.URL.Query().Get("search_mode"))
+	if merr != nil {
+		WriteError(w, r, http.StatusBadRequest, "invalid_request", merr.Error())
+		return
+	}
 
 	ctx := r.Context()
+	if params.Q.Valid && searchMode != "lexical" && (params.Sort == "" || params.Sort == "asset_key") {
+		items, total, effectiveMode, handled, herr := s.searchCatalogAssetsHybrid(ctx, params, ilikeParams, searchMode, lim, off)
+		if herr != nil {
+			s.logger.Error("catalog_hybrid_search_failed", "request_id", RequestIDFromContext(ctx), "error", herr)
+		} else if handled {
+			WriteJSON(w, http.StatusOK, map[string]any{
+				"assets":      items,
+				"total":       total,
+				"limit":       lim,
+				"offset":      off,
+				"search_mode": effectiveMode,
+			})
+			return
+		}
+	}
+
 	rows, total, usedFallback, err := s.listCatalogAssets(ctx, params, ilikeParams)
 	if err != nil {
 		s.logger.Error("catalog_list_failed", "request_id", RequestIDFromContext(ctx), "error", err)
@@ -215,6 +237,8 @@ func (s *Server) handleCatalogAssets(w http.ResponseWriter, r *http.Request) {
 	}
 	if usedFallback {
 		resp["search_mode"] = "ilike_fallback"
+	} else if params.Q.Valid {
+		resp["search_mode"] = "lexical"
 	}
 	WriteJSON(w, http.StatusOK, resp)
 }

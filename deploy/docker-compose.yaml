@@ -93,6 +93,8 @@ services:
       INGESTION_SERVICE_TOKEN: ${INGESTION_SERVICE_TOKEN:?INGESTION_SERVICE_TOKEN is required}
       INGESTION_WORKER_URL: ${INGESTION_WORKER_URL:-http://ingestion-worker:8090}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      VECTOR_SEARCH_ENABLED: ${VECTOR_SEARCH_ENABLED:-true}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}
       UPLOADS_DIR: /data/uploads
     volumes:
       - lensadata_uploads:/data/uploads
@@ -144,6 +146,8 @@ services:
       SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
       SCHEDULER_POLL_INTERVAL: ${SCHEDULER_POLL_INTERVAL:-15s}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
+      VECTOR_SEARCH_ENABLED: ${VECTOR_SEARCH_ENABLED:-true}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}
       UPLOADS_DIR: /data/uploads
     volumes:
       - lensadata_uploads:/data/uploads
@@ -170,12 +174,16 @@ services:
       DBT_ARTIFACTS_DIR: /data/dbt
       DBT_AUTO_INGEST: ${DBT_AUTO_INGEST:-true}
       DBT_PLATFORM: ${DBT_PLATFORM:-}
+      VECTOR_SEARCH_ENABLED: ${VECTOR_SEARCH_ENABLED:-true}
+      EMBEDDING_MODEL: ${EMBEDDING_MODEL:-intfloat/multilingual-e5-small}
+      EMBEDDING_CACHE_DIR: ${EMBEDDING_CACHE_DIR:-/data/models}
       INGESTION_WORKER_PORT: 8090
     expose:
       - "8090"
     volumes:
       - "${DBT_ARTIFACTS_HOST_DIR:-../worker/tests/fixtures/dbt_target}:/data/dbt:ro"
       - lensadata_uploads:/data/uploads
+      - lensadata_models:/data/models
 
   frontend:
     build:
@@ -197,3 +205,4 @@ services:
 volumes:
   lensadata_pgdata:
   lensadata_uploads:
+  lensadata_models:

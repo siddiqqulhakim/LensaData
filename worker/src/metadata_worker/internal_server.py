@@ -29,6 +29,7 @@ import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 
+from .embeddings import EmbeddingError, EmbeddingUnavailableError, MAX_EMBED_BATCH, embed_texts
 from .main import run_ingest_dbt
 from .main import self_check
 from .powerbi import PowerBIConfigError, run_ingest_powerbi, test_connection as test_powerbi_connection
@@ -204,6 +205,7 @@ class _Handler(BaseHTTPRequestHandler):
             "/internal/ingest-snowflake",
             "/internal/test-powerbi",
             "/internal/ingest-powerbi",
+            "/internal/embed",
         ):
             self._send(404, {"error": "not_found"})
             return
@@ -215,13 +217,17 @@ class _Handler(BaseHTTPRequestHandler):
         except ValueError:
             self._send(400, {"error": "invalid_content_length"})
             return
-        if length <= 0 or length > 1_000_000:
+        max_body = 4_000_000 if self.path == "/internal/embed" else 1_000_000
+        if length <= 0 or length > max_body:
             self._send(400, {"error": "invalid_body"})
             return
         try:
             payload = json.loads(self.rfile.read(length))
         except ValueError:
             self._send(400, {"error": "invalid_json"})
+            return
+        if self.path == "/internal/embed":
+            self._handle_embed(payload)
             return
         if self.path == "/internal/test-snowflake":
             self._handle_test_snowflake(payload)
@@ -269,6 +275,32 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(502, {"error": "one or more chunks failed"})
             return
         self._send(200, {"ok": True, "run_id": run_id})
+
+    def _handle_embed(self, payload: dict[str, Any]) -> None:
+        if not isinstance(payload, dict):
+            self._send(422, {"error": "validation_error", "message": "payload must be an object"})
+            return
+        texts = payload.get("texts")
+        mode = str(payload.get("mode") or "passage").strip().lower()
+        if not isinstance(texts, list):
+            self._send(422, {"error": "validation_error", "message": "texts must be a list of strings"})
+            return
+        if len(texts) > MAX_EMBED_BATCH:
+            self._send(422, {"error": "validation_error", "message": f"texts exceeds max batch size of {MAX_EMBED_BATCH}"})
+            return
+        try:
+            res = embed_texts(texts, mode=mode)
+        except ValueError as exc:
+            self._send(422, {"error": "validation_error", "message": str(exc)})
+            return
+        except EmbeddingUnavailableError as exc:
+            self._send(503, {"error": "embedding_unavailable", "message": str(exc)})
+            return
+        except EmbeddingError as exc:
+            logger.error("internal_embed_failed", extra={"error": str(exc)})
+            self._send(500, {"error": "embedding_error", "message": str(exc)})
+            return
+        self._send(200, res)
 
     def _handle_test_snowflake(self, payload: dict[str, Any]) -> None:
         from . import runlog

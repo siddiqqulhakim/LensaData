@@ -55,6 +55,9 @@ func main() {
 	if cfg.AlertWebhookURL != "" {
 		auditWriter.SetPiiGapAlertEnqueue(enqueuer.EnqueuePiiGapAlertTx)
 	}
+	if cfg.VectorSearchEnabled {
+		auditWriter.SetEmbedSyncEnqueue(enqueuer.EnqueueEmbedSyncTx)
+	}
 	ingestHandler, err := httpapi.NewIngestionHandler(
 		auditWriter, cfg.IngestionServiceToken, logger,
 	)
@@ -74,6 +77,7 @@ func main() {
 		SnowflakeRunEnqueue: enqueuer.EnqueueSnowflakeIngestTx,
 		PowerbiRunEnqueue:   enqueuer.EnqueuePowerbiIngestTx,
 		PiiGapAlertEnqueue:  enqueuer.EnqueuePiiGapAlertTx,
+		EmbedSyncEnqueue:    enqueuer.EnqueueEmbedSync,
 		PingEnqueue: func(ctx context.Context, userID uuid.UUID) (httpapi.PingResult, error) {
 			res, err := enqueuer.EnqueuePing(ctx, userID)
 			if err != nil {

@@ -13,6 +13,7 @@ import {
   Lock,
   Search,
   Shield,
+  Sparkles,
   Tag as TagIcon,
   TriangleAlert,
   X,
@@ -364,6 +365,8 @@ export default function DiscoverPage() {
     [params],
   )
   const sortParam = params.get('sort') ?? ''
+  const rawSearchMode = params.get('search_mode')
+  const searchMode: 'hybrid' | 'lexical' = rawSearchMode === 'lexical' ? 'lexical' : 'hybrid'
   const offset = Number(params.get('offset') ?? '0')
   const pageSize = 25
 
@@ -465,11 +468,12 @@ export default function DiscoverPage() {
   const listParams: CatalogListParams = useMemo(
     () => ({
       ...sharedFilterParams,
+      search_mode: q ? searchMode : undefined,
       sort: sortParam || undefined,
       limit: pageSize,
       offset,
     }),
-    [sharedFilterParams, sortParam, offset],
+    [sharedFilterParams, q, searchMode, sortParam, offset],
   )
 
   const facetsQuery = useQuery({
@@ -489,10 +493,11 @@ export default function DiscoverPage() {
   })
 
   const columnsQuery = useQuery({
-    queryKey: ['catalog-columns-search', q, filterState.platforms, filterState.domains, filterState.dataProducts, filterState.owners, filterState.tags, filterState.certifications, offset],
+    queryKey: ['catalog-columns-search', q, searchMode, filterState.platforms, filterState.domains, filterState.dataProducts, filterState.owners, filterState.tags, filterState.certifications, offset],
     queryFn: () =>
       api.catalogColumnsSearch({
         q: q || undefined,
+        search_mode: q ? searchMode : undefined,
         platform: filterState.platforms.join(',') || undefined,
         domain: filterState.domains.join(',') || undefined,
         data_product: filterState.dataProducts.join(',') || undefined,
@@ -760,6 +765,39 @@ export default function DiscoverPage() {
                 </button>
               )}
             </div>
+            {(filterState.entity === 'assets' || filterState.entity === 'columns') && (
+              <div
+                className="inline-flex h-10 shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                role="group"
+                aria-label="Search mode"
+                title="Hybrid combines BM25 lexical search with local ParadeDB vector similarity"
+              >
+                <button
+                  type="button"
+                  onClick={() => setKey('search_mode', '')}
+                  aria-pressed={searchMode === 'hybrid'}
+                  className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 font-medium transition-colors ${
+                    searchMode === 'hybrid'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" /> Hybrid
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKey('search_mode', 'lexical')}
+                  aria-pressed={searchMode === 'lexical'}
+                  className={`inline-flex h-8 items-center rounded-md px-2.5 font-medium transition-colors ${
+                    searchMode === 'lexical'
+                      ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Exact
+                </button>
+              </div>
+            )}
             {filterState.entity === 'assets' && (
               <div className="w-full sm:w-[190px] sm:shrink-0">
                 <SelectMenu
@@ -828,10 +866,57 @@ export default function DiscoverPage() {
                 ? 'Searching…'
                 : `${activeTotal} ${entityModeLabel(filterState.entity).toLowerCase()}${activeTotal === 1 ? '' : ''}`}
               {q ? ` for “${q}”` : ''}
+              {q &&
+                filterState.entity === 'assets' &&
+                list.data?.search_mode === 'hybrid' && (
+                  <Badge variant="palette" className="border-emerald-200 bg-emerald-50 !px-1.5 !py-0 !text-[10px] text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    Hybrid BM25 + Vector
+                  </Badge>
+                )}
+              {q &&
+                filterState.entity === 'columns' &&
+                columnsQuery.data?.search_mode === 'hybrid' && (
+                  <Badge variant="palette" className="border-emerald-200 bg-emerald-50 !px-1.5 !py-0 !text-[10px] text-emerald-700 dark:border-emerald-900 dark:bg-emerald-950/40 dark:text-emerald-300">
+                    Hybrid Semantic
+                  </Badge>
+                )}
               {isFetchingResults && !isLoadingResults && (
                 <span className="text-[11px] text-slate-400">Updating…</span>
               )}
             </span>
+            {(filterState.entity === 'assets' || filterState.entity === 'columns') && (
+              <div
+                className="inline-flex h-10 shrink-0 items-center rounded-lg border border-slate-200 bg-white p-0.5 text-xs dark:border-slate-700 dark:bg-slate-900"
+                role="group"
+                aria-label="Search mode"
+                title="Hybrid combines BM25 lexical search with local ParadeDB vector similarity"
+              >
+                <button
+                  type="button"
+                  onClick={() => setKey('search_mode', '')}
+                  aria-pressed={searchMode === 'hybrid'}
+                  className={`inline-flex h-8 items-center gap-1 rounded-md px-2.5 font-medium transition-colors ${
+                    searchMode === 'hybrid'
+                      ? 'bg-emerald-50 text-emerald-700 dark:bg-emerald-950/50 dark:text-emerald-300'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  <Sparkles className="h-3 w-3" /> Hybrid
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setKey('search_mode', 'lexical')}
+                  aria-pressed={searchMode === 'lexical'}
+                  className={`inline-flex h-8 items-center rounded-md px-2.5 font-medium transition-colors ${
+                    searchMode === 'lexical'
+                      ? 'bg-slate-100 text-slate-900 dark:bg-slate-800 dark:text-slate-100'
+                      : 'text-slate-500 hover:text-slate-800 dark:hover:text-slate-200'
+                  }`}
+                >
+                  Exact
+                </button>
+              </div>
+            )}
             {filterState.entity === 'assets' && (
               <div
                 className="inline-flex rounded-md border border-slate-200 bg-white p-0.5 dark:border-slate-700 dark:bg-slate-900"

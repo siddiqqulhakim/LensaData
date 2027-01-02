@@ -27,7 +27,20 @@ type CreateTagParams struct {
 	Source      string      `json:"source"`
 }
 
-func (q *Queries) CreateTag(ctx context.Context, arg CreateTagParams) (Tag, error) {
+type CreateTagRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	GroupID     pgtype.UUID        `json:"group_id"`
+	Slug        string             `json:"slug"`
+	Fqn         string             `json:"fqn"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	ColorKey    string             `json:"color_key"`
+	Source      string             `json:"source"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) CreateTag(ctx context.Context, arg CreateTagParams) (CreateTagRow, error) {
 	row := q.db.QueryRow(ctx, createTag,
 		arg.GroupID,
 		arg.Slug,
@@ -37,7 +50,7 @@ func (q *Queries) CreateTag(ctx context.Context, arg CreateTagParams) (Tag, erro
 		arg.ColorKey,
 		arg.Source,
 	)
-	var i Tag
+	var i CreateTagRow
 	err := row.Scan(
 		&i.ID,
 		&i.GroupID,
@@ -706,14 +719,27 @@ type UpdateTagParams struct {
 	ID          pgtype.UUID `json:"id"`
 }
 
-func (q *Queries) UpdateTag(ctx context.Context, arg UpdateTagParams) (Tag, error) {
+type UpdateTagRow struct {
+	ID          pgtype.UUID        `json:"id"`
+	GroupID     pgtype.UUID        `json:"group_id"`
+	Slug        string             `json:"slug"`
+	Fqn         string             `json:"fqn"`
+	Name        string             `json:"name"`
+	Description string             `json:"description"`
+	ColorKey    string             `json:"color_key"`
+	Source      string             `json:"source"`
+	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt   pgtype.Timestamptz `json:"updated_at"`
+}
+
+func (q *Queries) UpdateTag(ctx context.Context, arg UpdateTagParams) (UpdateTagRow, error) {
 	row := q.db.QueryRow(ctx, updateTag,
 		arg.Name,
 		arg.Description,
 		arg.ColorKey,
 		arg.ID,
 	)
-	var i Tag
+	var i UpdateTagRow
 	err := row.Scan(
 		&i.ID,
 		&i.GroupID,

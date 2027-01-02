@@ -1238,6 +1238,7 @@ export interface paths {
             parameters: {
                 query?: {
                     q?: string;
+                    search_mode?: "hybrid" | "lexical" | "semantic";
                     platform?: string;
                     domain?: string;
                     data_product?: string;
@@ -1294,8 +1295,10 @@ export interface paths {
                     database?: string;
                     schema?: string;
                     data_product?: string;
-                    /** @description Full-text search query (ParadeDB BM25, ILIKE fallback) */
+                    /** @description Full-text/hybrid search query (ParadeDB BM25 + pgvector RRF, ILIKE fallback) */
                     q?: string;
+                    /** @description Search mode (default hybrid when vector search is enabled) */
+                    search_mode?: "hybrid" | "lexical" | "semantic";
                     /** @description Domain slug filter */
                     domain?: string;
                     asset_type?: string;
@@ -2659,6 +2662,245 @@ export interface paths {
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalog/assets/{id}/similar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Find semantically similar assets using local ParadeDB pgvector embeddings */
+        get: {
+            parameters: {
+                query?: {
+                    limit?: number;
+                };
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Similar assets (domain RBAC scoped) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["SimilarAssetsResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/catalog/assets/{id}/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Auto-suggest unlinked glossary terms and unassigned tags via local vector similarity */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Suggested glossary terms and tags */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["AssetSuggestionsResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Not found */
+                404: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/governance/duplicates": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Detect potential duplicate or redundant assets via local vector similarity */
+        get: {
+            parameters: {
+                query?: {
+                    min_similarity?: number;
+                    limit?: number;
+                    exclude_lineage?: boolean;
+                    cross_domain_only?: boolean;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Potential duplicate asset pairs (domain RBAC scoped) */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["DuplicatesResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/embeddings/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Local vector embedding coverage status per entity type */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Embedding coverage metrics */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["EmbeddingsStatusResponse"];
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/admin/embeddings/backfill": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger asynchronous River backfill of local vector embeddings */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        entity_type?: "all" | "catalog_assets" | "catalog_columns" | "business_glossary_terms" | "tags";
+                    };
+                };
+            };
+            responses: {
+                /** @description Backfill job enqueued */
+                202: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            accepted: boolean;
+                            job_id: number;
+                            entity_type: string;
+                        };
+                    };
+                };
+                401: components["responses"]["Unauthorized"];
+                403: components["responses"]["Forbidden"];
+                /** @description Vector search disabled */
+                503: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["ErrorEnvelope"];
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -5705,6 +5947,7 @@ export interface components {
             materialization?: string | null;
             latest_run_status?: string | null;
             latest_run_duration_ms?: number | null;
+            similarity_score?: number | null;
             /** Format: date-time */
             latest_run_at?: string | null;
             column_count: number;
@@ -5729,6 +5972,7 @@ export interface components {
             total: number;
             limit: number;
             offset: number;
+            search_mode?: string;
         };
         CatalogFacetBucket: {
             value: string;
@@ -6009,12 +6253,14 @@ export interface components {
             domain_name?: string | null;
             certification_status: string;
             owner_name?: string | null;
+            similarity_score?: number | null;
         };
         CatalogColumnSearchResponse: {
             columns: components["schemas"]["CatalogColumnSearchItem"][];
             total: number;
             limit: number;
             offset: number;
+            search_mode?: string;
         };
         GlossaryGroup: {
             /** Format: uuid */
@@ -7329,6 +7575,98 @@ export interface components {
         DocumentationListResponse: {
             items: components["schemas"]["DocumentationItem"][];
             total: number;
+        };
+        EmbeddingEntityStatus: {
+            entity_type: string;
+            total: number;
+            embedded: number;
+            coverage_pct: number;
+            /** Format: date-time */
+            last_embedded_at?: string | null;
+        };
+        EmbeddingsStatusResponse: {
+            enabled: boolean;
+            model: string;
+            entities: components["schemas"]["EmbeddingEntityStatus"][];
+        };
+        SimilarAssetItem: {
+            /** Format: uuid */
+            id: string;
+            asset_key: string;
+            fqn: string;
+            name: string;
+            asset_type: string;
+            platform: string;
+            service_name: string;
+            database_name: string;
+            schema_name: string;
+            domain_slug?: string | null;
+            domain_name?: string | null;
+            description: string;
+            certification_status: string;
+            similarity_score: number;
+        };
+        SimilarAssetsResponse: {
+            /** Format: uuid */
+            asset_id: string;
+            vector_ready: boolean;
+            items: components["schemas"]["SimilarAssetItem"][];
+        };
+        DuplicateAssetRef: {
+            /** Format: uuid */
+            id: string;
+            asset_key: string;
+            name: string;
+            asset_type: string;
+            platform: string;
+            database_name: string;
+            schema_name: string;
+            domain_slug?: string | null;
+            domain_name?: string | null;
+            column_count: number;
+        };
+        DuplicatePairItem: {
+            left: components["schemas"]["DuplicateAssetRef"];
+            right: components["schemas"]["DuplicateAssetRef"];
+            similarity_score: number;
+            column_overlap_ratio: number;
+            shared_columns_count: number;
+            same_domain: boolean;
+        };
+        DuplicatesResponse: {
+            vector_ready: boolean;
+            min_similarity: number;
+            total: number;
+            pairs: components["schemas"]["DuplicatePairItem"][];
+        };
+        SuggestedGlossaryTerm: {
+            /** Format: uuid */
+            id: string;
+            slug: string;
+            name: string;
+            definition: string;
+            domain_slug: string;
+            domain_name: string;
+            status: string;
+            similarity_score: number;
+        };
+        SuggestedTag: {
+            /** Format: uuid */
+            id: string;
+            fqn: string;
+            name: string;
+            group_slug: string;
+            group_name: string;
+            color_key: string;
+            description: string;
+            similarity_score: number;
+        };
+        AssetSuggestionsResponse: {
+            /** Format: uuid */
+            asset_id: string;
+            vector_ready: boolean;
+            glossary_terms: components["schemas"]["SuggestedGlossaryTerm"][];
+            tags: components["schemas"]["SuggestedTag"][];
         };
     };
     responses: {

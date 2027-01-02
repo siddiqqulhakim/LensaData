@@ -22,6 +22,7 @@ const MarketplaceDetailPage = lazy(() => import('@/pages/marketplace-detail'))
 const TagsPage = lazy(() => import('@/pages/tags'))
 const IngestionPage = lazy(() => import('@/pages/ingestion'))
 const PiiGapsPage = lazy(() => import('@/pages/pii-gaps'))
+const DuplicatesPage = lazy(() => import('@/pages/duplicates'))
 const DocsPage = lazy(() => import('@/pages/docs'))
 
 function RequireAuth({ children }: { children: ReactNode }) {
@@ -102,6 +103,7 @@ export function App() {
           <Route path="/approvals" element={<ApprovalsPage />} />
           <Route path="/approvals/:id" element={<ApprovalDetailPage />} />
           <Route path="/compliance/pii-gaps" element={<PiiGapsPage />} />
+          <Route path="/governance/duplicates" element={<DuplicatesPage />} />
 
           <Route path="/settings" element={<SettingsPage />} />
           <Route path="/settings/users" element={<Navigate to="/settings?tab=users" replace />} />

@@ -15,6 +15,7 @@ import (
 	"lensadata/backend/internal/auth"
 	"lensadata/backend/internal/catalog"
 	sqlcdb "lensadata/backend/internal/db"
+	"lensadata/backend/internal/jobs"
 )
 
 type columnPatch struct {
@@ -226,6 +227,10 @@ func (s *Server) handleAssetEdits(w http.ResponseWriter, r *http.Request) {
 		if err := tx.Commit(ctx); err != nil {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 			return
+		}
+		s.enqueueEmbedAsync(ctx, jobs.EmbedEntityAssets, []string{assetID.String()}, false)
+		if len(req.Columns) > 0 {
+			s.enqueueEmbedAsync(ctx, jobs.EmbedEntityColumns, []string{assetID.String()}, false)
 		}
 		WriteJSON(w, http.StatusOK, map[string]any{"mode": "applied", "edit_version": int(asset.EditVersion) + 1})
 		return

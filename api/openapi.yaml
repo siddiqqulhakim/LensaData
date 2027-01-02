@@ -622,6 +622,7 @@ paths:
       summary: Search catalog columns across RBAC-scoped assets
       parameters:
         - { name: q, in: query, schema: { type: string } }
+        - { name: search_mode, in: query, schema: { type: string, enum: [hybrid, lexical, semantic] } }
         - { name: platform, in: query, schema: { type: string } }
         - { name: domain, in: query, schema: { type: string } }
         - { name: data_product, in: query, schema: { type: string } }
@@ -664,7 +665,13 @@ paths:
           in: query
           schema:
             type: string
-          description: Full-text search query (ParadeDB BM25, ILIKE fallback)
+          description: Full-text/hybrid search query (ParadeDB BM25 + pgvector RRF, ILIKE fallback)
+        - name: search_mode
+          in: query
+          schema:
+            type: string
+            enum: [hybrid, lexical, semantic]
+          description: Search mode (default hybrid when vector search is enabled)
         - name: domain
           in: query
           schema:
@@ -1391,6 +1398,97 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/AssetAuditHistoryResponse'
+  /catalog/assets/{id}/similar:
+    get:
+      tags: [Catalog]
+      summary: Find semantically similar assets using local ParadeDB pgvector embeddings
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+        - { name: limit, in: query, schema: { type: integer, default: 5, minimum: 1, maximum: 20 } }
+      responses:
+        '200':
+          description: Similar assets (domain RBAC scoped)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SimilarAssetsResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /catalog/assets/{id}/suggestions:
+    get:
+      tags: [Catalog]
+      summary: Auto-suggest unlinked glossary terms and unassigned tags via local vector similarity
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      responses:
+        '200':
+          description: Suggested glossary terms and tags
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetSuggestionsResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /governance/duplicates:
+    get:
+      tags: [Governance]
+      summary: Detect potential duplicate or redundant assets via local vector similarity
+      parameters:
+        - { name: min_similarity, in: query, schema: { type: number, default: 0.88, minimum: 0.5, maximum: 0.999 } }
+        - { name: limit, in: query, schema: { type: integer, default: 50, minimum: 1, maximum: 200 } }
+        - { name: exclude_lineage, in: query, schema: { type: boolean, default: true } }
+        - { name: cross_domain_only, in: query, schema: { type: boolean, default: false } }
+      responses:
+        '200':
+          description: Potential duplicate asset pairs (domain RBAC scoped)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DuplicatesResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /admin/embeddings/status:
+    get:
+      tags: [Admin]
+      summary: Local vector embedding coverage status per entity type
+      responses:
+        '200':
+          description: Embedding coverage metrics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EmbeddingsStatusResponse'
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+  /admin/embeddings/backfill:
+    post:
+      tags: [Admin]
+      summary: Trigger asynchronous River backfill of local vector embeddings
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                entity_type: { type: string, enum: [all, catalog_assets, catalog_columns, business_glossary_terms, tags] }
+      responses:
+        '202':
+          description: Backfill job enqueued
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [accepted, job_id, entity_type]
+                properties:
+                  accepted: { type: boolean }
+                  job_id: { type: integer }
+                  entity_type: { type: string }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { description: Vector search disabled, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
   /catalog/assets/{id}/edits:
     post:
       tags: [Catalog]
@@ -3167,6 +3265,9 @@ components:
         latest_run_duration_ms:
           type: number
           nullable: true
+        similarity_score:
+          type: number
+          nullable: true
         latest_run_at:
           type: string
           format: date-time
@@ -3218,6 +3319,8 @@ components:
           type: integer
         offset:
           type: integer
+        search_mode:
+          type: string
     CatalogFacetBucket:
       type: object
       required: [value, label, count]
@@ -3778,6 +3881,7 @@ components:
         domain_name: { type: string, nullable: true }
         certification_status: { type: string }
         owner_name: { type: string, nullable: true }
+        similarity_score: { type: number, nullable: true }
     CatalogColumnSearchResponse:
       type: object
       required: [columns, total, limit, offset]
@@ -3788,6 +3892,7 @@ components:
         total: { type: integer }
         limit: { type: integer }
         offset: { type: integer }
+        search_mode: { type: string }
     GlossaryGroup:
       type: object
       required: [id, slug, name, description, color_key, is_system, sort_order, term_count, usage_count, created_at, updated_at]
@@ -5156,3 +5261,118 @@ components:
           items:
             $ref: '#/components/schemas/DocumentationItem'
         total: { type: integer }
+    EmbeddingEntityStatus:
+      type: object
+      required: [entity_type, total, embedded, coverage_pct]
+      properties:
+        entity_type: { type: string }
+        total: { type: integer }
+        embedded: { type: integer }
+        coverage_pct: { type: number }
+        last_embedded_at: { type: string, format: date-time, nullable: true }
+    EmbeddingsStatusResponse:
+      type: object
+      required: [enabled, model, entities]
+      properties:
+        enabled: { type: boolean }
+        model: { type: string }
+        entities:
+          type: array
+          items: { $ref: '#/components/schemas/EmbeddingEntityStatus' }
+    SimilarAssetItem:
+      type: object
+      required: [id, asset_key, fqn, name, asset_type, platform, service_name, database_name, schema_name, description, certification_status, similarity_score]
+      properties:
+        id: { type: string, format: uuid }
+        asset_key: { type: string }
+        fqn: { type: string }
+        name: { type: string }
+        asset_type: { type: string }
+        platform: { type: string }
+        service_name: { type: string }
+        database_name: { type: string }
+        schema_name: { type: string }
+        domain_slug: { type: string, nullable: true }
+        domain_name: { type: string, nullable: true }
+        description: { type: string }
+        certification_status: { type: string }
+        similarity_score: { type: number }
+    SimilarAssetsResponse:
+      type: object
+      required: [asset_id, vector_ready, items]
+      properties:
+        asset_id: { type: string, format: uuid }
+        vector_ready: { type: boolean }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/SimilarAssetItem' }
+    DuplicateAssetRef:
+      type: object
+      required: [id, asset_key, name, asset_type, platform, database_name, schema_name, column_count]
+      properties:
+        id: { type: string, format: uuid }
+        asset_key: { type: string }
+        name: { type: string }
+        asset_type: { type: string }
+        platform: { type: string }
+        database_name: { type: string }
+        schema_name: { type: string }
+        domain_slug: { type: string, nullable: true }
+        domain_name: { type: string, nullable: true }
+        column_count: { type: integer }
+    DuplicatePairItem:
+      type: object
+      required: [left, right, similarity_score, column_overlap_ratio, shared_columns_count, same_domain]
+      properties:
+        left: { $ref: '#/components/schemas/DuplicateAssetRef' }
+        right: { $ref: '#/components/schemas/DuplicateAssetRef' }
+        similarity_score: { type: number }
+        column_overlap_ratio: { type: number }
+        shared_columns_count: { type: integer }
+        same_domain: { type: boolean }
+    DuplicatesResponse:
+      type: object
+      required: [vector_ready, min_similarity, total, pairs]
+      properties:
+        vector_ready: { type: boolean }
+        min_similarity: { type: number }
+        total: { type: integer }
+        pairs:
+          type: array
+          items: { $ref: '#/components/schemas/DuplicatePairItem' }
+    SuggestedGlossaryTerm:
+      type: object
+      required: [id, slug, name, definition, domain_slug, domain_name, status, similarity_score]
+      properties:
+        id: { type: string, format: uuid }
+        slug: { type: string }
+        name: { type: string }
+        definition: { type: string }
+        domain_slug: { type: string }
+        domain_name: { type: string }
+        status: { type: string }
+        similarity_score: { type: number }
+    SuggestedTag:
+      type: object
+      required: [id, fqn, name, group_slug, group_name, color_key, description, similarity_score]
+      properties:
+        id: { type: string, format: uuid }
+        fqn: { type: string }
+        name: { type: string }
+        group_slug: { type: string }
+        group_name: { type: string }
+        color_key: { type: string }
+        description: { type: string }
+        similarity_score: { type: number }
+    AssetSuggestionsResponse:
+      type: object
+      required: [asset_id, vector_ready, glossary_terms, tags]
+      properties:
+        asset_id: { type: string, format: uuid }
+        vector_ready: { type: boolean }
+        glossary_terms:
+          type: array
+          items: { $ref: '#/components/schemas/SuggestedGlossaryTerm' }
+        tags:
+          type: array
+          items: { $ref: '#/components/schemas/SuggestedTag' }

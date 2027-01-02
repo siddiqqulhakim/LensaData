@@ -12,3 +12,9 @@ sql:
         emit_empty_slices: true
         json_tags_case_style: "snake"
         sql_package: "pgx/v5"
+        overrides:
+          - db_type: "vector"
+            go_type:
+              import: "github.com/jackc/pgx/v5/pgtype"
+              type: "Text"
+            nullable: true
