@@ -62,6 +62,7 @@ func TestPiiGapDetection_LifecycleAndRBAC(t *testing.T) {
 
 	// 1. Tag upstream column as PII -> propagates downstream -> opens PII gap on unmasked downstream Snowflake column.
 	editRec := env.do(http.MethodPost, "/api/v1/catalog/assets/"+upID+"/edits", map[string]any{
+		"base_edit_version":   1,
 		"classifications_add": []map[string]any{{"code": "pii", "column_name": "email"}},
 		"reason":              "Mark customer email as PII",
 	}, admin, nil)

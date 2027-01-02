@@ -113,6 +113,8 @@ func setupEnv(t *testing.T, appEnv string) *testEnv {
 		IngestionServiceToken: testServiceToken,
 		IngestionWorkerURL:    "http://127.0.0.1:1",
 		UploadsDir:            t.TempDir(),
+		VectorSearchEnabled:   true,
+		EmbeddingModel:        "intfloat/multilingual-e5-small",
 	}
 	ctx := context.Background()
 	pool, err := database.Connect(ctx, cfg.DatabaseURL)
@@ -133,11 +135,12 @@ func setupEnv(t *testing.T, appEnv string) *testEnv {
 		t.Fatalf("new ingestion handler: %v", err)
 	}
 	server := httpapi.NewServer(httpapi.Deps{
-		Config:    cfg,
-		Pool:      pool,
-		Signer:    signer,
-		Loader:    loader,
-		Logger:    logger,
+		Config:           cfg,
+		Pool:             pool,
+		Signer:           signer,
+		Loader:           loader,
+		Logger:           logger,
+		EmbedSyncEnqueue: enqueuer.EnqueueEmbedSync,
 		Ingestion: ingest,
 		DbtUploadEnqueue:    enqueuer.EnqueueDbtUploadTx,
 		SnowflakeRunEnqueue: enqueuer.EnqueueSnowflakeIngestTx,
