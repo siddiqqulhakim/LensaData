@@ -126,7 +126,7 @@ make test        # Jalankan semua test (backend, worker, frontend) di Docker
 ### Pengujian Lokal (untuk Developer)
 ```bash
 # Backend Go
-cd backend && go vet ./... && go test -count=1 ./internal/auth ./internal/authz ./internal/config ./internal/jobs ./internal/secrets
+cd backend && go vet ./... && go test -count=1 ./internal/auth ./internal/authz ./internal/config ./internal/jobs ./internal/secrets ./internal/httpapi ./internal/schedule
 
 # Worker Python
 cd worker && uv sync --extra dev && uv run pytest -q
@@ -140,9 +140,9 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 ## Checklist Sebelum Produksi
 
 - [ ] Ganti seluruh kredensial default di `.env` (`POSTGRES_PASSWORD`, `SESSION_SECRET` minimal 32 karakter acak, `INGESTION_SERVICE_TOKEN`) dan set `SECRETS_ENCRYPTION_KEY` khusus (disarankan, agar rotasi `SESSION_SECRET` tidak membatalkan kredensial konektor tersimpan).
-- [ ] Ubah `APP_ENV=production` agar login demo otomatis nonaktif (`404`) dan `AUTH_MODE` wajib `oidc` (fail-closed).
+- [ ] Ubah `APP_ENV=production` agar login demo otomatis nonaktif (`404`), `POST /api/v1/admin/nuke` dinonaktifkan secara default (kecuali `ALLOW_ADMIN_NUKE=true`), dan `AUTH_MODE` wajib `oidc` (fail-closed).
 - [ ] Aktifkan autentikasi **OIDC/SSO** (`AUTH_MODE=oidc`, isi `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`), pastikan akun admin SSO sudah diberi role `admin`, atur *Default Role* jika diperlukan, dan hapus/nonaktifkan akun demo. Lihat panduan in-app `/docs/sso-oidc-setup`.
-- [ ] Aktifkan `COOKIE_SECURE=true`, set `INGESTION_DEBUG_SQL=0`, set `DBT_AUTO_INGEST=false` (agar fixture demo tidak otomatis ter-ingest), dan jalankan di balik HTTPS/TLS.
+- [ ] Aktifkan `COOKIE_SECURE=true`, set `INGESTION_DEBUG_SQL=0`, set `DBT_AUTO_INGEST=false` (agar fixture demo tidak otomatis ter-ingest), dan jalankan di balik HTTPS/TLS (Nginx meneruskan `X-Forwarded-Proto` dari Ingress/Cloudflare Tunnel; untuk Kubernetes set `NGINX_RESOLVER` ke CoreDNS dan `API_UPSTREAM` sesuai nama service API).
 - [ ] Batasi ekspos port `postgres` dan `api` hanya di jaringan internal; simpan rahasia di *secret manager*.
 - [ ] Tentukan apakah `SCHEDULER_ENABLED=true` (default) sesuai kebutuhan, dan isi kredensial Power BI (`POWERBI_*`) hanya jika memakai mode env default.
 

@@ -126,7 +126,7 @@ make test        # Run all tests (backend, worker, frontend) in Docker
 ### Local Development Checks
 ```bash
 # Go backend
-cd backend && go vet ./... && go test -count=1 ./internal/auth ./internal/authz ./internal/config ./internal/jobs ./internal/secrets
+cd backend && go vet ./... && go test -count=1 ./internal/auth ./internal/authz ./internal/config ./internal/jobs ./internal/secrets ./internal/httpapi ./internal/schedule
 
 # Python worker
 cd worker && uv sync --extra dev && uv run pytest -q
@@ -140,9 +140,9 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 ## Production Readiness Checklist
 
 - [ ] Replace all default secrets in `.env` (`POSTGRES_PASSWORD`, `SESSION_SECRET` ≥ 32 random chars, `INGESTION_SERVICE_TOKEN`) and set a dedicated `SECRETS_ENCRYPTION_KEY` (recommended, so rotating `SESSION_SECRET` does not invalidate stored connector credentials).
-- [ ] Set `APP_ENV=production` so dev login automatically fails closed (`404`) and `AUTH_MODE` must be `oidc` (fail-closed).
+- [ ] Set `APP_ENV=production` so dev login automatically fails closed (`404`), `POST /api/v1/admin/nuke` is disabled by default (unless `ALLOW_ADMIN_NUKE=true`), and `AUTH_MODE` must be `oidc` (fail-closed).
 - [ ] Configure real **OIDC/SSO** authentication (`AUTH_MODE=oidc`, set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`), ensure your SSO admin account has the global `admin` role, configure a *Default Role* if needed, and disable/remove seeded demo users before going live. See the in-app guide at `/docs/sso-oidc-setup`.
-- [ ] Set `COOKIE_SECURE=true`, `INGESTION_DEBUG_SQL=0`, `DBT_AUTO_INGEST=false` (to avoid re-ingesting bundled demo fixtures), and serve behind HTTPS/TLS.
+- [ ] Set `COOKIE_SECURE=true`, `INGESTION_DEBUG_SQL=0`, `DBT_AUTO_INGEST=false` (to avoid re-ingesting bundled demo fixtures), and serve behind HTTPS/TLS (Nginx preserves incoming `X-Forwarded-Proto` from Ingress/Cloudflare Tunnel; on Kubernetes set `NGINX_RESOLVER` to CoreDNS and `API_UPSTREAM` to your API service URL).
 - [ ] Keep `postgres` and `api` ports internal-only and manage secrets through a secret manager.
 - [ ] Decide whether `SCHEDULER_ENABLED=true` (default) fits your deployment, and populate `POWERBI_*` env defaults only if you use that mode.
 
