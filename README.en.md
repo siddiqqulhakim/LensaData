@@ -16,13 +16,15 @@
 
 | Area | Overview |
 |---|---|
-| **Data Catalog & Search** | Search tables, views, semantic views, and columns with fast full-text search, rich filters (domain, tags, status, security), and inline metadata editing. |
-| **Data Lineage & Impact** | Explore interactive table- and column-level lineage across dbt and Snowflake, complete with downstream impact analysis. |
+| **Data Catalog & Search (Explore)** | Search tables, views, semantic views, BI datasets/reports/dashboards, and columns with fast full-text search, *disjunctive facets*, rich filters (domain, tags, status, security), and inline metadata editing. |
+| **Data Lineage & Impact** | Explore interactive table- and column-level lineage across dbt, Snowflake, and Power BI, complete with downstream impact analysis. |
 | **Data Quality** | Track data quality test assertions and current quality scores (*DQ Current Score*) per asset and quality dimension. |
-| **Governance & Approvals** | Manage Business Glossary terms, Unified Tags, sensitivity/PII classifications (with automatic lineage propagation), domain ownership, and 2-stage approvals (*Data Steward → Data Owner*). |
-| **Ingestion (dbt & Snowflake)** | Connect Snowflake using encrypted credentials in the UI or upload dbt artifacts (`manifest.json`, `catalog.json`, `run_results.json`) with live progress tracking and structured logs. |
+| **Governance & Approvals** | Manage Business Glossary terms (with *Glossary Groups* and direct term management), Unified Tags, sensitivity/PII classifications (with automatic lineage propagation), domain ownership, and 2-stage approvals (*Data Steward → Data Owner*). |
+| **Ingestion (dbt, Snowflake & Power BI)** | Connect Snowflake and Microsoft Power BI using encrypted credentials in the UI (or server env credentials), upload dbt artifacts (`manifest.json`, `catalog.json`, `run_results.json`), and schedule recurring syncs (*Ingestion Scheduler* with cron + timezone), with live progress tracking and structured logs. |
 | **Security & Sample Data** | Inspect Snowflake security policies (*masking / row access policies*, *grants*) and preview sample data & queries with automatic sensitive/PII column redaction. |
+| **Documentation Tab** | Attach documentation to catalog assets and Marketplace Data Products: Markdown, PDF, and interactive Hackolade ERD diagrams. |
 | **Internal Marketplace** | Browse read-only *Data Products* synced from Snowflake Internal Marketplace with documentation, data dictionaries, sample queries, quality metrics, and lineage. |
+| **Granular RBAC & OIDC/SSO** | *Default-deny* authentication with 50 granular permission codes (`resource:action`, including documentation & administration), a Role Editor for custom roles, an automatic *Default Role* for new SSO users, and OIDC/SSO login (PKCE + JWKS: Keycloak, Entra ID, Google). |
 
 ---
 
@@ -36,15 +38,15 @@ All three are open-source Metadata Management & Data Governance platforms, but e
 | **Resource Footprint** | **Very light (~1–2 GB RAM, 1–2 vCPU)** — runs smoothly on a single small VM or dev laptop | **Heavy (~8–16+ GB RAM, 4+ vCPU)** — multi-node cluster recommended for production | **Medium–heavy (~6–8+ GB RAM, 4 vCPU)** — JVM server + ES/OpenSearch + DB |
 | **Speed (Startup & Runtime)** | **< 1 min startup**; Go API + lean UI (~45 kB entry) + local Postgres BM25 (no ES hop); Snowflake `ACCESS_HISTORY` uses SQL pushdown & resumable checkpoints | Slower cold boot (Kafka + ES + JVM); excels at high-throughput real-time streaming once running | Moderate startup (JVM + ES + orchestrator); fast search & UI with dedicated resources |
 | **Estimated Cost (Self-Hosted)** | **Very low (~$15–$50/mo)** — 1 VM + 1 Postgres, minimal DevOps overhead | **High (~$300–$1,000+/mo)** — managed Kafka + OpenSearch + RDS + compute (or DataHub Cloud) | **Medium–high (~$150–$500+/mo)** — OpenSearch + RDS + compute + orchestrator (or Collate Cloud) |
-| **Tech Stack** | Go (`chi`, `River`), Python (`sqlglot`), React 19 + TS | Java (Spring/GMS), Python ingestion, React | Java (Dropwizard), Python ingestion, React |
-| **Connector Ecosystem** | **Deep focus on dbt & Snowflake** (additional connectors planned) | **Broad (70+ connectors)** across warehouses, BI, streaming, ML | **Broad (80+ connectors)** across warehouses, BI, pipelines, ML |
-| **Governance & Approvals** | **Built-in 2-stage approvals** (*Steward → Owner*), inline editing, **manual override locks** (re-ingest never overwrites curated fields), automatic PII propagation | Strong metadata graph & real-time streaming; advanced approval workflows often require customization or Cloud edition | Strong collaboration UX (tasks/threads, glossary, built-in DQ profiler) |
-| **Deep Snowflake Support** | Native: **Semantic Views**, masking/row access policies, grants, multi-layer redacted sample data, `ACCESS_HISTORY` SQL pushdown, `GET_LINEAGE`, & Internal Marketplace | Mature broad Snowflake support (some advanced governance in commercial edition) | Mature broad Snowflake & DQ support with JSON-first schemas |
-| **RBAC & Auth** | Domain-scoped *default-deny* RBAC, AES-256-GCM encrypted credentials; **OIDC/SSO on roadmap** | Mature enterprise OIDC/SAML & RBAC | Mature policy-based RBAC & OIDC/SAML |
+| **Tech Stack** | Go 1.26 (`chi`, `River`), Python (`sqlglot`), React 19 + TS | Java (Spring/GMS), Python ingestion, React | Java (Dropwizard), Python ingestion, React |
+| **Connector Ecosystem** | **Deep focus on dbt, Snowflake & Power BI** (additional connectors planned) | **Broad (70+ connectors)** across warehouses, BI, streaming, ML | **Broad (80+ connectors)** across warehouses, BI, pipelines, ML |
+| **Governance & Approvals** | **Built-in 2-stage approvals** (*Steward → Owner*), inline editing, **manual override locks** (re-ingest never overwrites curated fields), automatic PII propagation, Glossary Groups, Documentation Tab | Strong metadata graph & real-time streaming; advanced approval workflows often require customization or Cloud edition | Strong collaboration UX (tasks/threads, glossary, built-in DQ profiler) |
+| **Deep Snowflake & BI Support** | Native: **Semantic Views**, masking/row access policies, grants, multi-layer redacted sample data, `ACCESS_HISTORY` SQL pushdown, `GET_LINEAGE`, `ACCOUNT_USAGE` supplement, Internal Marketplace, and **Microsoft Power BI** (Scanner/Workspace API, DAX/M lineage) | Mature broad Snowflake support (some advanced governance in commercial edition) | Mature broad Snowflake & DQ support with JSON-first schemas |
+| **RBAC & Auth** | Domain-scoped *default-deny* RBAC + **50 granular permission codes** & Role Editor, AES-256-GCM encrypted credentials; **built-in OIDC/SSO** (PKCE + JWKS) | Mature enterprise OIDC/SAML & RBAC | Mature policy-based RBAC & OIDC/SAML |
 | **Community & Maturity** | Young & lean — easy to understand, customize, and self-host | Very mature, large enterprise adoption & ecosystem | Very mature, active community & rich all-in-one UI |
 
 ### Which One Should You Choose?
-- **Choose LensaData** if you want a **lightweight, single-Postgres open-source platform (no Kafka or Elasticsearch)** that starts in minutes with Docker Compose, is easy for a small/mid-sized team to own and customize, offers deep **Snowflake + dbt** support, and includes **2-stage approvals + manual override locks** out of the box.
+- **Choose LensaData** if you want a **lightweight, single-Postgres open-source platform (no Kafka or Elasticsearch)** that starts in minutes with Docker Compose, is easy for a small/mid-sized team to own and customize, offers deep **Snowflake + dbt + Power BI** support, and includes **2-stage approvals + manual override locks** out of the box.
 - **Choose DataHub** if you operate at large scale with Kafka-based real-time metadata streaming and need dozens of connectors across BI, streaming, and ML stacks.
 - **Choose OpenMetadata** if you want the broadest out-of-the-box connector catalog and a mature all-in-one collaboration suite, and are comfortable running Elasticsearch/OpenSearch plus an orchestrator.
 
@@ -72,12 +74,13 @@ Visit **http://localhost:3000** in your browser. In `development` mode, the logi
 
 | Demo Email | Role | Access Scope |
 |---|---|---|
-| `admin@lensadata.local` | Admin | Full access (user/domain management, ingestion, approvals) |
+| `admin@lensadata.local` | Admin | Full access (user, role, and domain management, ingestion, approvals) |
 | `engineer@lensadata.local` | Data Engineer | Read/write metadata & run ingestion (global) |
+| `custodian@lensadata.local` | Data Custodian | Metadata operations & ingestion (global) |
 | `steward@lensadata.local` | Data Steward | Stage 1 approvals & metadata curation (`mining` domain) |
 | `owner@lensadata.local` | Data Owner | Stage 2 approvals & direct edits (`mining` domain) |
 | `viewer@lensadata.local` | Viewer | Read-only catalog & marketplace access (global) |
-| `norole@lensadata.local` | No Role | Demonstrates *default-deny* (basic profile & public marketplace only) |
+| `norole@lensadata.local` | No Role | Demonstrates *default-deny* (only `/me`, `/docs`, and logout remain accessible) |
 
 > **Local endpoints:** Frontend `http://localhost:3000` · API `http://127.0.0.1:8080` · PostgreSQL `127.0.0.1:5432`
 
@@ -94,17 +97,17 @@ Frontend (React + Nginx :3000) ──▶ API (Go :8080)
            ┌───────────────────────────┼───────────────────────┐
            ▼                           ▼                       ▼
   PostgreSQL 17 (ParadeDB) ◀── Job Worker (Go)         Ingestion Worker (Python)
-  Full-text Search · Vector    Background Queue        dbt & Snowflake Extractor
+  Full-text Search · Vector    River Queue + Scheduler  dbt, Snowflake & Power BI
 ```
 
 | Service | Stack | Role |
 |---|---|---|
 | `frontend` | React 19, TypeScript, Tailwind CSS v4, Nginx | Web UI and reverse proxy to the API |
-| `api` | Go (`chi`), REST API v1 | Auth, RBAC, catalog, governance, marketplace, job orchestration |
-| `job-worker` | Go (`River`) | Runs async background jobs (dbt uploads & Snowflake sync) |
-| `ingestion-worker` | Python 3.12 (`sqlglot`, Snowflake connector) | Extracts metadata, lineage, quality, security, and marketplace listings |
+| `api` | Go (`chi`), REST API v1 | Auth + OIDC/SSO, granular RBAC, catalog, governance, documentation, marketplace, job orchestration |
+| `job-worker` | Go (`River`) + `Scheduler` | Runs async background jobs (dbt uploads, Snowflake sync, Power BI sync) and the ingestion schedule poller |
+| `ingestion-worker` | Python 3.12 (`sqlglot`, Snowflake connector, Power BI REST/Scanner client) | Extracts metadata, lineage, quality, security, marketplace listings, and Power BI |
 | `postgres` | ParadeDB (PostgreSQL 17) | Primary database, BM25 full-text search, and job queue |
-| `migrate` | Go (`goose` + `River`) | Idempotent schema migrations and initial seed on startup |
+| `migrate` | Go (`goose` + `River`) | Idempotent schema migrations (`00001`–`00031`) and initial seed on startup |
 
 ---
 
@@ -136,11 +139,12 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 
 ## Production Readiness Checklist
 
-- [ ] Replace all default secrets in `.env` (`POSTGRES_PASSWORD`, `SESSION_SECRET` ≥ 32 random chars, `INGESTION_SERVICE_TOKEN`).
-- [ ] Set `APP_ENV=production` so dev login automatically fails closed (`404`).
-- [ ] Configure real **OIDC/SSO** authentication (`AUTH_MODE=oidc`), ensure your SSO admin account has the global `admin` role, configure a *Default Role* if needed, and disable/remove seeded demo users before going live.
+- [ ] Replace all default secrets in `.env` (`POSTGRES_PASSWORD`, `SESSION_SECRET` ≥ 32 random chars, `INGESTION_SERVICE_TOKEN`) and set a dedicated `SECRETS_ENCRYPTION_KEY` (recommended, so rotating `SESSION_SECRET` does not invalidate stored connector credentials).
+- [ ] Set `APP_ENV=production` so dev login automatically fails closed (`404`) and `AUTH_MODE` must be `oidc` (fail-closed).
+- [ ] Configure real **OIDC/SSO** authentication (`AUTH_MODE=oidc`, set `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`), ensure your SSO admin account has the global `admin` role, configure a *Default Role* if needed, and disable/remove seeded demo users before going live. See the in-app guide at `/docs/sso-oidc-setup`.
 - [ ] Set `COOKIE_SECURE=true`, `INGESTION_DEBUG_SQL=0`, `DBT_AUTO_INGEST=false` (to avoid re-ingesting bundled demo fixtures), and serve behind HTTPS/TLS.
 - [ ] Keep `postgres` and `api` ports internal-only and manage secrets through a secret manager.
+- [ ] Decide whether `SCHEDULER_ENABLED=true` (default) fits your deployment, and populate `POWERBI_*` env defaults only if you use that mode.
 
 ### Optional: Go Live via Cloudflare Tunnel (No Port Forwarding)
 
@@ -165,6 +169,7 @@ To expose LensaData securely over HTTPS through a Cloudflare domain (e.g., from 
 - **Changelog:** [CHANGELOG.md](CHANGELOG.md)
 - **Contributing Guidelines:** [CONTRIBUTING.md](CONTRIBUTING.md)
 - **Security Policy:** [SECURITY.md](SECURITY.md)
+- **In-app guides (SSO/OIDC, Snowflake, dbt, Governance & Marketplace):** `/docs` · `/docs/sso-oidc-setup` · `/docs/snowflake-ingestion` · `/docs/dbt-integration` · `/docs/governance-marketplace`
 
 ---
 
