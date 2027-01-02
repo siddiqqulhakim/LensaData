@@ -16,10 +16,13 @@
 
 | Fitur | Ringkasan |
 |---|---|
-| **Data Catalog & Search (Explore)** | Cari tabel, view, semantic view, dataset/report/dashboard, dan kolom dengan pencarian cepat, *disjunctive facets*, filter domain/tag/status, serta edit metadata langsung (*inline edit*). |
+| **Data Catalog & Hybrid Search (Explore)** | Cari tabel, view, semantic view, dataset/report/dashboard, dan kolom dengan **Hybrid Search (BM25 + Vector RRF)** maupun exact lexical search, *disjunctive facets*, filter domain/tag/status, serta edit metadata langsung (*inline edit*). |
+| **Local Vector AI (Zero External API)** | Mesin embedding 100% lokal berbasis CPU (`fastembed` / ONNX, `intfloat/multilingual-e5-small` ID+EN) di ParadeDB `pgvector` tanpa GPU/API AI eksternal: **Hybrid Search**, **Semantic Column Search**, **Similar Assets**, **Duplicate & Redundancy Radar** (`/governance/duplicates`), serta **Auto-Suggest Glossary & Tags**. |
 | **Data Lineage & Impact** | Telusuri alur data dari hulu ke hilir (tingkat tabel & kolom) secara interaktif dari dbt, Snowflake, dan Power BI, lengkap dengan analisis dampak perubahan. |
 | **Data Quality** | Pantau hasil test kualitas data dan skor kualitas terkini (*DQ Current Score*) per aset maupun per dimensi kualitas. |
 | **Governance & Approvals** | Kelola Business Glossary (dengan *Glossary Groups* dan manajemen term langsung), Unified Tags, klasifikasi sensitivitas/PII (propagasi otomatis lewat lineage), kepemilikan domain, dan alur persetujuan 2 tahap (*Data Steward → Data Owner*). |
+| **PII Masking Gap Detection & Alerting** | Deteksi otomatis kolom PII (`severity >= 2`, termasuk hasil propagasi lineage) yang belum dilindungi Snowflake Masking Policy, lengkap dengan dashboard `/compliance/pii-gaps` (acknowledge/waive + auto-reopen), auto-resolve saat policy aktif, dan notifikasi webhook (`ALERT_WEBHOOK_URL`). |
+| **Comprehensive Audit Log** | Jejak audit *append-only* dengan *before/after diff*, redaksi secret otomatis, IP/request ID, explorer & ekspor CSV/JSON di **Settings → Audit Logs**, serta tab **History** per aset. |
 | **Ingestion (dbt, Snowflake & Power BI)** | Hubungkan Snowflake dan Microsoft Power BI dengan kredensial terenkripsi di UI (atau kredensial env server), unggah artefak dbt (`manifest.json`, `catalog.json`, `run_results.json`), jadwalkan sinkronisasi berulang (*Ingestion Scheduler* dengan cron + timezone), dengan log & progress langsung. |
 | **Security & Sample Data** | Lihat kebijakan keamanan (*masking/row access policies*, *grants*) serta pratinjau sampel data dan sampel kueri dengan redaksi kolom sensitif/PII otomatis. |
 | **Documentation Tab** | Lampirkan dokumentasi per aset katalog maupun Data Product Marketplace: Markdown, PDF, dan diagram ERD Hackolade interaktif. |
@@ -38,9 +41,9 @@ Ketiga platform ini sama-sama merupakan proyek *open-source* untuk Metadata Mana
 | **Kebutuhan Resource** | **Sangat ringan (~1–2 GB RAM, 1–2 vCPU)** — nyaman di 1 VM kecil / laptop dev | **Tinggi (~8–16+ GB RAM, 4+ vCPU)** — butuh cluster multi-node untuk produksi | **Menengah–tinggi (~6–8+ GB RAM, 4 vCPU)** — JVM server + ES/OpenSearch + DB |
 | **Kecepatan (Startup & Runtime)** | **Startup < 1 menit**; API Go + UI ringan (entry ~45 kB) + BM25 lokal tanpa hop ES; Snowflake `ACCESS_HISTORY` pakai SQL pushdown & checkpoint resume | Cold start lambat (Kafka + ES + JVM); unggul pada *real-time streaming* di skala besar setelah cluster siap | Startup menengah (JVM + ES + orchestrator); pencarian & UI responsif pada resource memadai |
 | **Estimasi Biaya (Self-Hosted)** | **Sangat hemat (~$15–$50/bln)** — 1 VM + 1 Postgres, minim overhead DevOps | **Tinggi (~$300–$1.000+/bln)** — managed Kafka + OpenSearch + RDS + compute (atau DataHub Cloud) | **Menengah–tinggi (~$150–$500+/bln)** — OpenSearch + RDS + compute + orchestrator (atau Collate Cloud) |
-| **Tech Stack** | Go 1.26 (`chi`, `River`), Python (`sqlglot`), React 19 + TS | Java (Spring/GMS), Python ingestion, React | Java (Dropwizard), Python ingestion, React |
+| **Tech Stack** | Go 1.26 (`chi`, `River`), Python (`sqlglot`, `fastembed`), React 19 + TS | Java (Spring/GMS), Python ingestion, React | Java (Dropwizard), Python ingestion, React |
 | **Cakupan Konektor** | **Fokus mendalam pada dbt, Snowflake & Power BI** (konektor lain menyusul) | **Sangat luas (70+ konektor)** lintas warehouse, BI, streaming, ML | **Sangat luas (80+ konektor)** lintas warehouse, BI, pipeline, ML |
-| **Governance & Approval** | **Approval 2-tahap bawaan** (*Steward → Owner*), *inline edit*, **manual override lock** (anti tertimpa re-ingest), propagasi PII otomatis, Glossary Groups, Documentation Tab | Sangat kuat di metadata graph & event streaming; workflow approval lanjutan sering butuh kustomisasi / edisi Cloud | Kuat di kolaborasi (tasks/threads, glossary, DQ profiler bawaan) |
+| **Governance & Approval** | **Approval 2-tahap bawaan** (*Steward → Owner*), *inline edit*, **manual override lock**, propagasi PII + **PII Masking Gap Radar**, **Audit Log append-only + diff**, Glossary Groups, Documentation Tab, **Local Vector Search & Duplicate Radar (zero external AI)** | Sangat kuat di metadata graph & event streaming; workflow approval lanjutan sering butuh kustomisasi / edisi Cloud | Kuat di kolaborasi (tasks/threads, glossary, DQ profiler bawaan) |
 | **Integrasi Snowflake & BI Lanjutan** | Native: **Semantic Views**, *masking/row access policies*, *grants*, redaksi *sample data* berlapis, `ACCESS_HISTORY` SQL pushdown, `GET_LINEAGE`, `ACCOUNT_USAGE` supplement, Internal Marketplace, serta **Microsoft Power BI** (Scanner/Workspace API, DAX/M lineage) | Dukungan Snowflake luas (beberapa fitur tata kelola lanjutan di edisi komersial) | Dukungan Snowflake & DQ luas dengan skema JSON-first |
 | **RBAC & Keamanan** | *Default-deny* per domain + **50 kode izin granular** & Role Editor, kredensial terenkripsi AES-256-GCM; **OIDC/SSO bawaan** (PKCE + JWKS) | OIDC/SAML & RBAC enterprise sangat matang | OIDC/SAML & RBAC berbasis policy sangat matang |
 | **Komunitas & Kematangan** | Baru & ringan — mudah dibaca, dikustomisasi, dan di-maintain | Sangat matang, ekosistem & adopsi enterprise besar | Sangat matang, komunitas aktif & UI sangat lengkap |
@@ -104,10 +107,10 @@ Frontend (React + Nginx :3000) ──▶ API (Go :8080)
 |---|---|---|
 | `frontend` | React 19, TypeScript, Tailwind CSS v4, Nginx | Antarmuka web & reverse proxy ke API |
 | `api` | Go (`chi`), REST API v1 | Autentikasi + OIDC/SSO, RBAC granular, katalog, governance, dokumentasi, marketplace, orkestrasi job |
-| `job-worker` | Go (`River`) + `Scheduler` | Menjalankan antrean job asinkron (dbt upload, Snowflake sync, Power BI sync) dan scheduler jadwal ingestion |
-| `ingestion-worker` | Python 3.12 (`sqlglot`, Snowflake connector, Power BI REST/Scanner client) | Ekstraksi metadata, lineage, kualitas, keamanan, marketplace, dan Power BI |
-| `postgres` | ParadeDB (PostgreSQL 17) | Penyimpanan utama, pencarian BM25, dan antrean job |
-| `migrate` | Go (`goose` + `River`) | Migrasi skema (`00001`–`00031`) & data awal idempotent saat startup |
+| `job-worker` | Go (`River`) + `Scheduler` | Menjalankan antrean job asinkron (dbt upload, Snowflake/Power BI sync, `embed_sync` vector, webhook `pii_gap_alert`) dan scheduler jadwal ingestion |
+| `ingestion-worker` | Python 3.12 (`sqlglot`, `fastembed`, Snowflake & Power BI clients) | Ekstraksi metadata, lineage, kualitas, keamanan, marketplace, Power BI, serta layanan embedding CPU lokal (`POST /internal/embed`) |
+| `postgres` | ParadeDB (PostgreSQL 17) | Penyimpanan utama, pencarian BM25, `pgvector` HNSW, dan antrean job |
+| `migrate` | Go (`goose` + `River`) | Migrasi skema (`00001`–`00034`) & data awal idempotent saat startup |
 
 ---
 
@@ -144,7 +147,8 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 - [ ] Aktifkan autentikasi **OIDC/SSO** (`AUTH_MODE=oidc`, isi `OIDC_ISSUER`, `OIDC_CLIENT_ID`, `OIDC_CLIENT_SECRET`, `OIDC_REDIRECT_URI`), pastikan akun admin SSO sudah diberi role `admin`, atur *Default Role* jika diperlukan, dan hapus/nonaktifkan akun demo. Lihat panduan in-app `/docs/sso-oidc-setup`.
 - [ ] Aktifkan `COOKIE_SECURE=true`, set `INGESTION_DEBUG_SQL=0`, set `DBT_AUTO_INGEST=false` (agar fixture demo tidak otomatis ter-ingest), dan jalankan di balik HTTPS/TLS (Nginx meneruskan `X-Forwarded-Proto` dari Ingress/Cloudflare Tunnel; untuk Kubernetes set `NGINX_RESOLVER` ke CoreDNS dan `API_UPSTREAM` sesuai nama service API).
 - [ ] Batasi ekspos port `postgres` dan `api` hanya di jaringan internal; simpan rahasia di *secret manager*.
-- [ ] Tentukan apakah `SCHEDULER_ENABLED=true` (default) sesuai kebutuhan, dan isi kredensial Power BI (`POWERBI_*`) hanya jika memakai mode env default.
+- [ ] Tentukan apakah `SCHEDULER_ENABLED=true` (default) sesuai kebutuhan, isi kredensial Power BI (`POWERBI_*`) hanya jika memakai mode env default, dan opsional isi `ALERT_WEBHOOK_URL` (Slack/Teams/JSON) untuk notifikasi *PII Masking Policy Gaps*.
+- [ ] Untuk pencarian vektor lokal, pastikan volume model `lensadata_models` (`/data/models`) persisten agar model `intfloat/multilingual-e5-small` tidak diunduh ulang tiap restart (atau set `VECTOR_SEARCH_ENABLED=false` jika ingin mode BM25 murni); jalankan **Settings → Diagnostics → Run Backfill** setelah migrasi awal.
 
 ### Opsional: Go-Live via Cloudflare Tunnel (Tanpa Port Forwarding)
 
