@@ -64,7 +64,7 @@ type EmbedSyncWorker struct {
 }
 
 func (w *EmbedSyncWorker) Timeout(*river.Job[EmbedSyncArgs]) time.Duration {
-	return 30 * time.Minute
+	return 2 * time.Hour
 }
 
 var errEmbeddingUnavailable = errors.New("embedding service unavailable")

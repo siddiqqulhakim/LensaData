@@ -317,7 +317,7 @@ export default function SettingsPage() {
                   </span>
                 </div>
               )}
-              {!activeEmbedJob && lastEmbedJob?.last_error && (
+              {!activeEmbedJob && lastEmbedJob && lastEmbedJob.state !== 'completed' && lastEmbedJob.last_error && (
                 <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
                   <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
                   <div className="min-w-0">
@@ -328,11 +328,12 @@ export default function SettingsPage() {
                   </div>
                 </div>
               )}
-              {!activeEmbedJob && lastEmbedJob && !lastEmbedJob.last_error && lastEmbedJob.finalized_at && (
+              {!activeEmbedJob && lastEmbedJob && lastEmbedJob.state === 'completed' && lastEmbedJob.finalized_at && (
                 <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
                   <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
-                  Last backfill job #{lastEmbedJob.job_id} ({lastEmbedJob.entity_type}) {lastEmbedJob.state} at{' '}
-                  {new Date(lastEmbedJob.finalized_at).toLocaleString()}.
+                  Last backfill job #{lastEmbedJob.job_id} ({lastEmbedJob.entity_type}) completed at{' '}
+                  {new Date(lastEmbedJob.finalized_at).toLocaleString()}
+                  {lastEmbedJob.attempt > 1 ? ` (attempt ${lastEmbedJob.attempt})` : ''}.
                 </div>
               )}
               {embeddingsStatus.isLoading ? (
