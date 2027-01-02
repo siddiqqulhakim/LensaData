@@ -223,6 +223,26 @@ func (q *Queries) DeleteStaleAssetPolicies(ctx context.Context, arg DeleteStaleA
 	return result.RowsAffected(), nil
 }
 
+const ensureSystemTagGroups = `-- name: EnsureSystemTagGroups :exec
+
+INSERT INTO tag_groups (slug, name, description, mutually_exclusive, is_system, sort_order) VALUES
+    ('sensitivity', 'Sensitivity', 'Data sensitivity classification (public, internal, confidential, restricted)', true, true, 10),
+    ('pii', 'PII', 'Personally identifiable information markers', true, true, 20),
+    ('dbt', 'dbt', 'Tags originating from dbt manifests', false, true, 30),
+    ('general', 'General', 'Free-form and general purpose tags', false, true, 40),
+    ('snowflake', 'Snowflake', 'Object tags ingested from Snowflake TAG_REFERENCES', false, true, 60),
+    ('powerbi', 'Power BI', 'Endorsement and metadata tags ingested from Microsoft Power BI', false, true, 65)
+ON CONFLICT (slug) DO NOTHING
+`
+
+// ============================================================
+// Snowflake object tags
+// ============================================================
+func (q *Queries) EnsureSystemTagGroups(ctx context.Context) error {
+	_, err := q.db.Exec(ctx, ensureSystemTagGroups)
+	return err
+}
+
 const getCatalogAssetOriginsByID = `-- name: GetCatalogAssetOriginsByID :one
 SELECT source_origin FROM catalog_assets WHERE id = $1
 `
@@ -1905,7 +1925,6 @@ func (q *Queries) UpsertSnowflakeStubAsset(ctx context.Context, arg UpsertSnowfl
 }
 
 const upsertSnowflakeTag = `-- name: UpsertSnowflakeTag :one
-
 INSERT INTO tags (group_id, slug, fqn, name, description, color_key, source)
 SELECT g.id, $1, 'snowflake.' || $1, $2, $3, 'sky', 'snowflake'
 FROM tag_groups g WHERE g.slug = 'snowflake'
@@ -1930,9 +1949,6 @@ type UpsertSnowflakeTagRow struct {
 	Source      string      `json:"source"`
 }
 
-// ============================================================
-// Snowflake object tags
-// ============================================================
 func (q *Queries) UpsertSnowflakeTag(ctx context.Context, arg UpsertSnowflakeTagParams) (UpsertSnowflakeTagRow, error) {
 	row := q.db.QueryRow(ctx, upsertSnowflakeTag, arg.Slug, arg.Name, arg.Description)
 	var i UpsertSnowflakeTagRow

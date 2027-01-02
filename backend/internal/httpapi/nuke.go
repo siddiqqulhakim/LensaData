@@ -67,7 +67,7 @@ func NukeAssetsTx(ctx context.Context, tx pgx.Tx, actorID uuid.UUID) (map[string
 		{"lineage_edges", `DELETE FROM lineage_edges`},
 		{"catalog_assets", `DELETE FROM catalog_assets`},
 		{"tags", `DELETE FROM tags`},
-		{"tag_groups", `DELETE FROM tag_groups`},
+		{"tag_groups", `DELETE FROM tag_groups WHERE is_system = false`},
 		{"classifications", `DELETE FROM classifications`},
 		{"ingestion_run_logs", `DELETE FROM ingestion_run_logs`},
 		{"ingestion_runs", `DELETE FROM ingestion_runs`},

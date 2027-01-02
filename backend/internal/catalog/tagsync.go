@@ -149,6 +149,11 @@ func insertGeneralTags(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UU
 // SyncDbtTags upserts dbt-origin tags into the dbt group and assigns them (source = dbt).
 // Manual assignments are never removed.
 func SyncDbtTags(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UUID, columnName string, tags []string) error {
+	if len(tags) > 0 {
+		if err := q.EnsureSystemTagGroups(ctx); err != nil {
+			return err
+		}
+	}
 	col := strings.TrimSpace(columnName)
 	seen := map[string]bool{}
 	for _, raw := range tags {

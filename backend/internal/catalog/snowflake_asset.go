@@ -250,18 +250,20 @@ func upsertSnowflakeAsset(ctx context.Context, q *sqlcdb.Queries, serviceID pgty
 					Slug: slug, Name: display, Description: "Snowflake object tag",
 				})
 				if terr != nil {
-					continue
+					return assetID, resolvedKey, assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, fmt.Errorf("upsert snowflake tag %q: %w", slug, terr)
 				}
 				var col pgtype.Text
-				if ot.Level == "COLUMN" && strings.TrimSpace(ot.ColumnName) != "" {
-					col = pgtype.Text{String: strings.ToLower(strings.TrimSpace(ot.ColumnName)), Valid: true}
+				if colName := strings.TrimSpace(ot.ColumnName); colName != "" {
+					col = pgtype.Text{String: strings.ToLower(colName), Valid: true}
 				}
-				_, _ = q.InsertTagAssignment(ctx, sqlcdb.InsertTagAssignmentParams{
+				if _, ierr := q.InsertTagAssignment(ctx, sqlcdb.InsertTagAssignmentParams{
 					AssetID:    upserted.ID,
 					ColumnName: col,
 					TagID:      tag.ID,
 					Source:     snowflakeTagGroup,
-				})
+				}); ierr != nil {
+					return assetID, resolvedKey, assets, enriched, columns, tags, policies, grants, sampled, sampleQueries, fmt.Errorf("insert snowflake tag assignment %q: %w", slug, ierr)
+				}
 				tags++
 			}
 		}

@@ -73,7 +73,7 @@ func TestNukeAssetsTx_Rollback(t *testing.T) {
 		"catalog_assets", "catalog_columns", "lineage_edges", "lineage_column_edges",
 		"asset_policies", "asset_grants", "asset_sample_data", "asset_sample_queries",
 		"documentation_items", "data_product_queries", "data_product_assets", "data_products",
-		"quality_assertions", "dq_current_score", "asset_profiles", "tag_assignments", "tags", "tag_groups",
+		"quality_assertions", "dq_current_score", "asset_profiles", "tag_assignments", "tags",
 		"classifications", "asset_classifications", "business_glossary_terms", "asset_glossary_links",
 		"approval_requests", "approval_steps", "services", "ingestion_runs", "ingestion_run_logs",
 		"auth_oauth_states", "river_job", "domains",
@@ -81,6 +81,14 @@ func TestNukeAssetsTx_Rollback(t *testing.T) {
 		if n := count(`SELECT count(*) FROM ` + table); n != 0 {
 			t.Fatalf("%s has %d rows after nuke, want 0", table, n)
 		}
+	}
+
+	// Non-system tag groups are removed while built-in system tag groups survive.
+	if n := count(`SELECT count(*) FROM tag_groups WHERE is_system = false`); n != 0 {
+		t.Fatalf("non-system tag_groups = %d after nuke, want 0", n)
+	}
+	if n := count(`SELECT count(*) FROM tag_groups WHERE is_system = true AND slug = 'snowflake'`); n != 1 {
+		t.Fatalf("system snowflake tag_group missing after nuke")
 	}
 
 	// Audit logs must be preserved across nuke for accountability.

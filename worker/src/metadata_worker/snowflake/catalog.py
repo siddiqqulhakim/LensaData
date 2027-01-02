@@ -351,66 +351,120 @@ def _attach_ddl(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warning
 def _attach_tags(cur, cfg: dict[str, Any], objects: list[dict[str, Any]], warnings: list[str]) -> None:
     if not _as_bool(cfg.get("include_object_tags"), True):
         return
-    # Prefer per-object table function (immediate consistency, included in
-    # INFORMATION_SCHEMA); fall back to ACCOUNT_USAGE.TAG_REFERENCES.
+    # Prefer per-object INFORMATION_SCHEMA table functions (immediate consistency
+    # + inherited table tags + direct/classified column tags); fall back to
+    # ACCOUNT_USAGE.TAG_REFERENCES for account_usage_only objects or failures.
     by_key = {(o["database"], o["schema"], o["name"]): o for o in objects}
-    table_fn_ok = 0
+    seen_per_obj: dict[tuple[str, str, str], set[tuple[str, str, str, str]]] = {}
+
+    def _append_tag(obj: dict[str, Any], tag_name: str, tag_value: str, level: str, col_name: str) -> None:
+        if not tag_name:
+            return
+        k = (obj["database"], obj["schema"], obj["name"])
+        dedup = seen_per_obj.setdefault(k, set())
+        sig = (tag_name.upper(), tag_value, level.upper(), col_name.upper())
+        if sig in dedup:
+            return
+        dedup.add(sig)
+        obj["tags"].append(
+            {
+                "tag_name": tag_name,
+                "tag_value": tag_value,
+                "level": level.upper() or ("COLUMN" if col_name else "TABLE"),
+                "column_name": col_name,
+            }
+        )
+
+    info_schema_ok: set[tuple[str, str, str]] = set()
     table_fn_failed = 0
     has_au_only = False
     for obj in objects:
         if obj.get("account_usage_only"):
             has_au_only = True
             continue
-        qualified = f"{_quote_ident(obj['database'])}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
+        db_ident = _quote_ident(obj["database"])
+        qualified = f"{db_ident}.{_quote_ident(obj['schema'])}.{_quote_ident(obj['name'])}"
+        obj_key = (obj["database"], obj["schema"], obj["name"])
+        rows = None
         try:
+            # Fetch table-level tags (direct + inherited) and direct/classified column tags
+            # (e.g. PRIVACY_CATEGORY, SEMANTIC_CATEGORY) in a single round-trip.
             # OBJECT_TYPE accepts 'TABLE' for all table-like objects (incl. views/dynamic tables).
             cur.execute(
                 f"SELECT TAG_NAME, TAG_VALUE, LEVEL, COLUMN_NAME "
-                f"FROM TABLE({_quote_ident(obj['database'])}.INFORMATION_SCHEMA.TAG_REFERENCES('{qualified}', 'TABLE'))"
+                f"FROM TABLE({db_ident}.INFORMATION_SCHEMA.TAG_REFERENCES('{qualified}', 'TABLE')) "
+                f"UNION ALL "
+                f"SELECT TAG_NAME, TAG_VALUE, LEVEL, COLUMN_NAME "
+                f"FROM TABLE({db_ident}.INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('{qualified}', 'TABLE')) "
+                f"WHERE UPPER(LEVEL) = 'COLUMN' AND COLUMN_NAME IS NOT NULL"
             )
             rows = _rows_as_dicts(cur)
-            table_fn_ok += 1
-            for r in rows:
-                obj["tags"].append(
-                    {
-                        "tag_name": _norm(r.get("tag_name")),
-                        "tag_value": _norm(r.get("tag_value")),
-                        "level": _norm(r.get("level")).upper() or "TABLE",
-                        "column_name": _norm(r.get("column_name")),
-                    }
+        except Exception:  # noqa: BLE001 - retry table-level only before ACCOUNT_USAGE fallback
+            try:
+                cur.execute(
+                    f"SELECT TAG_NAME, TAG_VALUE, LEVEL, COLUMN_NAME "
+                    f"FROM TABLE({db_ident}.INFORMATION_SCHEMA.TAG_REFERENCES('{qualified}', 'TABLE'))"
                 )
-        except Exception:  # noqa: BLE001 - try account usage fallback later
-            table_fn_failed += 1
-    if table_fn_ok > 0 and table_fn_failed == 0 and not has_au_only:
+                rows = _rows_as_dicts(cur)
+            except Exception:  # noqa: BLE001 - try account usage fallback later
+                table_fn_failed += 1
+                continue
+        info_schema_ok.add(obj_key)
+        for r in rows or []:
+            col_name = _norm(r.get("column_name"))
+            lvl = _norm(r.get("level")).upper() or ("COLUMN" if col_name else "TABLE")
+            _append_tag(obj, _norm(r.get("tag_name")), _norm(r.get("tag_value")), lvl, col_name)
+
+    if len(info_schema_ok) > 0 and table_fn_failed == 0 and not has_au_only:
         return
-    # Fallback: ACCOUNT_USAGE
+
+    # Fallback: ACCOUNT_USAGE (for account_usage_only objects or when INFORMATION_SCHEMA failed).
+    by_schema: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    by_db: dict[str, list[dict[str, Any]]] = {}
+    for k, o in by_key.items():
+        if k in info_schema_ok:
+            continue
+        by_schema.setdefault((o["database"], o["schema"]), []).append(o)
+        by_db.setdefault(o["database"], []).append(o)
+
+    if not by_db:
+        return
+
     try:
-        dbs = sorted({o["database"] for o in objects})
-        in_list = ",".join("'" + d.replace("'", "''") + "'" for d in dbs) or "''"
+        dbs = sorted(by_db.keys())
+        in_list = ",".join("'" + d.upper().replace("'", "''") + "'" for d in dbs) or "''"
         cur.execute(
             "SELECT TAG_NAME, TAG_VALUE, OBJECT_DATABASE, OBJECT_SCHEMA, OBJECT_NAME, DOMAIN, COLUMN_NAME, APPLY_METHOD "
             "FROM SNOWFLAKE.ACCOUNT_USAGE.TAG_REFERENCES "
-            f"WHERE OBJECT_DATABASE IN ({in_list}) AND OBJECT_DELETED IS NULL"
+            f"WHERE (UPPER(OBJECT_DATABASE) IN ({in_list}) OR (UPPER(DOMAIN) = 'DATABASE' AND UPPER(OBJECT_NAME) IN ({in_list}))) "
+            "AND OBJECT_DELETED IS NULL"
         )
         for r in _rows_as_dicts(cur):
-            key = (
-                _norm(r.get("object_database")).upper(),
-                _norm(r.get("object_schema")).upper(),
-                _norm(r.get("object_name")).upper(),
-            )
+            tag_name = _norm(r.get("tag_name"))
+            tag_value = _norm(r.get("tag_value"))
+            domain = _norm(r.get("domain")).upper()
+            obj_db = _norm(r.get("object_database")).upper()
+            obj_schema = _norm(r.get("object_schema")).upper()
+            obj_name = _norm(r.get("object_name")).upper()
+            col_name = _norm(r.get("column_name"))
+
+            if domain == "SCHEMA":
+                for target in by_schema.get((obj_db, obj_name), []):
+                    _append_tag(target, tag_name, tag_value, "SCHEMA", "")
+                continue
+            if domain == "DATABASE":
+                for target in by_db.get(obj_name or obj_db, []):
+                    _append_tag(target, tag_name, tag_value, "DATABASE", "")
+                continue
+
+            key = (obj_db, obj_schema, obj_name)
+            if key in info_schema_ok:
+                continue
             obj = by_key.get(key)
             if obj is None:
                 continue
-            if obj["tags"] and not obj.get("account_usage_only"):
-                continue
-            obj["tags"].append(
-                {
-                    "tag_name": _norm(r.get("tag_name")),
-                    "tag_value": _norm(r.get("tag_value")),
-                    "level": _norm(r.get("domain")).upper() or "TABLE",
-                    "column_name": _norm(r.get("column_name")),
-                }
-            )
+            lvl = "COLUMN" if col_name else (domain or "TABLE")
+            _append_tag(obj, tag_name, tag_value, lvl, col_name)
     except Exception as exc:  # noqa: BLE001
         warnings.append(
             f"Object tags unavailable (ACCOUNT_USAGE.TAG_REFERENCES needs IMPORTED PRIVILEGES on SNOWFLAKE): {_sanitize_error(str(exc))}"

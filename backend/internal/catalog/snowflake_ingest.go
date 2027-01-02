@@ -69,6 +69,16 @@ func IngestSnowflakeBatch(ctx context.Context, tx pgx.Tx, runID, producer, event
 		}
 	}
 
+	// Ensure built-in system tag groups exist (self-heals DBs previously wiped by admin nuke).
+	for _, a := range facet.Assets {
+		if len(a.ObjectTags) > 0 {
+			if err := q.EnsureSystemTagGroups(ctx); err != nil {
+				return SnowflakeIngestResult{}, fmt.Errorf("ensure system tag groups: %w", err)
+			}
+			break
+		}
+	}
+
 	// --- assets ---
 	edgeCache := map[string]snowflakeEdgeAssetEntry{}
 	for _, a := range facet.Assets {

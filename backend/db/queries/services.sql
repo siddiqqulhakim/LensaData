@@ -288,6 +288,16 @@ RETURNING id, name;
 -- Snowflake object tags
 -- ============================================================
 
+-- name: EnsureSystemTagGroups :exec
+INSERT INTO tag_groups (slug, name, description, mutually_exclusive, is_system, sort_order) VALUES
+    ('sensitivity', 'Sensitivity', 'Data sensitivity classification (public, internal, confidential, restricted)', true, true, 10),
+    ('pii', 'PII', 'Personally identifiable information markers', true, true, 20),
+    ('dbt', 'dbt', 'Tags originating from dbt manifests', false, true, 30),
+    ('general', 'General', 'Free-form and general purpose tags', false, true, 40),
+    ('snowflake', 'Snowflake', 'Object tags ingested from Snowflake TAG_REFERENCES', false, true, 60),
+    ('powerbi', 'Power BI', 'Endorsement and metadata tags ingested from Microsoft Power BI', false, true, 65)
+ON CONFLICT (slug) DO NOTHING;
+
 -- name: UpsertSnowflakeTag :one
 INSERT INTO tags (group_id, slug, fqn, name, description, color_key, source)
 SELECT g.id, @slug, 'snowflake.' || @slug, @name, @description, 'sky', 'snowflake'

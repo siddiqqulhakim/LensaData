@@ -1794,3 +1794,72 @@ def test_build_snowflake_lineage_drops_inaccessible_object_dependency_stubs():
     edges, _ = sx.build_snowflake_lineage(assets, "snowflake_prod", dep_edges, [])
     assert len(edges) == 1
     assert edges[0]["target_asset_key"].endswith(".sch_gold.vw_b")
+
+
+def test_attach_tags_includes_column_tags_and_account_usage_multi_tags():
+    from metadata_worker.snowflake.catalog import _attach_tags
+
+    # 1) INFORMATION_SCHEMA UNION ALL returns both table-level and direct/classified column-level tags
+    objs = [{
+        "database": "DEV_ENT_AMMAN_DATA",
+        "schema": "SCH_SILVER",
+        "name": "TBL_DP_F_GPS_SEC",
+        "account_usage_only": False,
+        "tags": [],
+    }]
+    executed: list[str] = []
+
+    def union_handler(sql: str):
+        executed.append(sql)
+        if "TAG_REFERENCES_ALL_COLUMNS" in sql:
+            return [
+                ("CERTIFICATION_STATUS", "TO BE REVIEWED", "SCHEMA", None),
+                ("DATA_DOMAIN", "Equipment & Haulage Operations", "TABLE", None),
+                ("PRIVACY_CATEGORY", "QUASI_IDENTIFIER", "COLUMN", "LATITUDES"),
+                ("SEMANTIC_CATEGORY", "LATITUDE", "COLUMN", "LATITUDES"),
+            ], ["tag_name", "tag_value", "level", "column_name"]
+        return [], []
+
+    warnings: list[str] = []
+    _attach_tags(FakeCursor(union_handler), {"include_object_tags": True}, objs, warnings)
+    assert not warnings
+    assert any("TAG_REFERENCES_ALL_COLUMNS" in q for q in executed)
+    assert len(objs[0]["tags"]) == 4
+    by_name = {(t["tag_name"], t["column_name"]): t for t in objs[0]["tags"]}
+    assert by_name[("DATA_DOMAIN", "")]["tag_value"] == "Equipment & Haulage Operations"
+    assert by_name[("PRIVACY_CATEGORY", "LATITUDES")]["level"] == "COLUMN"
+    assert by_name[("SEMANTIC_CATEGORY", "LATITUDES")]["tag_value"] == "LATITUDE"
+
+    # 2) ACCOUNT_USAGE fallback preserves ALL multiple tags per table + expands SCHEMA-level inherited tags
+    objs_fb = [{
+        "database": "DEV_ENT_AMMAN_DATA",
+        "schema": "SCH_SILVER",
+        "name": "TBL_DP_F_GPS_SEC",
+        "account_usage_only": False,
+        "tags": [],
+    }]
+
+    def fallback_handler(sql: str):
+        up = sql.upper()
+        if "INFORMATION_SCHEMA.TAG_REFERENCES" in up:
+            raise RuntimeError("No direct INFORMATION_SCHEMA access")
+        if "ACCOUNT_USAGE.TAG_REFERENCES" in up:
+            return [
+                ("DATA_CRITICALITY", "MEDIUM", "DEV_ENT_AMMAN_DATA", None, "SCH_SILVER", "SCHEMA", None, "MANUAL"),
+                ("DATA_DOMAIN", "Equipment & Haulage Operations", "DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_DP_F_GPS_SEC", "TABLE", None, "MANUAL"),
+                ("DATA_LAYER", "SILVER", "DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_DP_F_GPS_SEC", "TABLE", None, "MANUAL"),
+                ("PRIVACY_CATEGORY", "QUASI_IDENTIFIER", "DEV_ENT_AMMAN_DATA", "SCH_SILVER", "TBL_DP_F_GPS_SEC", "COLUMN", "LATITUDES", "CLASSIFIED"),
+            ], ["tag_name", "tag_value", "object_database", "object_schema", "object_name", "domain", "column_name", "apply_method"]
+        return [], []
+
+    warnings_fb: list[str] = []
+    _attach_tags(FakeCursor(fallback_handler), {"include_object_tags": True}, objs_fb, warnings_fb)
+    assert not warnings_fb
+    assert len(objs_fb[0]["tags"]) == 4
+    fb_names = {(t["tag_name"], t["column_name"]) for t in objs_fb[0]["tags"]}
+    assert fb_names == {
+        ("DATA_CRITICALITY", ""),
+        ("DATA_DOMAIN", ""),
+        ("DATA_LAYER", ""),
+        ("PRIVACY_CATEGORY", "LATITUDES"),
+    }
