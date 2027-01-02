@@ -764,7 +764,7 @@ func (s *Server) handleAssetTagAssign(w http.ResponseWriter, r *http.Request) {
 	// Mirror legacy classification for sensitivity / pii tags; otherwise insert directly.
 	if code, isLegacy := catalog.TagFqnToClassificationCode(tag.Fqn); isLegacy {
 		if cls, cerr := q.GetClassificationByCode(ctx, code); cerr == nil {
-			if aerr := s.applyClassificationAdd(ctx, q, pgUUID(assetID), col, cls, user.ID); aerr != nil {
+			if aerr := s.applyClassificationAdd(ctx, tx, q, pgUUID(assetID), col, cls, user.ID); aerr != nil {
 				WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to assign tag")
 				return
 			}

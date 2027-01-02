@@ -224,6 +224,9 @@ func (s *Server) handleGovernanceScorecard(w http.ResponseWriter, r *http.Reques
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to compute scorecard")
 		return
 	}
+	openPiiGaps, _ := s.pool.Queries.CountOpenPiiGapsInScope(ctx, sqlcdb.CountOpenPiiGapsInScopeParams{
+		IncludeAll: scope.includeAll, DomainIds: scope.domainIDs, DomainID: domainID,
+	})
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"assets_total":            sc.AssetsTotal,
 		"with_description_pct":    sc.WithDescriptionPct,
@@ -233,6 +236,7 @@ func (s *Server) handleGovernanceScorecard(w http.ResponseWriter, r *http.Reques
 		"pii_assets_count":        ex.PiiAssetsCount,
 		"approved_terms_count":    ex.ApprovedTermsCount,
 		"pending_approvals_count": ex.PendingApprovalsCount,
+		"open_pii_gaps_count":     openPiiGaps,
 	})
 }
 

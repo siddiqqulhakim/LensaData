@@ -637,30 +637,48 @@ export default function AssetDetailPage() {
           </div>
 
           {tab === 'schema' && (
-            <SchemaTab
-              assetType={asset.asset_type}
-              semanticView={semanticView}
-              totalColumns={columns.length}
-              filteredColumns={filteredColumns}
-              columnSearch={columnSearch}
-              onColumnSearchChange={setColumnSearch}
-              columnSort={columnSort}
-              onColumnSortChange={setColumnSort}
-              columnDescEdits={edits.column_desc}
-              expandedDesc={expandedDesc}
-              onToggleDesc={handleToggleDesc}
-              onChangeDesc={handleChangeColDesc}
-              canEdit={canEdit}
-              canWrite={canWrite}
-              linkedTerms={linkedTerms}
-              glossaryAdd={edits.glossary_add}
-              allTermsMap={allTermsMap}
-              termsForPicker={termsForPicker}
-              groups={groups}
-              onAssignTag={assignTag}
-              onUnassignTag={unassignTag}
-              onToggleGlossary={toggleGlossary}
-            />
+            <div className="space-y-3">
+              {(securityDetail.data?.open_pii_gaps?.length ?? 0) > 0 && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <TriangleAlert className="h-4 w-4 shrink-0 text-rose-600 dark:text-rose-400" />
+                    <span className="font-semibold">
+                      PII Masking Gap: {securityDetail.data?.open_pii_gaps?.length} sensitive column{(securityDetail.data?.open_pii_gaps?.length ?? 0) === 1 ? '' : 's'} lack an active Snowflake Masking Policy
+                    </span>
+                    <span className="font-mono text-[11px]">
+                      ({(securityDetail.data?.open_pii_gaps ?? []).map((g) => g.column_name).join(', ')})
+                    </span>
+                  </div>
+                  <button type="button" onClick={() => setTab('security')} className="font-medium underline">
+                    View Security Details
+                  </button>
+                </div>
+              )}
+              <SchemaTab
+                assetType={asset.asset_type}
+                semanticView={semanticView}
+                totalColumns={columns.length}
+                filteredColumns={filteredColumns}
+                columnSearch={columnSearch}
+                onColumnSearchChange={setColumnSearch}
+                columnSort={columnSort}
+                onColumnSortChange={setColumnSort}
+                columnDescEdits={edits.column_desc}
+                expandedDesc={expandedDesc}
+                onToggleDesc={handleToggleDesc}
+                onChangeDesc={handleChangeColDesc}
+                canEdit={canEdit}
+                canWrite={canWrite}
+                linkedTerms={linkedTerms}
+                glossaryAdd={edits.glossary_add}
+                allTermsMap={allTermsMap}
+                termsForPicker={termsForPicker}
+                groups={groups}
+                onAssignTag={assignTag}
+                onUnassignTag={unassignTag}
+                onToggleGlossary={toggleGlossary}
+              />
+            </div>
           )}
 
           {tab === 'lineage' && (

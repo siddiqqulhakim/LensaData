@@ -2131,14 +2131,186 @@ export interface paths {
                     headers: {
                         [name: string]: unknown;
                     };
+                    content?: never;
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/governance/pii-gaps": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List PII masking policy gaps (domain-scoped) */
+        get: {
+            parameters: {
+                query?: {
+                    status?: "open" | "acknowledged" | "waived" | "resolved";
+                    domain_id?: string;
+                    service_id?: string;
+                    classification_source?: "manual" | "propagated";
+                    severity?: number;
+                    q?: string;
+                    limit?: number;
+                    offset?: number;
+                };
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description PII policy gap list */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
                     content: {
-                        "application/json": components["schemas"]["ErrorEnvelope"];
+                        "application/json": components["schemas"]["PiiPolicyGapListResponse"];
                     };
                 };
             };
         };
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/governance/pii-gaps/summary": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** KPI summary of PII masking policy gaps and coverage */
+        get: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description PII gap summary */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": components["schemas"]["PiiPolicyGapSummary"];
+                    };
+                };
+            };
+        };
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/governance/pii-gaps/scan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Trigger a full PII masking policy gap re-scan */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path?: never;
+                cookie?: never;
+            };
+            requestBody?: never;
+            responses: {
+                /** @description Scan result */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            opened: number;
+                            reopened: number;
+                            resolved: number;
+                        };
+                    };
+                };
+            };
+        };
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/governance/pii-gaps/{id}/action": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Acknowledge, waive, or reopen a PII masking policy gap */
+        post: {
+            parameters: {
+                query?: never;
+                header?: never;
+                path: {
+                    id: string;
+                };
+                cookie?: never;
+            };
+            requestBody: {
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        action: "acknowledge" | "waive" | "reopen";
+                        reason?: string;
+                        waived_until?: string | null;
+                    };
+                };
+            };
+            responses: {
+                /** @description Updated gap status */
+                200: {
+                    headers: {
+                        [name: string]: unknown;
+                    };
+                    content: {
+                        "application/json": {
+                            /** Format: uuid */
+                            id: string;
+                            status: string;
+                            waiver_reason?: string | null;
+                            waived_until?: string | null;
+                        };
+                    };
+                };
+            };
+        };
         delete?: never;
         options?: never;
         head?: never;
@@ -6109,6 +6281,90 @@ export interface components {
             pii_assets_count: number;
             approved_terms_count: number;
             pending_approvals_count: number;
+            open_pii_gaps_count?: number;
+        };
+        PiiPolicyGapItem: {
+            /** Format: uuid */
+            id: string;
+            /** Format: uuid */
+            asset_id: string;
+            asset_fqn: string;
+            asset_name: string;
+            platform: string;
+            /** Format: uuid */
+            service_id?: string | null;
+            /** Format: uuid */
+            domain_id: string;
+            domain_slug: string;
+            domain_name: string;
+            column_name: string;
+            /** Format: uuid */
+            classification_id: string;
+            classification_code: string;
+            classification_name: string;
+            classification_color: string;
+            /** @enum {string} */
+            classification_source: "manual" | "propagated";
+            /** Format: uuid */
+            source_asset_id?: string | null;
+            source_asset_fqn?: string | null;
+            severity: number;
+            /** @enum {string} */
+            gap_type: "missing_masking_policy" | "inactive_masking_policy";
+            /** @enum {string} */
+            status: "open" | "acknowledged" | "waived" | "resolved";
+            waiver_reason?: string | null;
+            /** Format: uuid */
+            waived_by?: string | null;
+            waived_by_email?: string | null;
+            /** Format: date-time */
+            waived_until?: string | null;
+            /** Format: date-time */
+            detected_at: string;
+            /** Format: date-time */
+            resolved_at?: string | null;
+            /** Format: date-time */
+            last_checked_at: string;
+        };
+        PiiPolicyGapListResponse: {
+            items: components["schemas"]["PiiPolicyGapItem"][];
+            total: number;
+            limit: number;
+            offset: number;
+        };
+        PiiPolicyGapSummary: {
+            open_total: number;
+            open_propagated: number;
+            open_manual: number;
+            acknowledged_total: number;
+            waived_total: number;
+            resolved_30d: number;
+            total_pii_columns: number;
+            compliance_rate_pct: number;
+            by_domain: {
+                /** Format: uuid */
+                domain_id: string;
+                domain_slug: string;
+                domain_name: string;
+                open_count: number;
+                waived_count: number;
+            }[];
+        };
+        AssetOpenPiiGap: {
+            /** Format: uuid */
+            id: string;
+            column_name: string;
+            classification_code: string;
+            classification_name: string;
+            classification_source: string;
+            /** Format: uuid */
+            source_asset_id?: string | null;
+            source_asset_fqn?: string | null;
+            severity: number;
+            gap_type: string;
+            status: string;
+            /** Format: date-time */
+            detected_at: string;
         };
         ImpactSummary: {
             /** Format: uuid */
@@ -6780,6 +7036,8 @@ export interface components {
             };
             policies: components["schemas"]["AssetPolicy"][];
             grants: components["schemas"]["AssetGrant"][];
+            open_pii_gaps_count?: number;
+            open_pii_gaps?: components["schemas"]["AssetOpenPiiGap"][];
         };
         SemanticViewMetadata: {
             logical_tables?: {

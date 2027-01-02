@@ -51,8 +51,12 @@ func main() {
 		os.Exit(1)
 	}
 
+	auditWriter := httpapi.NewAuditWriter(pool)
+	if cfg.AlertWebhookURL != "" {
+		auditWriter.SetPiiGapAlertEnqueue(enqueuer.EnqueuePiiGapAlertTx)
+	}
 	ingestHandler, err := httpapi.NewIngestionHandler(
-		httpapi.NewAuditWriter(pool), cfg.IngestionServiceToken, logger,
+		auditWriter, cfg.IngestionServiceToken, logger,
 	)
 	if err != nil {
 		logger.Error("ingestion_schema_failed", "error", err)
@@ -69,6 +73,7 @@ func main() {
 		DbtUploadEnqueue:    enqueuer.EnqueueDbtUploadTx,
 		SnowflakeRunEnqueue: enqueuer.EnqueueSnowflakeIngestTx,
 		PowerbiRunEnqueue:   enqueuer.EnqueuePowerbiIngestTx,
+		PiiGapAlertEnqueue:  enqueuer.EnqueuePiiGapAlertTx,
 		PingEnqueue: func(ctx context.Context, userID uuid.UUID) (httpapi.PingResult, error) {
 			res, err := enqueuer.EnqueuePing(ctx, userID)
 			if err != nil {

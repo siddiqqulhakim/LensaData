@@ -32,6 +32,7 @@ type Server struct {
 	dbtUploadEnqueue    func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
 	snowflakeRunEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.SnowflakeIngestArgs) (int64, error)
 	powerbiRunEnqueue   func(ctx context.Context, tx pgx.Tx, args jobs.PowerbiIngestArgs) (int64, error)
+	piiGapAlertEnqueue  func(ctx context.Context, tx pgx.Tx, args jobs.PiiGapAlertArgs) (int64, error)
 	ingest              *IngestionHandler
 }
 
@@ -54,6 +55,7 @@ type Deps struct {
 	DbtUploadEnqueue    func(ctx context.Context, tx pgx.Tx, args jobs.DbtUploadIngestArgs) (int64, error)
 	SnowflakeRunEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.SnowflakeIngestArgs) (int64, error)
 	PowerbiRunEnqueue   func(ctx context.Context, tx pgx.Tx, args jobs.PowerbiIngestArgs) (int64, error)
+	PiiGapAlertEnqueue  func(ctx context.Context, tx pgx.Tx, args jobs.PiiGapAlertArgs) (int64, error)
 	Ingestion           *IngestionHandler
 }
 
@@ -89,6 +91,7 @@ func NewServer(d Deps) *Server {
 		dbtUploadEnqueue:    d.DbtUploadEnqueue,
 		snowflakeRunEnqueue: d.SnowflakeRunEnqueue,
 		powerbiRunEnqueue:   d.PowerbiRunEnqueue,
+		piiGapAlertEnqueue:  d.PiiGapAlertEnqueue,
 		ingest:              d.Ingestion,
 	}
 }

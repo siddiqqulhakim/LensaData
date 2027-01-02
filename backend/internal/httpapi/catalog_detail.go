@@ -461,6 +461,23 @@ func (s *Server) handleCatalogAssetSecurity(w http.ResponseWriter, r *http.Reque
 			UpdatedAt:   g.UpdatedAt.Time.UTC().Format(time.RFC3339),
 		})
 	}
+	openGapRows, _ := s.pool.Queries.ListOpenPiiPolicyGapsForAsset(ctx, pgUUID(assetID))
+	openGaps := make([]assetOpenPiiGapDTO, 0, len(openGapRows))
+	for _, g := range openGapRows {
+		openGaps = append(openGaps, assetOpenPiiGapDTO{
+			ID:                   uuidString(g.ID),
+			ColumnName:           g.ColumnName,
+			ClassificationCode:   g.ClassificationCode,
+			ClassificationName:   g.ClassificationName,
+			ClassificationSource: g.ClassificationSource,
+			SourceAssetID:        uuidPtrFromPg(g.SourceAssetID),
+			SourceAssetFQN:       nullableText(g.SourceAssetFqn),
+			Severity:             int(g.Severity),
+			GapType:              g.GapType,
+			Status:               g.Status,
+			DetectedAt:           g.DetectedAt.Time.UTC().Format(time.RFC3339),
+		})
+	}
 	WriteJSON(w, http.StatusOK, map[string]any{
 		"asset_id":             uuid.UUID(asset.ID.Bytes).String(),
 		"fqn":                  asset.AssetKey,
@@ -469,6 +486,8 @@ func (s *Server) handleCatalogAssetSecurity(w http.ResponseWriter, r *http.Reque
 		"counts":               counts,
 		"policies":             policiesOut,
 		"grants":               grantsOut,
+		"open_pii_gaps_count":  len(openGaps),
+		"open_pii_gaps":        openGaps,
 	})
 }
 

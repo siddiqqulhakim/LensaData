@@ -92,6 +92,7 @@ services:
       POWERBI_CLIENT_SECRET: ${POWERBI_CLIENT_SECRET:-}
       INGESTION_SERVICE_TOKEN: ${INGESTION_SERVICE_TOKEN:?INGESTION_SERVICE_TOKEN is required}
       INGESTION_WORKER_URL: ${INGESTION_WORKER_URL:-http://ingestion-worker:8090}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       UPLOADS_DIR: /data/uploads
     volumes:
       - lensadata_uploads:/data/uploads
@@ -142,6 +143,7 @@ services:
       POWERBI_JOB_TIMEOUT: ${POWERBI_JOB_TIMEOUT:-1h}
       SCHEDULER_ENABLED: ${SCHEDULER_ENABLED:-true}
       SCHEDULER_POLL_INTERVAL: ${SCHEDULER_POLL_INTERVAL:-15s}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}
       UPLOADS_DIR: /data/uploads
     volumes:
       - lensadata_uploads:/data/uploads

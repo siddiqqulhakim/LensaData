@@ -109,6 +109,15 @@ func (e *Enqueuer) EnqueueDbtUploadTx(ctx context.Context, tx pgx.Tx, args DbtUp
 	return res.Job.ID, nil
 }
 
+// EnqueuePiiGapAlertTx inserts a non-blocking pii_gap_alert webhook job inside tx.
+func (e *Enqueuer) EnqueuePiiGapAlertTx(ctx context.Context, tx pgx.Tx, args PiiGapAlertArgs) (int64, error) {
+	res, err := e.client.InsertTx(ctx, tx, args, nil)
+	if err != nil {
+		return 0, fmt.Errorf("insert pii gap alert job: %w", err)
+	}
+	return res.Job.ID, nil
+}
+
 // StartWorker creates and starts the River worker client that processes the
 // registered jobs (including `ping`).
 func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *slog.Logger, errCh chan<- error) (*river.Client[pgx.Tx], error) {
@@ -133,6 +142,15 @@ func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 		Cfg: cfg, DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
 		SecretsKey: primarySecretsKey, FallbackSecretsKey: fallbackSecretsKey,
 		HTTPClient: &http.Client{}, Logger: logger,
+	})
+	webhookURL := ""
+	if cfg != nil {
+		webhookURL = cfg.AlertWebhookURL
+	}
+	river.AddWorker(workers, &PiiGapAlertWorker{
+		WebhookURL: webhookURL,
+		HTTPClient: &http.Client{Timeout: 10 * time.Second},
+		Logger:     logger,
 	})
 
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{

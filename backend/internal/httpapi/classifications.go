@@ -12,6 +12,7 @@ import (
 	"lensadata/backend/internal/authz"
 	"lensadata/backend/internal/catalog"
 	sqlcdb "lensadata/backend/internal/db"
+	"lensadata/backend/internal/jobs"
 )
 
 func (s *Server) handleListClassifications(w http.ResponseWriter, r *http.Request) {
@@ -55,7 +56,7 @@ func (s *Server) handleListClassifications(w http.ResponseWriter, r *http.Reques
 
 // applyClassificationAdd adds a manual classification and (for severity >= 2)
 // propagates it idempotently downstream; manual rows are never overwritten.
-func (s *Server) applyClassificationAdd(ctx context.Context, q *sqlcdb.Queries, assetID pgtype.UUID, columnName string, cls sqlcdb.Classification, actor uuid.UUID) error {
+func (s *Server) applyClassificationAdd(ctx context.Context, tx pgx.Tx, q *sqlcdb.Queries, assetID pgtype.UUID, columnName string, cls sqlcdb.Classification, actor uuid.UUID) error {
 	const source = "manual"
 	createdBy := pgUUID(actor)
 	_, err := q.InsertAssetClassification(ctx, sqlcdb.InsertAssetClassificationParams{
@@ -90,7 +91,20 @@ func (s *Server) applyClassificationAdd(ctx context.Context, q *sqlcdb.Queries, 
 		After:        map[string]any{"classification_code": cls.Code, "column_name": columnName},
 		Metadata:     map[string]any{"asset_id": uuid.UUID(assetID.Bytes).String(), "classification_code": cls.Code, "column_name": columnName},
 	})
+	s.reconcilePiiGapsTx(ctx, tx, "classification_added")
 	return nil
+}
+
+func (s *Server) reconcilePiiGapsTx(ctx context.Context, tx pgx.Tx, trigger string) {
+	if tx == nil {
+		return
+	}
+	if res, err := catalog.ReconcilePiiPolicyGaps(ctx, tx, nil); err == nil && len(res.NewlyOpened) > 0 && s.piiGapAlertEnqueue != nil && s.cfg != nil && s.cfg.AlertWebhookURL != "" {
+		_, _ = s.piiGapAlertEnqueue(ctx, tx, jobs.PiiGapAlertArgs{
+			Trigger: trigger,
+			Gaps:    res.NewlyOpened,
+		})
+	}
 }
 
 func (s *Server) propagateClassification(ctx context.Context, q *sqlcdb.Queries, fromAsset pgtype.UUID, columnName string, cls sqlcdb.Classification) error {
@@ -164,6 +178,7 @@ func (s *Server) applyClassificationRemove(ctx context.Context, tx pgx.Tx, q *sq
 		if _, rerr := catalog.ReconcileAfterManualRemoved(ctx, tx, assetID, columnName, cls.ID, cls.Code); rerr != nil {
 			return rerr
 		}
+		s.reconcilePiiGapsTx(ctx, tx, "classification_removed")
 	}
 	return nil
 }
