@@ -1148,10 +1148,83 @@ paths:
         '403': { $ref: '#/components/responses/Forbidden' }
         '422':
           description: Unknown domain
+  /governance/pii-gaps:
+    get:
+      tags: [Governance]
+      summary: List PII masking policy gaps (domain-scoped)
+      parameters:
+        - { name: status, in: query, schema: { type: string, enum: [open, acknowledged, waived, resolved] } }
+        - { name: domain_id, in: query, schema: { type: string, format: uuid } }
+        - { name: service_id, in: query, schema: { type: string, format: uuid } }
+        - { name: classification_source, in: query, schema: { type: string, enum: [manual, propagated] } }
+        - { name: severity, in: query, schema: { type: integer } }
+        - { name: q, in: query, schema: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 50 } }
+        - { name: offset, in: query, schema: { type: integer, default: 0 } }
+      responses:
+        '200':
+          description: PII policy gap list
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/ErrorEnvelope'
+                $ref: '#/components/schemas/PiiPolicyGapListResponse'
+  /governance/pii-gaps/summary:
+    get:
+      tags: [Governance]
+      summary: KPI summary of PII masking policy gaps and coverage
+      responses:
+        '200':
+          description: PII gap summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PiiPolicyGapSummary'
+  /governance/pii-gaps/scan:
+    post:
+      tags: [Governance]
+      summary: Trigger a full PII masking policy gap re-scan
+      responses:
+        '200':
+          description: Scan result
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [opened, reopened, resolved]
+                properties:
+                  opened: { type: integer }
+                  reopened: { type: integer }
+                  resolved: { type: integer }
+  /governance/pii-gaps/{id}/action:
+    post:
+      tags: [Governance]
+      summary: Acknowledge, waive, or reopen a PII masking policy gap
+      parameters:
+        - { name: id, in: path, required: true, schema: { type: string, format: uuid } }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action: { type: string, enum: [acknowledge, waive, reopen] }
+                reason: { type: string }
+                waived_until: { type: string, nullable: true }
+      responses:
+        '200':
+          description: Updated gap status
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [id, status]
+                properties:
+                  id: { type: string, format: uuid }
+                  status: { type: string }
+                  waiver_reason: { type: string, nullable: true }
+                  waived_until: { type: string, nullable: true }
   /catalog/assets/{id}/governance-requests:
     post:
       tags: [Governance]
@@ -3968,6 +4041,87 @@ components:
         pii_assets_count: { type: integer }
         approved_terms_count: { type: integer }
         pending_approvals_count: { type: integer }
+        open_pii_gaps_count: { type: integer }
+
+    PiiPolicyGapItem:
+      type: object
+      required: [id, asset_id, asset_fqn, asset_name, platform, domain_id, domain_slug, domain_name, column_name, classification_id, classification_code, classification_name, classification_color, classification_source, severity, gap_type, status, detected_at, last_checked_at]
+      properties:
+        id: { type: string, format: uuid }
+        asset_id: { type: string, format: uuid }
+        asset_fqn: { type: string }
+        asset_name: { type: string }
+        platform: { type: string }
+        service_id: { type: string, format: uuid, nullable: true }
+        domain_id: { type: string, format: uuid }
+        domain_slug: { type: string }
+        domain_name: { type: string }
+        column_name: { type: string }
+        classification_id: { type: string, format: uuid }
+        classification_code: { type: string }
+        classification_name: { type: string }
+        classification_color: { type: string }
+        classification_source: { type: string, enum: [manual, propagated] }
+        source_asset_id: { type: string, format: uuid, nullable: true }
+        source_asset_fqn: { type: string, nullable: true }
+        severity: { type: integer }
+        gap_type: { type: string, enum: [missing_masking_policy, inactive_masking_policy] }
+        status: { type: string, enum: [open, acknowledged, waived, resolved] }
+        waiver_reason: { type: string, nullable: true }
+        waived_by: { type: string, format: uuid, nullable: true }
+        waived_by_email: { type: string, nullable: true }
+        waived_until: { type: string, format: date-time, nullable: true }
+        detected_at: { type: string, format: date-time }
+        resolved_at: { type: string, format: date-time, nullable: true }
+        last_checked_at: { type: string, format: date-time }
+    PiiPolicyGapListResponse:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/PiiPolicyGapItem' }
+        total: { type: integer }
+        limit: { type: integer }
+        offset: { type: integer }
+    PiiPolicyGapSummary:
+      type: object
+      required: [open_total, open_propagated, open_manual, acknowledged_total, waived_total, resolved_30d, total_pii_columns, compliance_rate_pct, by_domain]
+      properties:
+        open_total: { type: integer }
+        open_propagated: { type: integer }
+        open_manual: { type: integer }
+        acknowledged_total: { type: integer }
+        waived_total: { type: integer }
+        resolved_30d: { type: integer }
+        total_pii_columns: { type: integer }
+        compliance_rate_pct: { type: number }
+        by_domain:
+          type: array
+          items:
+            type: object
+            required: [domain_id, domain_slug, domain_name, open_count, waived_count]
+            properties:
+              domain_id: { type: string, format: uuid }
+              domain_slug: { type: string }
+              domain_name: { type: string }
+              open_count: { type: integer }
+              waived_count: { type: integer }
+    AssetOpenPiiGap:
+      type: object
+      required: [id, column_name, classification_code, classification_name, classification_source, severity, gap_type, status, detected_at]
+      properties:
+        id: { type: string, format: uuid }
+        column_name: { type: string }
+        classification_code: { type: string }
+        classification_name: { type: string }
+        classification_source: { type: string }
+        source_asset_id: { type: string, format: uuid, nullable: true }
+        source_asset_fqn: { type: string, nullable: true }
+        severity: { type: integer }
+        gap_type: { type: string }
+        status: { type: string }
+        detected_at: { type: string, format: date-time }
 
     ImpactSummary:
       type: object
@@ -4664,6 +4818,10 @@ components:
         grants:
           type: array
           items: { $ref: '#/components/schemas/AssetGrant' }
+        open_pii_gaps_count: { type: integer }
+        open_pii_gaps:
+          type: array
+          items: { $ref: '#/components/schemas/AssetOpenPiiGap' }
     SemanticViewMetadata:
       type: object
       additionalProperties: true

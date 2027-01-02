@@ -395,7 +395,7 @@ func (s *Server) applyAssetEditBatch(ctx context.Context, tx pgx.Tx, q *sqlcdb.Q
 			return cerr
 		}
 		col := strings.TrimSpace(cc.ColumnName)
-		if cerr := s.applyClassificationAdd(ctx, q, cur.ID, col, cls, actor); cerr != nil {
+		if cerr := s.applyClassificationAdd(ctx, tx, q, cur.ID, col, cls, actor); cerr != nil {
 			return cerr
 		}
 	}

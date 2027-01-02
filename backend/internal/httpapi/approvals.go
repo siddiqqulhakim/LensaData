@@ -790,7 +790,7 @@ func (s *Server) applyApprovedRequest(ctx context.Context, tx pgx.Tx, q *sqlcdb.
 		}
 		col := strings.TrimSpace(p.ColumnName)
 		if p.Operation == "add" {
-			return s.applyClassificationAdd(ctx, q, areq.TargetID, col, cls, actor)
+			return s.applyClassificationAdd(ctx, tx, q, areq.TargetID, col, cls, actor)
 		}
 		if p.Operation == "remove" {
 			return s.applyClassificationRemove(ctx, tx, q, areq.TargetID, col, cls)

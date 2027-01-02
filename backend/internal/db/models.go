@@ -442,6 +442,24 @@ type Permission struct {
 	Description string      `json:"description"`
 }
 
+type PiiPolicyGap struct {
+	ID                   pgtype.UUID        `json:"id"`
+	AssetID              pgtype.UUID        `json:"asset_id"`
+	ColumnName           string             `json:"column_name"`
+	ClassificationID     pgtype.UUID        `json:"classification_id"`
+	ClassificationSource string             `json:"classification_source"`
+	SourceAssetID        pgtype.UUID        `json:"source_asset_id"`
+	Severity             int16              `json:"severity"`
+	GapType              string             `json:"gap_type"`
+	Status               string             `json:"status"`
+	WaiverReason         pgtype.Text        `json:"waiver_reason"`
+	WaivedBy             pgtype.UUID        `json:"waived_by"`
+	WaivedUntil          pgtype.Timestamptz `json:"waived_until"`
+	DetectedAt           pgtype.Timestamptz `json:"detected_at"`
+	ResolvedAt           pgtype.Timestamptz `json:"resolved_at"`
+	LastCheckedAt        pgtype.Timestamptz `json:"last_checked_at"`
+}
+
 type QualityAssertion struct {
 	ID               pgtype.UUID        `json:"id"`
 	AssetID          pgtype.UUID        `json:"asset_id"`

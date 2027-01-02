@@ -7,19 +7,28 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
 	"lensadata/backend/internal/catalog"
 	"lensadata/backend/internal/database"
 	sqlcdb "lensadata/backend/internal/db"
+	"lensadata/backend/internal/jobs"
 )
 
 // AuditWriter adapts the sqlc queries to the ingestion store.
 type AuditWriter struct {
-	pool *database.Pool
+	pool               *database.Pool
+	piiGapAlertEnqueue func(ctx context.Context, tx pgx.Tx, args jobs.PiiGapAlertArgs) (int64, error)
 }
 
 func NewAuditWriter(pool *database.Pool) *AuditWriter { return &AuditWriter{pool: pool} }
+
+// SetPiiGapAlertEnqueue attaches an optional non-blocking webhook alerter for
+// newly detected PII masking policy gaps during ingestion.
+func (a *AuditWriter) SetPiiGapAlertEnqueue(fn func(ctx context.Context, tx pgx.Tx, args jobs.PiiGapAlertArgs) (int64, error)) {
+	a.piiGapAlertEnqueue = fn
+}
 
 // AppendRunLog appends one entry to the run's execution log (best-effort).
 func (a *AuditWriter) AppendRunLog(ctx context.Context, runID, level, logger, message string, extra map[string]any) {
@@ -112,6 +121,26 @@ func (a *AuditWriter) ProcessEvent(ctx context.Context, resourceID string, paylo
 			if _, perr := catalog.ReconcileForEdges(ctx, tx, qt, qc); perr != nil {
 				return "", 0, 0, 0, 0, perr
 			}
+		}
+	}
+
+	// Reconcile PII masking policy gaps after ingestion/lineage updates.
+	if snowflake != nil || dbt != nil || queries != nil {
+		if gapRes, gerr := catalog.ReconcilePiiPolicyGaps(ctx, tx, nil); gerr == nil && len(gapRes.NewlyOpened) > 0 && a.piiGapAlertEnqueue != nil {
+			trigger := "ingestion"
+			switch {
+			case snowflake != nil:
+				trigger = "snowflake_ingest"
+			case dbt != nil:
+				trigger = "dbt_ingest"
+			case queries != nil:
+				trigger = "query_history_ingest"
+			}
+			_, _ = a.piiGapAlertEnqueue(ctx, tx, jobs.PiiGapAlertArgs{
+				RunID:   runID,
+				Trigger: trigger,
+				Gaps:    gapRes.NewlyOpened,
+			})
 		}
 	}
 

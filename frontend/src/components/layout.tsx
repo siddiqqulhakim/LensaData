@@ -13,6 +13,7 @@ import {
   PanelLeftOpen,
   Search,
   Settings,
+  ShieldAlert,
   Store,
   Sun,
   X,
@@ -40,6 +41,7 @@ const governItems = [
   { to: '/glossary', label: 'Glossary', icon: BookOpen, perms: NAV_PERMS.glossary },
   { to: '/tags', label: 'Tags', icon: Tags, perms: NAV_PERMS.tags },
   { to: '/approvals', label: 'Approvals', icon: GitPullRequest, perms: NAV_PERMS.approvals },
+  { to: '/compliance/pii-gaps', label: 'PII Gaps', icon: ShieldAlert, perms: NAV_PERMS.piiGaps },
 ]
 
 function navLinkClass(isActive: boolean): string {
@@ -78,6 +80,7 @@ export function AppShell() {
   const canSettings = hasAnyPermission(me, NAV_PERMS.settings)
   const showSettingsSection = canIngest || canSettings
   const canApprovals = hasAnyPermission(me, NAV_PERMS.approvals)
+  const canPiiGaps = hasAnyPermission(me, NAV_PERMS.piiGaps)
   const canSearch =
     hasAnyPermission(me, NAV_PERMS.marketplace) ||
     hasAnyPermission(me, NAV_PERMS.explore) ||
@@ -105,6 +108,15 @@ export function AppShell() {
     retry: false,
   })
   const actionableCount = approvalsCount.data?.total ?? 0
+  const piiGapsSummary = useQuery({
+    queryKey: ['pii-gaps-summary'],
+    queryFn: api.piiGapsSummary,
+    enabled: canPiiGaps,
+    staleTime: 30_000,
+    refetchInterval: 60_000,
+    retry: false,
+  })
+  const openPiiGapCount = piiGapsSummary.data?.open_total ?? 0
 
   return (
     <div className="flex h-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
@@ -174,6 +186,9 @@ export function AppShell() {
                   {!collapsed && <span className="flex-1">{item.label}</span>}
                   {!collapsed && item.to === '/approvals' && actionableCount > 0 && (
                     <span className="rounded-full bg-red-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{actionableCount}</span>
+                  )}
+                  {!collapsed && item.to === '/compliance/pii-gaps' && openPiiGapCount > 0 && (
+                    <span className="rounded-full bg-rose-600 px-1.5 py-0.5 text-[10px] font-semibold text-white">{openPiiGapCount}</span>
                   )}
                 </NavLink>
               ))}

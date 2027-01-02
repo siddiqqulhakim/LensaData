@@ -69,6 +69,7 @@ export const NAV_PERMS = {
   glossary: ['glossary:read', 'metadata:read'],
   tags: ['tags:read', 'metadata:read'],
   approvals: ['approvals:read', 'metadata:read'],
+  piiGaps: ['scorecard:read', 'catalog:security:read', 'metadata:read', 'admin:manage'],
   ingestion: ['services:read', 'services:manage', 'ingestion:read', 'ingestion:run', 'ingestion:dbt:upload', 'admin:manage'],
   settings: ['users:read', 'users:manage', 'roles:read', 'roles:manage', 'audit:read', 'diagnostics:run', 'system:nuke', 'admin:manage'],
   settingsUsers: ['users:read', 'users:manage', 'admin:manage'],

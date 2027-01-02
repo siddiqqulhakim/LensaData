@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Search } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import { AlertTriangle, Search } from 'lucide-react'
 import type { AssetSecurityDetail } from '@/api/client'
 import { Badge, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import { policyKindBadgeClass } from '@/lib/badges'
@@ -36,6 +37,36 @@ export function SecurityTab({ security }: { security: { isLoading: boolean; isEr
 
   return (
     <div className="space-y-4">
+      {(data.open_pii_gaps?.length ?? 0) > 0 && (
+        <div className="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <AlertTriangle className="h-4 w-4 text-rose-600 dark:text-rose-400" />
+              {data.open_pii_gaps?.length} unmasked PII column{(data.open_pii_gaps?.length ?? 0) === 1 ? '' : 's'} detected without an active Snowflake Masking Policy
+            </div>
+            <Link to="/compliance/pii-gaps" className="font-medium underline hover:text-rose-900 dark:hover:text-rose-100">
+              Open PII Compliance Radar
+            </Link>
+          </div>
+          <ul className="mt-2 list-disc space-y-1 pl-5">
+            {(data.open_pii_gaps ?? []).map((gap) => (
+              <li key={gap.id}>
+                <span className="font-mono font-semibold">{gap.column_name}</span>{' '}
+                <span className="uppercase">({gap.classification_code})</span> — {gap.classification_source === 'propagated' ? 'propagated' : 'manual'}
+                {gap.source_asset_fqn && (
+                  <>
+                    {' '}from{' '}
+                    <Link to={`/table/${encodeURIComponent(gap.source_asset_fqn)}/lineage`} className="font-mono underline">
+                      {gap.source_asset_fqn}
+                    </Link>
+                  </>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6">
         {kpi('Owner Role', data.snowflake_owner_role || '—')}
         {kpi('Secure Object', data.is_secure ? 'Yes' : 'No')}

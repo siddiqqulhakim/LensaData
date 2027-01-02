@@ -311,6 +311,24 @@ export const api = {
   governanceUsers: () => request<{ users: { id: string; email: string; display_name: string; is_active?: boolean }[] }>('/governance/users'),
   governanceScorecard: (domain?: string) =>
     request<GovernanceScorecard>(`/governance/scorecard${toQuery({ domain })}`),
+  piiGaps: (params: {
+    status?: string
+    domain_id?: string
+    service_id?: string
+    classification_source?: string
+    severity?: number
+    q?: string
+    limit?: number
+    offset?: number
+  } = {}) => request<PiiPolicyGapListResponse>(`/governance/pii-gaps${toQuery({ ...params })}`),
+  piiGapsSummary: () => request<PiiPolicyGapSummary>('/governance/pii-gaps/summary'),
+  scanPiiGaps: () =>
+    request<{ opened: number; reopened: number; resolved: number }>('/governance/pii-gaps/scan', { method: 'POST' }),
+  piiGapAction: (id: string, body: { action: 'acknowledge' | 'waive' | 'reopen'; reason?: string; waived_until?: string }) =>
+    request<{ id: string; status: string; waiver_reason?: string | null; waived_until?: string | null }>(`/governance/pii-gaps/${id}/action`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+    }),
   approvals: (p: { status?: string; domain?: string; mine?: boolean; actionable_only?: boolean; limit?: number; offset?: number } = {}) =>
     request<ApprovalList>(`/approvals${toQuery({ ...p })}`),
   approval: (id: string) => request<ApprovalDetail>(`/approvals/${id}`),
@@ -497,6 +515,9 @@ export type GlossaryTermList = Schema['GlossaryTermList']
 export type GlossaryTermDetail = Schema['GlossaryTermDetail']
 export type GlossaryTermPatch = Schema['GlossaryTermPatch']
 export type GovernanceScorecard = Schema['GovernanceScorecard']
+export type PiiPolicyGapItem = Schema['PiiPolicyGapItem']
+export type PiiPolicyGapListResponse = Schema['PiiPolicyGapListResponse']
+export type PiiPolicyGapSummary = Schema['PiiPolicyGapSummary']
 export type ApprovalList = Schema['ApprovalList']
 export type ApprovalDetail = Schema['ApprovalDetail']
 export type ApprovalStep = Schema['ApprovalStep']

@@ -74,7 +74,7 @@ func TestNukeAssetsTx_Rollback(t *testing.T) {
 		"asset_policies", "asset_grants", "asset_sample_data", "asset_sample_queries",
 		"documentation_items", "data_product_queries", "data_product_assets", "data_products",
 		"quality_assertions", "dq_current_score", "asset_profiles", "tag_assignments", "tags",
-		"classifications", "asset_classifications", "business_glossary_terms", "asset_glossary_links",
+		"classifications", "asset_classifications", "pii_policy_gaps", "business_glossary_terms", "asset_glossary_links",
 		"approval_requests", "approval_steps", "services", "ingestion_runs", "ingestion_run_logs",
 		"auth_oauth_states", "river_job", "domains",
 	} {
