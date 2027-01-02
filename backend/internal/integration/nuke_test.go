@@ -52,6 +52,12 @@ func TestNukeAssetsTx_Rollback(t *testing.T) {
 		VALUES ('test-nuke-state', 'test-nonce', 'test-verifier', '/', now() + interval '10 minutes')`); err != nil {
 		t.Fatalf("seed auth_oauth_states: %v", err)
 	}
+	if _, err := tx.Exec(ctx, `
+		INSERT INTO audit_logs (action, resource_type, resource_id, metadata)
+		VALUES ('test.nuke_preserve_audit', 'system', 'pre-nuke', '{}'::jsonb)`); err != nil {
+		t.Fatalf("seed audit_logs: %v", err)
+	}
+	preAuditCount := count(`SELECT count(*) FROM audit_logs`)
 
 	// Call the same function the handler uses, inside our rolled-back transaction.
 	actor, perr := uuid.Parse(adminID)
@@ -70,11 +76,19 @@ func TestNukeAssetsTx_Rollback(t *testing.T) {
 		"quality_assertions", "dq_current_score", "asset_profiles", "tag_assignments", "tags", "tag_groups",
 		"classifications", "asset_classifications", "business_glossary_terms", "asset_glossary_links",
 		"approval_requests", "approval_steps", "services", "ingestion_runs", "ingestion_run_logs",
-		"auth_oauth_states", "audit_logs", "river_job", "domains",
+		"auth_oauth_states", "river_job", "domains",
 	} {
 		if n := count(`SELECT count(*) FROM ` + table); n != 0 {
 			t.Fatalf("%s has %d rows after nuke, want 0", table, n)
 		}
+	}
+
+	// Audit logs must be preserved across nuke for accountability.
+	if n := count(`SELECT count(*) FROM audit_logs`); n != preAuditCount {
+		t.Fatalf("audit_logs count = %d after nuke, want %d (preserved)", n, preAuditCount)
+	}
+	if n := count(`SELECT count(*) FROM audit_logs WHERE action = 'test.nuke_preserve_audit'`); n != 1 {
+		t.Fatalf("seeded audit_log row missing after nuke")
 	}
 
 	// Admin bootstrap survives: actor user + admin role + global admin binding + permissions.
@@ -119,5 +133,11 @@ func TestNukeAssets_HTTPGuards(t *testing.T) {
 	}
 	if rec := env.do(http.MethodPost, "/api/v1/admin/nuke", map[string]any{"confirm": "nope"}, admin, nil); rec.Code != http.StatusUnprocessableEntity {
 		t.Fatalf("admin nuke wrong confirm: %d, want 422", rec.Code)
+	}
+
+	// Production environment disables /api/v1/admin/nuke by default (404 Not Found).
+	prodEnv := setupEnv(t, "production")
+	if rec := prodEnv.do(http.MethodPost, "/api/v1/admin/nuke", map[string]any{"confirm": "NUKE"}, admin, nil); rec.Code != http.StatusNotFound && rec.Code != http.StatusForbidden {
+		t.Fatalf("production nuke without opt-in: %d, want 404 or 403", rec.Code)
 	}
 }

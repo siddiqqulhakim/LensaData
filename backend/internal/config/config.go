@@ -21,6 +21,8 @@ type Config struct {
 	SecretsEncryptionKey  string
 	SessionTTL            time.Duration
 	CookieSecure          bool
+	TrustForwardedHost    bool
+	AllowAdminNuke        bool
 	IngestionServiceToken string
 	IngestionWorkerURL    string
 	UploadsDir            string
@@ -91,6 +93,12 @@ func Load() (*Config, error) {
 
 	secure := strings.ToLower(envOr("COOKIE_SECURE", "false"))
 	cfg.CookieSecure = secure == "true" || secure == "1"
+
+	trustFH := strings.ToLower(strings.TrimSpace(envOr("TRUST_PROXY_FORWARDED_HOST", "false")))
+	cfg.TrustForwardedHost = trustFH == "true" || trustFH == "1"
+
+	allowNuke := strings.ToLower(strings.TrimSpace(envOr("ALLOW_ADMIN_NUKE", "false")))
+	cfg.AllowAdminNuke = allowNuke == "true" || allowNuke == "1"
 
 	schedEnabled := strings.ToLower(envOr("SCHEDULER_ENABLED", "true"))
 	cfg.SchedulerEnabled = schedEnabled != "false" && schedEnabled != "0"
@@ -190,6 +198,19 @@ func (c *Config) LogLevelValue() slog.Level {
 // IsDev reports whether APP_ENV is strictly "development" (fail-closed).
 func (c *Config) IsDev() bool {
 	return c.AppEnv == "development"
+}
+
+// AdminNukeEnabled reports whether POST /api/v1/admin/nuke is enabled.
+// In production (APP_ENV=production), nuke is disabled by default and requires
+// explicit opt-in via ALLOW_ADMIN_NUKE=true.
+func (c *Config) AdminNukeEnabled() bool {
+	if c == nil {
+		return false
+	}
+	if strings.EqualFold(strings.TrimSpace(c.AppEnv), "production") {
+		return c.AllowAdminNuke
+	}
+	return true
 }
 
 // DevAuthEnabled reports whether local dev-mode login endpoints are active.

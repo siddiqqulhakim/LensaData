@@ -147,6 +147,11 @@ func (m *Middleware) UserFromRequest(r *http.Request) (*DBUser, error) {
 	return u, nil
 }
 
+// WithUser returns a derived context containing the given authenticated user.
+func WithUser(ctx context.Context, user *DBUser) context.Context {
+	return context.WithValue(ctx, userCtxKey, user)
+}
+
 // UserFromContext returns the authenticated user stored by Require.
 func UserFromContext(ctx context.Context) (*DBUser, bool) {
 	u, ok := ctx.Value(userCtxKey).(*DBUser)

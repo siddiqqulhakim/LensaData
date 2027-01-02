@@ -35,7 +35,9 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 			r.Get("/me", s.handleMe)
 			r.Post("/jobs/ping", s.requireAnyPermission(s.handlePingJob, "diagnostics:run", "ingestion:run", "admin:manage"))
 			r.Get("/admin/overview", s.requireAnyPermission(s.handleAdminOverview, "audit:read", "admin:manage"))
-			r.Post("/admin/nuke", s.requireAnyPermission(s.handleAdminNuke, "system:nuke", "admin:manage"))
+			if s.cfg != nil && s.cfg.AdminNukeEnabled() {
+				r.Post("/admin/nuke", s.requireAnyPermission(s.handleAdminNuke, "system:nuke", "admin:manage"))
+			}
 			r.Get("/admin/users", s.requireAnyPermission(s.handleAdminUsers, "users:read", "users:manage", "admin:manage"))
 			r.Post("/admin/users", s.requireAnyPermission(s.handleAdminUserCreate, "users:manage", "admin:manage"))
 			r.Patch("/admin/users/{id}", s.requireAnyPermission(s.handleAdminUserPatch, "users:manage", "admin:manage"))

@@ -50,47 +50,62 @@ func SecurityHeadersMiddleware(next http.Handler) http.Handler {
 
 // CSRFOriginMiddleware defends cookie-authenticated state-changing requests
 // against cross-site request forgery by validating Sec-Fetch-Site and Origin.
+// By default it compares Origin against r.Host and ignores untrusted
+// X-Forwarded-Host headers.
 func CSRFOriginMiddleware(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		switch r.Method {
-		case http.MethodGet, http.MethodHead, http.MethodOptions:
-			next.ServeHTTP(w, r)
-			return
-		}
-		// Service-token bearer requests are not browser cookie-authenticated.
-		if auth.BearerToken(r) != "" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		// Only enforce when a session cookie is present.
-		if c, err := r.Cookie(auth.CookieName); err != nil || c.Value == "" {
-			next.ServeHTTP(w, r)
-			return
-		}
-		if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" {
-			WriteError(w, r, http.StatusForbidden, "csrf_rejected", "Cross-site state-changing request rejected")
-			return
-		}
-		if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
-			if strings.EqualFold(origin, "null") {
-				WriteError(w, r, http.StatusForbidden, "csrf_rejected", "Invalid Origin header")
+	return CSRFOriginMiddlewareWithOptions(false)(next)
+}
+
+// CSRFOriginMiddlewareWithOptions returns the CSRF Origin/Sec-Fetch-Site
+// middleware. Only set trustForwardedHost=true when running behind a trusted
+// reverse proxy that strips and overwrites client-supplied X-Forwarded-Host.
+func CSRFOriginMiddlewareWithOptions(trustForwardedHost bool) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch r.Method {
+			case http.MethodGet, http.MethodHead, http.MethodOptions:
+				next.ServeHTTP(w, r)
 				return
 			}
-			u, err := url.Parse(origin)
-			expectedHost := strings.TrimSpace(r.Header.Get("X-Forwarded-Host"))
-			if expectedHost == "" {
-				expectedHost = r.Host
-			}
-			if idx := strings.Index(expectedHost, ","); idx >= 0 {
-				expectedHost = strings.TrimSpace(expectedHost[:idx])
-			}
-			if err != nil || u.Host == "" || !strings.EqualFold(u.Host, expectedHost) {
-				WriteError(w, r, http.StatusForbidden, "csrf_rejected", "Origin mismatch on state-changing request")
+			// Service-token bearer requests are not browser cookie-authenticated.
+			if auth.BearerToken(r) != "" {
+				next.ServeHTTP(w, r)
 				return
 			}
-		}
-		next.ServeHTTP(w, r)
-	})
+			// Only enforce when a session cookie is present.
+			if c, err := r.Cookie(auth.CookieName); err != nil || c.Value == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			if sfs := strings.ToLower(strings.TrimSpace(r.Header.Get("Sec-Fetch-Site"))); sfs == "cross-site" {
+				WriteError(w, r, http.StatusForbidden, "csrf_rejected", "Cross-site state-changing request rejected")
+				return
+			}
+			if origin := strings.TrimSpace(r.Header.Get("Origin")); origin != "" {
+				if strings.EqualFold(origin, "null") {
+					WriteError(w, r, http.StatusForbidden, "csrf_rejected", "Invalid Origin header")
+					return
+				}
+				u, err := url.Parse(origin)
+				expectedHost := r.Host
+				if trustForwardedHost {
+					if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
+						if idx := strings.Index(xfh, ","); idx >= 0 {
+							xfh = strings.TrimSpace(xfh[:idx])
+						}
+						if xfh != "" {
+							expectedHost = xfh
+						}
+					}
+				}
+				if err != nil || u.Host == "" || !strings.EqualFold(u.Host, expectedHost) {
+					WriteError(w, r, http.StatusForbidden, "csrf_rejected", "Origin mismatch on state-changing request")
+					return
+				}
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
 }
 
 // DefaultMaxBodyBytesMiddleware caps request body size for standard JSON routes,

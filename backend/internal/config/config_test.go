@@ -79,3 +79,24 @@ func TestValidateAuth_FailClosedAndFailFast(t *testing.T) {
 		}
 	}
 }
+
+func TestAdminNukeEnabled(t *testing.T) {
+	cases := []struct {
+		name  string
+		cfg   *Config
+		want  bool
+	}{
+		{"nil config fails closed", nil, false},
+		{"development enabled by default", &Config{AppEnv: "development"}, true},
+		{"production disabled by default", &Config{AppEnv: "production"}, false},
+		{"Production case-insensitive disabled by default", &Config{AppEnv: "Production"}, false},
+		{"production enabled when explicitly opted in", &Config{AppEnv: "production", AllowAdminNuke: true}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.cfg.AdminNukeEnabled(); got != tc.want {
+				t.Errorf("AdminNukeEnabled() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

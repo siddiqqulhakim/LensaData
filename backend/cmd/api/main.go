@@ -85,7 +85,7 @@ func main() {
 	r.Use(httpapi.SecurityHeadersMiddleware)
 	r.Use(httpapi.RecoverMiddleware(logger))
 	r.Use(httpapi.AccessLogMiddleware(logger))
-	r.Use(httpapi.CSRFOriginMiddleware)
+	r.Use(httpapi.CSRFOriginMiddlewareWithOptions(cfg.TrustForwardedHost))
 	r.Use(httpapi.DefaultMaxBodyBytesMiddleware(2 << 20))
 	r.Use(middleware.Compress(5))
 	server.Routes(r, authMW)

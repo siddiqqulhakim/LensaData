@@ -73,6 +73,8 @@ services:
       SECRETS_ENCRYPTION_KEY: ${SECRETS_ENCRYPTION_KEY:-}
       SESSION_TTL_HOURS: ${SESSION_TTL_HOURS:-24}
       COOKIE_SECURE: ${COOKIE_SECURE:-false}
+      TRUST_PROXY_FORWARDED_HOST: ${TRUST_PROXY_FORWARDED_HOST:-false}
+      ALLOW_ADMIN_NUKE: ${ALLOW_ADMIN_NUKE:-false}
       AUTH_MODE: ${AUTH_MODE:-}
       OIDC_PROVIDER_NAME: ${OIDC_PROVIDER_NAME:-Snowflake SSO}
       OIDC_ISSUER: ${OIDC_ISSUER:-}
@@ -184,6 +186,9 @@ services:
     depends_on:
       api:
         condition: service_healthy
+    environment:
+      NGINX_RESOLVER: ${NGINX_RESOLVER:-127.0.0.11}
+      API_UPSTREAM: ${API_UPSTREAM:-http://api:8080}
     ports:
       - "${APP_PORT:-3000}:8080"
 

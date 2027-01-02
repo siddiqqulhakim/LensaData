@@ -26,7 +26,9 @@ type nukeReq struct {
 //
 // Everything else is deleted: catalog assets/columns/lineage/quality/profiles,
 // tags/tag groups, classifications, glossary, approvals, services, ingestion
-// runs + logs, audit logs, river jobs, domains, and all other users/roles.
+// runs + logs, river jobs, domains, and all other users/roles. Historical
+// audit_logs are intentionally preserved for auditability (actor_user_id is
+// set to NULL via ON DELETE SET NULL for removed users).
 // Domains are removed; ingestion auto-creates the `default` fallback domain on
 // demand (see resolveDomainID).
 func NukeAssetsTx(ctx context.Context, tx pgx.Tx, actorID uuid.UUID) (map[string]int64, error) {
@@ -84,9 +86,6 @@ func NukeAssetsTx(ctx context.Context, tx pgx.Tx, actorID uuid.UUID) (map[string
 	if err := exec("services", `DELETE FROM services`); err != nil {
 		return nil, err
 	}
-	if err := exec("audit_logs", `DELETE FROM audit_logs`); err != nil {
-		return nil, err
-	}
 	if err := exec("river_job", `DELETE FROM river_job`); err != nil {
 		return nil, err
 	}
@@ -133,8 +132,14 @@ func NukeAssetsTx(ctx context.Context, tx pgx.Tx, actorID uuid.UUID) (map[string
 }
 
 // handleAdminNuke wipes operational + configuration data (keeping only the acting
-// admin's bootstrap). Requires admin:manage and a literal "NUKE" confirmation.
+// admin's bootstrap and historical audit logs). Disabled in production unless
+// ALLOW_ADMIN_NUKE=true. Requires system:nuke or admin:manage and a literal "NUKE"
+// confirmation.
 func (s *Server) handleAdminNuke(w http.ResponseWriter, r *http.Request) {
+	if s.cfg == nil || !s.cfg.AdminNukeEnabled() {
+		WriteError(w, r, http.StatusForbidden, "nuke_disabled", "Admin nuke is disabled in production unless ALLOW_ADMIN_NUKE=true")
+		return
+	}
 	user, ok := auth.UserFromContext(r.Context())
 	if !ok {
 		WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")

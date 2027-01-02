@@ -265,21 +265,6 @@ func (s *Server) writeMe(w http.ResponseWriter, r *http.Request, user *auth.DBUs
 
 // --- Admin (requires admin:manage) ---
 
-func (s *Server) requirePermission(perm string, next http.HandlerFunc) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		user, ok := auth.UserFromContext(r.Context())
-		if !ok {
-			WriteError(w, r, http.StatusUnauthorized, "unauthenticated", "A valid session is required")
-			return
-		}
-		if !authz.Can(user.Subject, perm, nil) {
-			WriteError(w, r, http.StatusForbidden, "forbidden", "Missing required permission: "+perm)
-			return
-		}
-		next(w, r)
-	}
-}
-
 type auditLogDTO struct {
 	ID           string          `json:"id"`
 	ActorUserID  *string         `json:"actor_user_id"`
@@ -294,14 +279,31 @@ func (s *Server) handleAdminOverview(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	users, err := s.pool.Queries.CountUsers(ctx)
 	if err != nil {
+		s.logger.Error("admin_overview_count_users_failed", "request_id", RequestIDFromContext(ctx), "error", err)
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load overview")
 		return
 	}
-	roles, _ := s.pool.Queries.CountRoles(ctx)
-	domains, _ := s.pool.Queries.CountDomains(ctx)
-	perms, _ := s.pool.Queries.CountPermissions(ctx)
+	roles, err := s.pool.Queries.CountRoles(ctx)
+	if err != nil {
+		s.logger.Error("admin_overview_count_roles_failed", "request_id", RequestIDFromContext(ctx), "error", err)
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load overview")
+		return
+	}
+	domains, err := s.pool.Queries.CountDomains(ctx)
+	if err != nil {
+		s.logger.Error("admin_overview_count_domains_failed", "request_id", RequestIDFromContext(ctx), "error", err)
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load overview")
+		return
+	}
+	perms, err := s.pool.Queries.CountPermissions(ctx)
+	if err != nil {
+		s.logger.Error("admin_overview_count_permissions_failed", "request_id", RequestIDFromContext(ctx), "error", err)
+		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load overview")
+		return
+	}
 	logs, err := s.pool.Queries.ListRecentAuditLogs(ctx, 10)
 	if err != nil {
+		s.logger.Error("admin_overview_audit_logs_failed", "request_id", RequestIDFromContext(ctx), "error", err)
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to load audit logs")
 		return
 	}

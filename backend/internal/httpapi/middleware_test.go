@@ -69,6 +69,45 @@ func TestCSRFOriginMiddleware(t *testing.T) {
 	if rec3.Code != http.StatusOK {
 		t.Fatalf("same-origin POST = %d, want 200", rec3.Code)
 	}
+
+	// Spoofed X-Forwarded-Host matching an attacker Origin must be rejected by default.
+	req4 := httptest.NewRequest(http.MethodPost, "http://lensadata.local/api/v1/admin/users", nil)
+	req4.Host = "lensadata.local"
+	req4.AddCookie(&http.Cookie{Name: auth.CookieName, Value: "signed-session"})
+	req4.Header.Set("Origin", "https://evil.example.com")
+	req4.Header.Set("X-Forwarded-Host", "evil.example.com")
+	rec4 := httptest.NewRecorder()
+	okHandler.ServeHTTP(rec4, req4)
+	if rec4.Code != http.StatusForbidden {
+		t.Fatalf("spoofed X-Forwarded-Host POST = %d, want 403", rec4.Code)
+	}
+
+	// Same-origin POST still passes when an untrusted X-Forwarded-Host is present.
+	req5 := httptest.NewRequest(http.MethodPost, "http://lensadata.local/api/v1/admin/users", nil)
+	req5.Host = "lensadata.local"
+	req5.AddCookie(&http.Cookie{Name: auth.CookieName, Value: "signed-session"})
+	req5.Header.Set("Origin", "http://lensadata.local")
+	req5.Header.Set("X-Forwarded-Host", "untrusted.example.com")
+	rec5 := httptest.NewRecorder()
+	okHandler.ServeHTTP(rec5, req5)
+	if rec5.Code != http.StatusOK {
+		t.Fatalf("same-origin POST with untrusted X-Forwarded-Host = %d, want 200", rec5.Code)
+	}
+
+	// Trusted-proxy mode honors X-Forwarded-Host when explicitly opted in.
+	trustedHandler := CSRFOriginMiddlewareWithOptions(true)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	req6 := httptest.NewRequest(http.MethodPost, "http://api:8080/api/v1/admin/users", nil)
+	req6.Host = "api:8080"
+	req6.AddCookie(&http.Cookie{Name: auth.CookieName, Value: "signed-session"})
+	req6.Header.Set("Origin", "https://catalog.example.com")
+	req6.Header.Set("X-Forwarded-Host", "catalog.example.com, internal.proxy")
+	rec6 := httptest.NewRecorder()
+	trustedHandler.ServeHTTP(rec6, req6)
+	if rec6.Code != http.StatusOK {
+		t.Fatalf("trusted-proxy X-Forwarded-Host POST = %d, want 200", rec6.Code)
+	}
 }
 
 func TestDefaultMaxBodyBytesMiddleware(t *testing.T) {
