@@ -101,7 +101,11 @@ function ProviderCodeTabs({ tabs }: { tabs: DocCodeTab[] }) {
             ))}
           </ol>
         )}
-        <CodePanel label={`${active.label} (.env)`} language={active.language} code={active.code} />
+        <CodePanel
+          label={active.language === 'env' ? `${active.label} (.env)` : active.label}
+          language={active.language}
+          code={active.code}
+        />
       </div>
     </div>
   )
@@ -214,7 +218,7 @@ export default function DocsPage() {
             <BookMarked className="h-6 w-6 text-emerald-600" /> Docs &amp; Tutorials
           </h1>
           <p className="text-sm text-slate-500">
-            Setup guides, SSO/OIDC runbooks, and governance workflows for LensaData.
+            Setup guides, SSO/OIDC runbooks, connectors, PII compliance, local vector AI, and operations playbooks.
           </p>
         </div>
       </div>
@@ -228,7 +232,7 @@ export default function DocsPage() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search tutorials (SSO, Keycloak, dbt…)"
+              placeholder="Search tutorials (SSO, Power BI, PII, Vector, Backup…)"
               aria-label="Search documentation"
               className="h-9 w-full rounded-md border border-slate-200 bg-white pl-9 pr-3 text-sm text-slate-900 placeholder:text-slate-400 focus:border-emerald-500 focus:outline-none dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100"
             />
