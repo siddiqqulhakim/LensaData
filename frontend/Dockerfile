@@ -14,7 +14,10 @@ FROM nginxinc/nginx-unprivileged:alpine AS runtime
 USER root
 RUN apk upgrade --no-cache
 USER 101
-COPY nginx.conf /etc/nginx/conf.d/default.conf
+ENV NGINX_RESOLVER=127.0.0.11 \
+    API_UPSTREAM=http://api:8080 \
+    NGINX_ENVSUBST_FILTER="^(NGINX_RESOLVER|API_UPSTREAM)$"
+COPY nginx.conf /etc/nginx/templates/default.conf.template
 COPY --from=builder /web/dist /usr/share/nginx/html
 EXPOSE 8080
 HEALTHCHECK --interval=10s --timeout=3s --retries=5 \
