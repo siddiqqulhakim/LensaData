@@ -87,24 +87,47 @@ func CSRFOriginMiddlewareWithOptions(trustForwardedHost bool) func(http.Handler)
 					return
 				}
 				u, err := url.Parse(origin)
-				expectedHost := r.Host
+				originHost := normalizeOriginHost(u)
+				expectedHost := normalizeHostDefaultPort(r.Host, u)
 				if trustForwardedHost {
 					if xfh := strings.TrimSpace(r.Header.Get("X-Forwarded-Host")); xfh != "" {
 						if idx := strings.Index(xfh, ","); idx >= 0 {
 							xfh = strings.TrimSpace(xfh[:idx])
 						}
 						if xfh != "" {
-							expectedHost = xfh
+							expectedHost = normalizeHostDefaultPort(xfh, u)
 						}
 					}
 				}
-				if err != nil || u.Host == "" || !strings.EqualFold(u.Host, expectedHost) {
+				if err != nil || originHost == "" || !strings.EqualFold(originHost, expectedHost) {
 					WriteError(w, r, http.StatusForbidden, "csrf_rejected", "Origin mismatch on state-changing request")
 					return
 				}
 			}
 			next.ServeHTTP(w, r)
 		})
+	}
+}
+
+func normalizeOriginHost(u *url.URL) string {
+	if u == nil || u.Host == "" {
+		return ""
+	}
+	return normalizeHostDefaultPort(u.Host, u)
+}
+
+func normalizeHostDefaultPort(host string, originURL *url.URL) string {
+	h := strings.TrimSpace(host)
+	if originURL == nil {
+		return h
+	}
+	switch strings.ToLower(originURL.Scheme) {
+	case "http":
+		return strings.TrimSuffix(h, ":80")
+	case "https":
+		return strings.TrimSuffix(h, ":443")
+	default:
+		return h
 	}
 }
 

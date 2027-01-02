@@ -108,6 +108,29 @@ func TestCSRFOriginMiddleware(t *testing.T) {
 	if rec6.Code != http.StatusOK {
 		t.Fatalf("trusted-proxy X-Forwarded-Host POST = %d, want 200", rec6.Code)
 	}
+
+	// Same-origin POST on non-default port (e.g. Docker Compose http://localhost:3000) passes when Host preserves port.
+	req7 := httptest.NewRequest(http.MethodPost, "http://localhost:3000/api/v1/services/test", nil)
+	req7.Host = "localhost:3000"
+	req7.AddCookie(&http.Cookie{Name: auth.CookieName, Value: "signed-session"})
+	req7.Header.Set("Origin", "http://localhost:3000")
+	req7.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec7 := httptest.NewRecorder()
+	okHandler.ServeHTTP(rec7, req7)
+	if rec7.Code != http.StatusOK {
+		t.Fatalf("same-origin localhost:3000 POST = %d, want 200", rec7.Code)
+	}
+
+	// Default HTTPS port :443 matches Host without explicit port.
+	req8 := httptest.NewRequest(http.MethodPost, "https://lensadata.local/api/v1/services/test", nil)
+	req8.Host = "lensadata.local"
+	req8.AddCookie(&http.Cookie{Name: auth.CookieName, Value: "signed-session"})
+	req8.Header.Set("Origin", "https://lensadata.local:443")
+	rec8 := httptest.NewRecorder()
+	okHandler.ServeHTTP(rec8, req8)
+	if rec8.Code != http.StatusOK {
+		t.Fatalf("same-origin https default port POST = %d, want 200", rec8.Code)
+	}
 }
 
 func TestDefaultMaxBodyBytesMiddleware(t *testing.T) {
