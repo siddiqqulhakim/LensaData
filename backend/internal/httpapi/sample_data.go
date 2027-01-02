@@ -190,12 +190,19 @@ func (s *Server) handleGetAssetSampleData(w http.ResponseWriter, r *http.Request
 	}
 
 	// Audit read without ever logging row values.
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "asset.sample_data_viewed", "catalog_asset", assetID.String(), map[string]any{
-		"fqn":               asset.AssetKey,
-		"has_sample_data":   dto.HasSampleData,
-		"row_count_sampled": dto.RowCountSampled,
-		"redacted_count":    len(dto.RedactedColumns),
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "asset.sample_data_viewed",
+		ResourceType: "catalog_asset",
+		ResourceID:   assetID.String(),
+		Metadata: map[string]any{
+			"asset_id":          assetID.String(),
+			"fqn":               asset.AssetKey,
+			"has_sample_data":   dto.HasSampleData,
+			"row_count_sampled": dto.RowCountSampled,
+			"redacted_count":    len(dto.RedactedColumns),
+		},
+	})
 	WriteJSON(w, http.StatusOK, dto)
 }
 
@@ -332,11 +339,18 @@ func (s *Server) handleCreateAssetSampleQuery(w http.ResponseWriter, r *http.Req
 		return
 	}
 	qid := uuid.UUID(created.ID.Bytes).String()
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "asset.sample_query_created", "asset_sample_query", qid, map[string]any{
-		"asset_id":  uuid.UUID(asset.ID.Bytes).String(),
-		"title":     title,
-		"is_public": req.IsPublic,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "asset.sample_query_created",
+		ResourceType: "asset_sample_query",
+		ResourceID:   qid,
+		After:        map[string]any{"title": title, "is_public": req.IsPublic},
+		Metadata: map[string]any{
+			"asset_id":  uuid.UUID(asset.ID.Bytes).String(),
+			"title":     title,
+			"is_public": req.IsPublic,
+		},
+	})
 	name := user.DisplayName
 	WriteJSON(w, http.StatusCreated, sampleQueryDTO{
 		ID:            qid,
@@ -425,11 +439,18 @@ func (s *Server) handlePatchAssetSampleQuery(w http.ResponseWriter, r *http.Requ
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update sample query")
 		return
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "asset.sample_query_updated", "asset_sample_query", qid.String(), map[string]any{
-		"asset_id":  uuid.UUID(asset.ID.Bytes).String(),
-		"title":     title,
-		"is_public": isPublic,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "asset.sample_query_updated",
+		ResourceType: "asset_sample_query",
+		ResourceID:   qid.String(),
+		After:        map[string]any{"title": title, "is_public": isPublic},
+		Metadata: map[string]any{
+			"asset_id":  uuid.UUID(asset.ID.Bytes).String(),
+			"title":     title,
+			"is_public": isPublic,
+		},
+	})
 	var avgMs *int
 	if updated.AvgDurationMs.Valid {
 		v := int(updated.AvgDurationMs.Int32)
@@ -476,8 +497,14 @@ func (s *Server) handleDeleteAssetSampleQuery(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, http.StatusNotFound, "not_found", "Sample query not found")
 		return
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "asset.sample_query_deleted", "asset_sample_query", qid.String(), map[string]any{
-		"asset_id": uuid.UUID(asset.ID.Bytes).String(),
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "asset.sample_query_deleted",
+		ResourceType: "asset_sample_query",
+		ResourceID:   qid.String(),
+		Metadata: map[string]any{
+			"asset_id": uuid.UUID(asset.ID.Bytes).String(),
+		},
+	})
 	w.WriteHeader(http.StatusNoContent)
 }

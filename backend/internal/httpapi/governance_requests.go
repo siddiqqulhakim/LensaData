@@ -177,7 +177,13 @@ func (s *Server) handleAssetGovernanceRequest(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create approval request")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "governance."+reqType+".requested", "catalog_asset", assetID.String(), map[string]any{"request_id": uuid.UUID(reqRow.ID.Bytes).String()}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "governance." + reqType + ".requested",
+		ResourceType: "catalog_asset",
+		ResourceID:   assetID.String(),
+		Metadata:     map[string]any{"asset_id": assetID.String(), "request_id": uuid.UUID(reqRow.ID.Bytes).String()},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return

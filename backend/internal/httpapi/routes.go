@@ -35,6 +35,9 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 			r.Get("/me", s.handleMe)
 			r.Post("/jobs/ping", s.requireAnyPermission(s.handlePingJob, "diagnostics:run", "ingestion:run", "admin:manage"))
 			r.Get("/admin/overview", s.requireAnyPermission(s.handleAdminOverview, "audit:read", "admin:manage"))
+			r.Get("/audit-logs", s.requireAnyPermission(s.handleListAuditLogs, "audit:read", "admin:manage"))
+			r.Get("/audit-logs/facets", s.requireAnyPermission(s.handleAuditLogFacets, "audit:read", "admin:manage"))
+			r.Get("/audit-logs/export", s.requireAnyPermission(s.handleExportAuditLogs, "audit:read", "admin:manage"))
 			if s.cfg != nil && s.cfg.AdminNukeEnabled() {
 				r.Post("/admin/nuke", s.requireAnyPermission(s.handleAdminNuke, "system:nuke", "admin:manage"))
 			}
@@ -76,6 +79,7 @@ func (s *Server) Routes(r chi.Router, authMW *auth.Middleware) {
 			r.Post("/approvals/{id}/cancel", s.handleApprovalCancel)
 			r.Get("/catalog/assets/{id}/impact", s.handleAssetImpact)
 			r.Post("/catalog/assets/{id}/edits", s.handleAssetEdits)
+			r.Get("/catalog/assets/{id}/history", s.handleAssetAuditHistory)
 			r.Get("/quality/assertions", s.handleQualityAssertions)
 			r.Post("/quality/assertions", s.handleQualityAssertionCreate)
 			r.Get("/quality/summary", s.handleQualitySummary)

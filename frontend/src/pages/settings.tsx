@@ -6,36 +6,14 @@ import { api, ApiError } from '@/api/client'
 import { NAV_PERMS, useAuth, useHasAnyPermission } from '@/hooks/auth'
 import { Badge, Button, Card, CardContent, CardHeader, CardTitle, Input } from '@/components/ui'
 import Modal from '@/components/modal'
+import { AuditLogsTab } from '@/components/settings/audit-logs-tab'
 import { RolesPermissionsTab } from '@/components/settings/roles-permissions-tab'
 import SettingsUsersPage from '@/pages/settings-users'
 import { domainBadgeClass, statusBadgeClass } from '@/lib/badges'
-import { formatDateTime } from '@/lib/utils'
 import { useToast } from '@/hooks/use-toast'
 import { ForbiddenPage } from '@/pages/errors'
 
 type SettingsTab = 'overview' | 'users' | 'rbac' | 'audit' | 'diagnostics' | 'application'
-
-const AUDIT_BADGE: Record<string, string> = {
-  auth: 'bg-sky-50 text-sky-700 border-sky-200 dark:bg-sky-950/40 dark:text-sky-300 dark:border-sky-800',
-  ingestion: 'bg-violet-50 text-violet-700 border-violet-200 dark:bg-violet-950/40 dark:text-violet-300 dark:border-violet-800',
-  governance: 'bg-amber-50 text-amber-700 border-amber-200 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800',
-  admin: 'bg-emerald-50 text-emerald-700 border-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800',
-}
-
-function auditCategory(action: string): keyof typeof AUDIT_BADGE {
-  if (action.startsWith('auth.')) return 'auth'
-  if (action.startsWith('ingestion.') || action.startsWith('job.')) return 'ingestion'
-  if (
-    action.startsWith('glossary.') ||
-    action.startsWith('governance.') ||
-    action.startsWith('approval.') ||
-    action.startsWith('classification.') ||
-    action.startsWith('asset.') ||
-    action.startsWith('quality.') ||
-    action.startsWith('user.')
-  ) return 'governance'
-  return 'admin'
-}
 
 export default function SettingsPage() {
   const canUsers = useHasAnyPermission(NAV_PERMS.settingsUsers)
@@ -218,34 +196,7 @@ export default function SettingsPage() {
         />
       )}
 
-      {activeTab === 'audit' && (
-        <Card>
-          <CardHeader><CardTitle className="text-base">Recent audit logs</CardTitle></CardHeader>
-          <CardContent className="p-0">
-            <div className="divide-y divide-slate-100 px-6 dark:divide-slate-800">
-              {overview.isLoading && <p className="py-6 text-sm text-slate-500">Loading audit logs…</p>}
-              {!overview.isLoading && (overview.data?.recent_audit_logs.length ?? 0) === 0 && (
-                <p className="py-6 text-sm text-slate-500">No audit logs yet.</p>
-              )}
-              {(overview.data?.recent_audit_logs ?? []).map((l) => {
-                const cat = auditCategory(l.action)
-                return (
-                  <div key={l.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
-                    <div className="flex min-w-0 items-center gap-2">
-                      <Badge variant="palette" className={`${AUDIT_BADGE[cat]} shrink-0`}>{cat}</Badge>
-                      <span className="truncate font-mono text-xs">{l.action}</span>
-                    </div>
-                    <div className="flex items-center gap-2 text-[11px] text-slate-500">
-                      <span className="truncate">{l.resource_type}{l.resource_id ? ` · ${l.resource_id}` : ''}</span>
-                      <span>{formatDateTime(l.created_at)}</span>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
-          </CardContent>
-        </Card>
-      )}
+      {activeTab === 'audit' && <AuditLogsTab />}
 
       {activeTab === 'diagnostics' && (
         <div className="space-y-5">

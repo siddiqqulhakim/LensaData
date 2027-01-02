@@ -231,9 +231,15 @@ func (s *Server) handleDbtUpload(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to enqueue ingestion job")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "ingestion.dbt.uploaded", "ingestion_run", runID, map[string]any{
-		"job_id": jobID, "platform": platform, "service_name": serviceName, "service_id": serviceIDRaw, "files_bytes": total,
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "ingestion.dbt.uploaded",
+		ResourceType: "ingestion_run",
+		ResourceID:   runID,
+		Metadata: map[string]any{
+			"job_id": jobID, "platform": platform, "service_name": serviceName, "service_id": serviceIDRaw, "files_bytes": total,
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		_ = os.RemoveAll(dir)
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")

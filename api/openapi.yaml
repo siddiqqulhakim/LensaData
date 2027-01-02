@@ -225,6 +225,74 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ErrorEnvelope'
+  /audit-logs:
+    get:
+      tags: [Admin]
+      summary: Query filterable, paginated audit logs
+      description: Requires permission `audit:read` or `admin:manage`.
+      parameters:
+        - name: actor_email
+          in: query
+          schema: { type: string }
+        - name: actor_user_id
+          in: query
+          schema: { type: string, format: uuid }
+        - name: action
+          in: query
+          schema: { type: string }
+        - name: resource_type
+          in: query
+          schema: { type: string }
+        - name: resource_id
+          in: query
+          schema: { type: string }
+        - name: status
+          in: query
+          schema: { type: string, enum: [success, denied, failed] }
+        - name: from
+          in: query
+          schema: { type: string }
+        - name: to
+          in: query
+          schema: { type: string }
+        - name: q
+          in: query
+          schema: { type: string }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 50, maximum: 200 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        '200':
+          description: Paginated audit log entries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogListResponse'
+  /audit-logs/facets:
+    get:
+      tags: [Admin]
+      summary: Distinct actions, resource types, and statuses for Audit Log filters
+      responses:
+        '200':
+          description: Audit log facets
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuditLogFacetsResponse'
+  /audit-logs/export:
+    get:
+      tags: [Admin]
+      summary: Export filtered audit logs as CSV or JSON (max 10,000 rows)
+      parameters:
+        - name: format
+          in: query
+          schema: { type: string, enum: [csv, json], default: csv }
+      responses:
+        '200':
+          description: Exported audit log file
   /admin/overview:
     get:
       tags: [Admin]
@@ -1228,6 +1296,28 @@ paths:
         '401': { $ref: '#/components/responses/Unauthorized' }
         '403': { $ref: '#/components/responses/Forbidden' }
         '404': { description: Not found, content: { application/json: { schema: { $ref: '#/components/schemas/ErrorEnvelope' } } } }
+  /catalog/assets/{id}/history:
+    get:
+      tags: [Catalog]
+      summary: Asset-scoped audit history timeline
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema: { type: string, format: uuid }
+        - name: limit
+          in: query
+          schema: { type: integer, default: 30, maximum: 100 }
+        - name: offset
+          in: query
+          schema: { type: integer, default: 0 }
+      responses:
+        '200':
+          description: Asset audit history
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssetAuditHistoryResponse'
   /catalog/assets/{id}/edits:
     post:
       tags: [Catalog]
@@ -2654,7 +2744,7 @@ components:
             $ref: '#/components/schemas/DomainPermission'
     AuditLog:
       type: object
-      required: [id, action, resource_type, created_at]
+      required: [id, action, resource_type, status, created_at]
       properties:
         id:
           type: string
@@ -2663,6 +2753,12 @@ components:
           type: string
           format: uuid
           nullable: true
+        actor_email:
+          type: string
+          nullable: true
+        actor_display_name:
+          type: string
+          nullable: true
         action:
           type: string
         resource_type:
@@ -2670,12 +2766,80 @@ components:
         resource_id:
           type: string
           nullable: true
+        status:
+          type: string
+          enum: [success, denied, failed]
         metadata:
           type: object
           additionalProperties: true
+        before_state:
+          type: object
+          additionalProperties: true
+          nullable: true
+        after_state:
+          type: object
+          additionalProperties: true
+          nullable: true
+        diff:
+          type: object
+          additionalProperties: true
+          nullable: true
+        request_id:
+          type: string
+          nullable: true
+        ip_address:
+          type: string
+          nullable: true
+        user_agent:
+          type: string
+          nullable: true
         created_at:
           type: string
           format: date-time
+    AuditLogListResponse:
+      type: object
+      required: [items, total, limit, offset]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLog'
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
+    AuditLogFacetsResponse:
+      type: object
+      required: [actions, resource_types, statuses]
+      properties:
+        actions:
+          type: array
+          items: { type: string }
+        resource_types:
+          type: array
+          items: { type: string }
+        statuses:
+          type: array
+          items: { type: string }
+    AssetAuditHistoryResponse:
+      type: object
+      required: [asset_id, items, total, limit, offset]
+      properties:
+        asset_id:
+          type: string
+          format: uuid
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/AuditLog'
+        total:
+          type: integer
+        limit:
+          type: integer
+        offset:
+          type: integer
     AdminOverview:
       type: object
       required: [environment, users_count, roles_count, domains_count, permissions_count, recent_audit_logs]

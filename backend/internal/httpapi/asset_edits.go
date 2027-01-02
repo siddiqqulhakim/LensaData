@@ -177,6 +177,14 @@ func (s *Server) handleAssetEdits(w http.ResponseWriter, r *http.Request) {
 	}
 	direct := isGlobalAdmin(user) || hasRoleInDomain(user, "data_owner", domUUID)
 	if direct {
+		beforeSnap := map[string]any{
+			"description":          asset.Description,
+			"owner_user_id":        uuidPtrFromPg(asset.OwnerUserID),
+			"steward_user_id":      uuidPtrFromPg(asset.StewardUserID),
+			"tier":                 nullableText(asset.Tier),
+			"certification_status": asset.CertificationStatus,
+			"edit_version":         int(asset.EditVersion),
+		}
 		if err := s.applyAssetEditBatch(ctx, tx, q, asset, req, user.ID); err != nil {
 			if errors.Is(err, errConflict) {
 				WriteError(w, r, http.StatusConflict, "conflict", "Asset was modified concurrently")
@@ -186,7 +194,35 @@ func (s *Server) handleAssetEdits(w http.ResponseWriter, r *http.Request) {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to apply edit")
 			return
 		}
-		_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "asset.direct_edit", "catalog_asset", assetID.String(), map[string]any{"reason": req.Reason, "edit_version": int(asset.EditVersion) + 1}))
+		afterSnap := map[string]any{
+			"description":          asset.Description,
+			"owner_user_id":        uuidPtrFromPg(asset.OwnerUserID),
+			"steward_user_id":      uuidPtrFromPg(asset.StewardUserID),
+			"tier":                 nullableText(asset.Tier),
+			"certification_status": asset.CertificationStatus,
+			"edit_version":         int(asset.EditVersion) + 1,
+		}
+		if updatedAsset, uerr := q.GetCatalogAssetEditVersion(ctx, pgUUID(assetID)); uerr == nil {
+			afterSnap["description"] = updatedAsset.Description
+			afterSnap["owner_user_id"] = uuidPtrFromPg(updatedAsset.OwnerUserID)
+			afterSnap["steward_user_id"] = uuidPtrFromPg(updatedAsset.StewardUserID)
+			afterSnap["tier"] = nullableText(updatedAsset.Tier)
+			afterSnap["certification_status"] = updatedAsset.CertificationStatus
+			afterSnap["edit_version"] = int(updatedAsset.EditVersion)
+		}
+		_ = RecordAudit(ctx, tx, AuditEntry{
+			Actor:        user,
+			Action:       "asset.direct_edit",
+			ResourceType: "catalog_asset",
+			ResourceID:   assetID.String(),
+			Before:       beforeSnap,
+			After:        afterSnap,
+			Metadata: map[string]any{
+				"asset_id":     assetID.String(),
+				"reason":       req.Reason,
+				"edit_version": int(asset.EditVersion) + 1,
+			},
+		})
 		if err := tx.Commit(ctx); err != nil {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 			return
@@ -210,7 +246,18 @@ func (s *Server) handleAssetEdits(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create approval request")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "asset.metadata_edit.requested", "catalog_asset", assetID.String(), map[string]any{"request_id": uuidString(areq.ID), "reason": req.Reason}))
+	_ = RecordAudit(ctx, tx, AuditEntry{
+		Actor:        user,
+		Action:       "asset.metadata_edit.requested",
+		ResourceType: "catalog_asset",
+		ResourceID:   assetID.String(),
+		After:        req,
+		Metadata: map[string]any{
+			"asset_id":            assetID.String(),
+			"approval_request_id": uuidString(areq.ID),
+			"reason":              req.Reason,
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return

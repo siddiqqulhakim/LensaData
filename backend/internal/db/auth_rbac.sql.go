@@ -147,7 +147,8 @@ func (q *Queries) GetUserByID(ctx context.Context, id pgtype.UUID) (User, error)
 const insertAuditLog = `-- name: InsertAuditLog :one
 INSERT INTO audit_logs (actor_user_id, action, resource_type, resource_id, metadata)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, actor_user_id, action, resource_type, resource_id, metadata, created_at
+RETURNING id, actor_user_id, action, resource_type, resource_id, metadata, created_at,
+          actor_email, actor_display_name, before_state, after_state, diff, request_id, ip_address, user_agent, status
 `
 
 type InsertAuditLogParams struct {
@@ -175,6 +176,15 @@ func (q *Queries) InsertAuditLog(ctx context.Context, arg InsertAuditLogParams) 
 		&i.ResourceID,
 		&i.Metadata,
 		&i.CreatedAt,
+		&i.ActorEmail,
+		&i.ActorDisplayName,
+		&i.BeforeState,
+		&i.AfterState,
+		&i.Diff,
+		&i.RequestID,
+		&i.IpAddress,
+		&i.UserAgent,
+		&i.Status,
 	)
 	return i, err
 }
@@ -286,9 +296,10 @@ func (q *Queries) ListPermissions(ctx context.Context) ([]Permission, error) {
 }
 
 const listRecentAuditLogs = `-- name: ListRecentAuditLogs :many
-SELECT id, actor_user_id, action, resource_type, resource_id, metadata, created_at
+SELECT id, actor_user_id, action, resource_type, resource_id, metadata, created_at,
+       actor_email, actor_display_name, before_state, after_state, diff, request_id, ip_address, user_agent, status
 FROM audit_logs
-ORDER BY created_at DESC
+ORDER BY created_at DESC, id DESC
 LIMIT $1
 `
 
@@ -309,6 +320,15 @@ func (q *Queries) ListRecentAuditLogs(ctx context.Context, limit int32) ([]Audit
 			&i.ResourceID,
 			&i.Metadata,
 			&i.CreatedAt,
+			&i.ActorEmail,
+			&i.ActorDisplayName,
+			&i.BeforeState,
+			&i.AfterState,
+			&i.Diff,
+			&i.RequestID,
+			&i.IpAddress,
+			&i.UserAgent,
+			&i.Status,
 		); err != nil {
 			return nil, err
 		}

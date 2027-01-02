@@ -3,6 +3,10 @@ import type { components } from './schema'
 export type Schema = components['schemas']
 export type MeResponse = Schema['MeResponse']
 export type AdminOverview = Schema['AdminOverview']
+export type AuditLogEntry = Schema['AuditLog']
+export type AuditLogListResponse = Schema['AuditLogListResponse']
+export type AuditLogFacetsResponse = Schema['AuditLogFacetsResponse']
+export type AssetAuditHistoryResponse = Schema['AssetAuditHistoryResponse']
 export type AdminUser = Schema['AdminUser']
 export type AdminRole = Schema['AdminRole']
 export type AdminPermission = Schema['AdminPermission']
@@ -181,6 +185,20 @@ interface MarketplaceListParams {
   page_size?: number
 }
 
+interface AuditLogParams {
+  actor_email?: string
+  actor_user_id?: string
+  action?: string
+  resource_type?: string
+  resource_id?: string
+  status?: string
+  from?: string
+  to?: string
+  q?: string
+  limit?: number
+  offset?: number
+}
+
 interface AdminUsersParams {
   q?: string
   role?: string
@@ -215,6 +233,13 @@ export const api = {
     return res ?? { ok: true }
   },
   adminOverview: () => request<AdminOverview>('/admin/overview'),
+  auditLogs: (params: AuditLogParams = {}) =>
+    request<AuditLogListResponse>(`/audit-logs${toQuery({ ...params })}`),
+  auditLogFacets: () => request<AuditLogFacetsResponse>('/audit-logs/facets'),
+  auditLogExportUrl: (params: Omit<AuditLogParams, 'limit' | 'offset'> & { format?: 'csv' | 'json' } = {}) =>
+    `/api/v1/audit-logs/export${toQuery({ ...params })}`,
+  catalogAssetHistory: (id: string, limit = 30, offset = 0) =>
+    request<AssetAuditHistoryResponse>(`/catalog/assets/${id}/history${toQuery({ limit, offset })}`),
   adminNuke: (confirm: string) =>
     request<{ ok: boolean; deleted: Record<string, number>; kept: Record<string, unknown> }>('/admin/nuke', {
       method: 'POST',

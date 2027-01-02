@@ -70,10 +70,12 @@ SELECT count(*) FROM permissions;
 -- name: InsertAuditLog :one
 INSERT INTO audit_logs (actor_user_id, action, resource_type, resource_id, metadata)
 VALUES ($1, $2, $3, $4, $5)
-RETURNING id, actor_user_id, action, resource_type, resource_id, metadata, created_at;
+RETURNING id, actor_user_id, action, resource_type, resource_id, metadata, created_at,
+          actor_email, actor_display_name, before_state, after_state, diff, request_id, ip_address, user_agent, status;
 
 -- name: ListRecentAuditLogs :many
-SELECT id, actor_user_id, action, resource_type, resource_id, metadata, created_at
+SELECT id, actor_user_id, action, resource_type, resource_id, metadata, created_at,
+       actor_email, actor_display_name, before_state, after_state, diff, request_id, ip_address, user_agent, status
 FROM audit_logs
-ORDER BY created_at DESC
+ORDER BY created_at DESC, id DESC
 LIMIT $1;

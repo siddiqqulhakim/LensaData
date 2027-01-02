@@ -123,7 +123,14 @@ func (s *Server) handleAdminDomainCreate(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create domain")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "domain.created", "domain", uuidString(id), map[string]any{"slug": req.Slug, "name": req.Name}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "domain.created",
+		ResourceType: "domain",
+		ResourceID:   uuidString(id),
+		After:        map[string]any{"slug": req.Slug, "name": req.Name},
+		Metadata:     map[string]any{"slug": req.Slug, "name": req.Name},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -223,7 +230,15 @@ func (s *Server) handleAdminDomainPatch(w http.ResponseWriter, r *http.Request) 
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update domain")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "domain.updated", "domain", domainID.String(), map[string]any{"slug": cur.Slug, "is_active": active}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "domain.updated",
+		ResourceType: "domain",
+		ResourceID:   domainID.String(),
+		Before:       map[string]any{"slug": cur.Slug, "name": cur.Name, "description": cur.Description, "is_active": cur.IsActive},
+		After:        map[string]any{"slug": cur.Slug, "name": name, "description": desc, "is_active": active},
+		Metadata:     map[string]any{"slug": cur.Slug, "is_active": active},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -278,7 +293,14 @@ func (s *Server) handleAdminDomainDelete(w http.ResponseWriter, r *http.Request)
 		WriteError(w, r, http.StatusNotFound, "not_found", "Domain not found")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "domain.deleted", "domain", domainID.String(), map[string]any{"slug": cur.Slug}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "domain.deleted",
+		ResourceType: "domain",
+		ResourceID:   domainID.String(),
+		Before:       map[string]any{"slug": cur.Slug, "name": cur.Name, "is_active": cur.IsActive},
+		Metadata:     map[string]any{"slug": cur.Slug},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -356,9 +378,18 @@ func (s *Server) handleAdminBindingCreate(w http.ResponseWriter, r *http.Request
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create binding")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "role_binding.created", "user_role_binding", uuidString(row.ID), map[string]any{
-		"user_id": userID.String(), "role_name": role.Name, "domain_id": uuidPtrFromPg(domPg),
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "role_binding.created",
+		ResourceType: "user_role_binding",
+		ResourceID:   uuidString(row.ID),
+		After: map[string]any{
+			"user_id": userID.String(), "role_name": role.Name, "domain_id": uuidPtrFromPg(domPg),
+		},
+		Metadata: map[string]any{
+			"user_id": userID.String(), "role_name": role.Name, "domain_id": uuidPtrFromPg(domPg),
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -418,9 +449,18 @@ func (s *Server) handleAdminBindingDelete(w http.ResponseWriter, r *http.Request
 		WriteError(w, r, http.StatusNotFound, "not_found", "Binding not found")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "role_binding.deleted", "user_role_binding", bindingID.String(), map[string]any{
-		"user_id": uuidString(b.UserID), "role_name": b.RoleName, "domain_slug": nullableText(b.DomainSlug),
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "role_binding.deleted",
+		ResourceType: "user_role_binding",
+		ResourceID:   bindingID.String(),
+		Before: map[string]any{
+			"user_id": uuidString(b.UserID), "role_name": b.RoleName, "domain_slug": nullableText(b.DomainSlug),
+		},
+		Metadata: map[string]any{
+			"user_id": uuidString(b.UserID), "role_name": b.RoleName, "domain_slug": nullableText(b.DomainSlug),
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return

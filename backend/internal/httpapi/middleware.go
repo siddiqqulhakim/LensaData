@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -16,9 +17,14 @@ import (
 
 type reqIDKey string
 
-const requestIDKey reqIDKey = "request_id"
+const (
+	requestIDKey reqIDKey = "request_id"
+	clientIPKey  reqIDKey = "client_ip"
+	userAgentKey reqIDKey = "user_agent"
+)
 
-// RequestIDMiddleware ensures X-Request-ID is set and stored in context.
+// RequestIDMiddleware ensures X-Request-ID is set and stores request metadata
+// (request_id, client_ip, user_agent) in context for structured logging and audit logs.
 func RequestIDMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		id := r.Header.Get("X-Request-ID")
@@ -27,8 +33,33 @@ func RequestIDMiddleware(next http.Handler) http.Handler {
 		}
 		w.Header().Set("X-Request-ID", id)
 		ctx := context.WithValue(r.Context(), requestIDKey, id)
+		ctx = context.WithValue(ctx, clientIPKey, extractClientIP(r))
+		ua := strings.TrimSpace(r.UserAgent())
+		if len(ua) > 512 {
+			ua = ua[:512]
+		}
+		ctx = context.WithValue(ctx, userAgentKey, ua)
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
+}
+
+func extractClientIP(r *http.Request) string {
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		if idx := strings.Index(xff, ","); idx >= 0 {
+			xff = strings.TrimSpace(xff[:idx])
+		}
+		if xff != "" {
+			return xff
+		}
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		return xri
+	}
+	host, _, err := net.SplitHostPort(strings.TrimSpace(r.RemoteAddr))
+	if err == nil && host != "" {
+		return host
+	}
+	return strings.TrimSpace(r.RemoteAddr)
 }
 
 // SecurityHeadersMiddleware adds baseline HTTP security headers on all API responses.
@@ -157,6 +188,22 @@ func isLargeUploadRoute(p string) bool {
 // RequestIDFromContext returns the request id.
 func RequestIDFromContext(ctx context.Context) string {
 	if v, ok := ctx.Value(requestIDKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// ClientIPFromContext returns the client IP captured by RequestIDMiddleware.
+func ClientIPFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(clientIPKey).(string); ok {
+		return v
+	}
+	return ""
+}
+
+// UserAgentFromContext returns the User-Agent captured by RequestIDMiddleware.
+func UserAgentFromContext(ctx context.Context) string {
+	if v, ok := ctx.Value(userAgentKey).(string); ok {
 		return v
 	}
 	return ""

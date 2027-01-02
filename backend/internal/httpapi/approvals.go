@@ -555,7 +555,21 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 		if areq.RequestType == "glossary_create" && areq.TargetID.Valid {
 			_, _ = q.SetGlossaryTermStatus(ctx, sqlcdb.SetGlossaryTermStatusParams{Status: "draft", ID: areq.TargetID})
 		}
-		_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "approval.rejected", "approval_request", id.String(), map[string]any{"step": stepOrder, "comment": req.Comment}))
+		_ = recordAuditQ(ctx, q, AuditEntry{
+			Actor:        user,
+			Action:       "approval.rejected",
+			ResourceType: "approval_request",
+			ResourceID:   id.String(),
+			Before:       map[string]any{"status": areq.Status},
+			After:        map[string]any{"status": "rejected"},
+			Metadata: map[string]any{
+				"step":         stepOrder,
+				"comment":      req.Comment,
+				"request_type": areq.RequestType,
+				"target_type":  areq.TargetType,
+				"target_id":    uuidString(areq.TargetID),
+			},
+		})
 		if err := tx.Commit(ctx); err != nil {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 			return
@@ -572,7 +586,20 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update request")
 			return
 		}
-		_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "approval.step1.approved", "approval_request", id.String(), map[string]any{"step": 1}))
+		_ = recordAuditQ(ctx, q, AuditEntry{
+			Actor:        user,
+			Action:       "approval.step1.approved",
+			ResourceType: "approval_request",
+			ResourceID:   id.String(),
+			Before:       map[string]any{"status": areq.Status},
+			After:        map[string]any{"status": "pending_owner"},
+			Metadata: map[string]any{
+				"step":         1,
+				"request_type": areq.RequestType,
+				"target_type":  areq.TargetType,
+				"target_id":    uuidString(areq.TargetID),
+			},
+		})
 		if err := tx.Commit(ctx); err != nil {
 			WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 			return
@@ -597,7 +624,20 @@ func (s *Server) handleApprovalDecision(w http.ResponseWriter, r *http.Request) 
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update request")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "approval.approved", "approval_request", id.String(), map[string]any{"step": 2, "request_type": areq.RequestType}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "approval.approved",
+		ResourceType: "approval_request",
+		ResourceID:   id.String(),
+		Before:       map[string]any{"status": areq.Status},
+		After:        map[string]any{"status": "approved"},
+		Metadata: map[string]any{
+			"step":         2,
+			"request_type": areq.RequestType,
+			"target_type":  areq.TargetType,
+			"target_id":    uuidString(areq.TargetID),
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return
@@ -831,7 +871,19 @@ func (s *Server) handleApprovalCancel(w http.ResponseWriter, r *http.Request) {
 	if areq.RequestType == "glossary_create" && areq.TargetID.Valid {
 		_, _ = q.SetGlossaryTermStatus(ctx, sqlcdb.SetGlossaryTermStatusParams{Status: "draft", ID: areq.TargetID})
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "approval.cancelled", "approval_request", id.String(), map[string]any{}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "approval.cancelled",
+		ResourceType: "approval_request",
+		ResourceID:   id.String(),
+		Before:       map[string]any{"status": areq.Status},
+		After:        map[string]any{"status": "cancelled"},
+		Metadata: map[string]any{
+			"request_type": areq.RequestType,
+			"target_type":  areq.TargetType,
+			"target_id":    uuidString(areq.TargetID),
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return

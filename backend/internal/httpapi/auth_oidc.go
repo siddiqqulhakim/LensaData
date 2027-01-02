@@ -125,10 +125,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	q := r.URL.Query()
 	if idpErr := strings.TrimSpace(q.Get("error")); idpErr != "" {
-		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
-			"reason":    "idp_error",
-			"idp_error": idpErr,
-		}))
+		_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+			Action:       "auth.oidc_login_failed",
+			ResourceType: "auth",
+			ResourceID:   "oidc",
+			Status:       "failed",
+			Metadata:     map[string]any{"reason": "idp_error", "idp_error": idpErr},
+		})
 		s.writeOIDCCallbackError(w, r, "idp_error", http.StatusBadRequest, "Identity provider rejected the sign-in request")
 		return
 	}
@@ -136,9 +139,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	state := strings.TrimSpace(q.Get("state"))
 	code := strings.TrimSpace(q.Get("code"))
 	if state == "" || code == "" {
-		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
-			"reason": "missing_state_or_code",
-		}))
+		_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+			Action:       "auth.oidc_login_failed",
+			ResourceType: "auth",
+			ResourceID:   "oidc",
+			Status:       "failed",
+			Metadata:     map[string]any{"reason": "missing_state_or_code"},
+		})
 		s.writeOIDCCallbackError(w, r, "invalid_state", http.StatusUnauthorized, "Missing OAuth state or authorization code")
 		return
 	}
@@ -146,9 +153,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	// Atomic single-use state consumption (anti-CSRF & anti-replay).
 	stateRow, err := s.pool.Queries.ConsumeOAuthState(ctx, state)
 	if err != nil {
-		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
-			"reason": "invalid_state",
-		}))
+		_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+			Action:       "auth.oidc_login_failed",
+			ResourceType: "auth",
+			ResourceID:   "oidc",
+			Status:       "denied",
+			Metadata:     map[string]any{"reason": "invalid_state"},
+		})
 		s.writeOIDCCallbackError(w, r, "invalid_state", http.StatusUnauthorized, "Invalid or expired authentication state")
 		return
 	}
@@ -156,9 +167,13 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	tok, err := s.oidcClient.ExchangeCode(ctx, code, stateRow.CodeVerifier)
 	if err != nil {
 		s.logger.Warn("oidc_token_exchange_failed", "request_id", RequestIDFromContext(ctx), "error", err)
-		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
-			"reason": "token_exchange_failed",
-		}))
+		_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+			Action:       "auth.oidc_login_failed",
+			ResourceType: "auth",
+			ResourceID:   "oidc",
+			Status:       "failed",
+			Metadata:     map[string]any{"reason": "token_exchange_failed"},
+		})
 		s.writeOIDCCallbackError(w, r, "token_invalid", http.StatusUnauthorized, "Failed to exchange authorization code")
 		return
 	}
@@ -166,28 +181,40 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 	claims, err := s.oidcClient.VerifyIDToken(ctx, tok.IDToken, stateRow.Nonce)
 	if err != nil {
 		s.logger.Warn("oidc_token_verify_failed", "request_id", RequestIDFromContext(ctx), "error", err)
-		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
-			"reason": "token_invalid",
-		}))
+		_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+			Action:       "auth.oidc_login_failed",
+			ResourceType: "auth",
+			ResourceID:   "oidc",
+			Status:       "failed",
+			Metadata:     map[string]any{"reason": "token_invalid"},
+		})
 		s.writeOIDCCallbackError(w, r, "token_invalid", http.StatusUnauthorized, "Identity token verification failed")
 		return
 	}
 
 	if !auth.IsEmailDomainAllowed(claims.Email, s.cfg.OIDCAllowedDomains) {
-		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
-			"reason": "unauthorized_domain",
-			"email":  claims.Email,
-		}))
+		_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+			ActorEmail:   claims.Email,
+			Action:       "auth.oidc_login_failed",
+			ResourceType: "auth",
+			ResourceID:   "oidc",
+			Status:       "denied",
+			Metadata:     map[string]any{"reason": "unauthorized_domain", "email": claims.Email},
+		})
 		s.writeOIDCCallbackError(w, r, "unauthorized_domain", http.StatusForbidden, "Your email domain is not authorized")
 		return
 	}
 
 	res := s.resolveOIDCUser(ctx, claims)
 	if res.errCode != "" {
-		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(nil, "auth.oidc_login_failed", "auth", "oidc", map[string]any{
-			"reason": res.errCode,
-			"email":  claims.Email,
-		}))
+		_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+			ActorEmail:   claims.Email,
+			Action:       "auth.oidc_login_failed",
+			ResourceType: "auth",
+			ResourceID:   "oidc",
+			Status:       "denied",
+			Metadata:     map[string]any{"reason": res.errCode, "email": claims.Email},
+		})
 		s.writeOIDCCallbackError(w, r, res.errCode, res.errStatus, res.errMsg)
 		return
 	}
@@ -208,12 +235,28 @@ func (s *Server) handleOIDCCallback(w http.ResponseWriter, r *http.Request) {
 		if res.defaultRole != "" {
 			provMeta["default_role"] = res.defaultRole
 		}
-		_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&uid, "auth.oidc_provisioned", "user", uid.String(), provMeta))
+		_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+			ActorID:          &uid,
+			ActorEmail:       res.user.Email,
+			ActorDisplayName: res.user.DisplayName,
+			Action:           "auth.oidc_provisioned",
+			ResourceType:     "user",
+			ResourceID:       uid.String(),
+			Metadata:         provMeta,
+		})
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&uid, "auth.oidc_login", "user", uid.String(), map[string]any{
-		"email":    res.user.Email,
-		"provider": s.cfg.ProviderDisplayName(),
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		ActorID:          &uid,
+		ActorEmail:       res.user.Email,
+		ActorDisplayName: res.user.DisplayName,
+		Action:           "auth.oidc_login",
+		ResourceType:     "user",
+		ResourceID:       uid.String(),
+		Metadata: map[string]any{
+			"email":    res.user.Email,
+			"provider": s.cfg.ProviderDisplayName(),
+		},
+	})
 
 	target := auth.ValidateReturnTo(stateRow.ReturnTo)
 	// nosemgrep: go.lang.security.injection.open-redirect.open-redirect
@@ -355,7 +398,12 @@ func (s *Server) handleLogout(w http.ResponseWriter, r *http.Request) {
 		if actorID != nil {
 			resourceID = actorID.String()
 		}
-		_, _ = s.pool.Queries.InsertAuditLog(r.Context(), insertAuditParams(actorID, "auth.logout", "user", resourceID, map[string]any{}))
+		_ = recordAuditQ(r.Context(), s.pool.Queries, AuditEntry{
+			ActorID:      actorID,
+			Action:       "auth.logout",
+			ResourceType: "user",
+			ResourceID:   resourceID,
+		})
 	}
 	resp := map[string]any{"ok": true}
 	if s.cfg != nil && strings.TrimSpace(s.cfg.OIDCLogoutURL) != "" {

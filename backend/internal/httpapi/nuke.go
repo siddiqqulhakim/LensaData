@@ -171,10 +171,13 @@ func (s *Server) handleAdminNuke(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to nuke assets")
 		return
 	}
-	metaJSON, _ := json.Marshal(map[string]any{"deleted": deleted})
-	if _, err := tx.Exec(ctx, `
-		INSERT INTO audit_logs (actor_user_id, action, resource_type, resource_id, metadata)
-		VALUES ($1, 'admin.nuke_assets', 'system', 'nuke', $2::jsonb)`, pgUUID(user.ID), metaJSON); err != nil {
+	if err := RecordAudit(ctx, tx, AuditEntry{
+		Actor:        user,
+		Action:       "admin.nuke_assets",
+		ResourceType: "system",
+		ResourceID:   "nuke",
+		Metadata:     map[string]any{"deleted": deleted},
+	}); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to write audit log")
 		return
 	}

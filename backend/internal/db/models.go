@@ -131,13 +131,22 @@ type AssetSampleQuery struct {
 }
 
 type AuditLog struct {
-	ID           pgtype.UUID        `json:"id"`
-	ActorUserID  pgtype.UUID        `json:"actor_user_id"`
-	Action       string             `json:"action"`
-	ResourceType string             `json:"resource_type"`
-	ResourceID   pgtype.Text        `json:"resource_id"`
-	Metadata     []byte             `json:"metadata"`
-	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	ID               pgtype.UUID        `json:"id"`
+	ActorUserID      pgtype.UUID        `json:"actor_user_id"`
+	Action           string             `json:"action"`
+	ResourceType     string             `json:"resource_type"`
+	ResourceID       pgtype.Text        `json:"resource_id"`
+	Metadata         []byte             `json:"metadata"`
+	CreatedAt        pgtype.Timestamptz `json:"created_at"`
+	ActorEmail       pgtype.Text        `json:"actor_email"`
+	ActorDisplayName pgtype.Text        `json:"actor_display_name"`
+	BeforeState      []byte             `json:"before_state"`
+	AfterState       []byte             `json:"after_state"`
+	Diff             []byte             `json:"diff"`
+	RequestID        pgtype.Text        `json:"request_id"`
+	IpAddress        pgtype.Text        `json:"ip_address"`
+	UserAgent        pgtype.Text        `json:"user_agent"`
+	Status           string             `json:"status"`
 }
 
 type AuthOauthState struct {

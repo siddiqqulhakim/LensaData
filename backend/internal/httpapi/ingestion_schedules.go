@@ -339,9 +339,18 @@ func (s *Server) handleCreateIngestionSchedule(w http.ResponseWriter, r *http.Re
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to create schedule")
 		return
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "ingestion.schedule.created", "ingestion_schedule", uuidString(createdID), map[string]any{
-		"service_id": serviceID.String(), "service_name": svc.Name, "name": name, "cron_expr": parsed.Raw, "timezone": tzName, "is_enabled": enabled,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "ingestion.schedule.created",
+		ResourceType: "ingestion_schedule",
+		ResourceID:   uuidString(createdID),
+		After: map[string]any{
+			"service_id": serviceID.String(), "service_name": svc.Name, "name": name, "cron_expr": parsed.Raw, "timezone": tzName, "is_enabled": enabled,
+		},
+		Metadata: map[string]any{
+			"service_id": serviceID.String(), "service_name": svc.Name, "name": name, "cron_expr": parsed.Raw, "timezone": tzName, "is_enabled": enabled,
+		},
+	})
 	row, gerr := s.pool.Queries.GetIngestionScheduleByID(ctx, createdID)
 	if gerr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to reload schedule")
@@ -440,9 +449,21 @@ func (s *Server) handlePatchIngestionSchedule(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to update schedule")
 		return
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "ingestion.schedule.updated", "ingestion_schedule", uuidString(cur.ID), map[string]any{
-		"name": name, "cron_expr": parsed.Raw, "timezone": normalizedTZ, "is_enabled": enabled,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "ingestion.schedule.updated",
+		ResourceType: "ingestion_schedule",
+		ResourceID:   uuidString(cur.ID),
+		Before: map[string]any{
+			"name": cur.Name, "cron_expr": cur.CronExpr, "timezone": cur.Timezone, "is_enabled": cur.IsEnabled,
+		},
+		After: map[string]any{
+			"name": name, "cron_expr": parsed.Raw, "timezone": normalizedTZ, "is_enabled": enabled,
+		},
+		Metadata: map[string]any{
+			"name": name, "cron_expr": parsed.Raw, "timezone": normalizedTZ, "is_enabled": enabled,
+		},
+	})
 	row, _ := s.pool.Queries.GetIngestionScheduleByID(ctx, pgUUID(id))
 	WriteJSON(w, http.StatusOK, scheduleDTOFromGetRow(row))
 }
@@ -476,9 +497,18 @@ func (s *Server) handleDeleteIngestionSchedule(w http.ResponseWriter, r *http.Re
 		WriteError(w, r, http.StatusNotFound, "not_found", "Schedule not found")
 		return
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(&user.ID, "ingestion.schedule.deleted", "ingestion_schedule", uuidString(cur.ID), map[string]any{
-		"name": cur.Name, "service_name": cur.ServiceName,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        user,
+		Action:       "ingestion.schedule.deleted",
+		ResourceType: "ingestion_schedule",
+		ResourceID:   uuidString(cur.ID),
+		Before: map[string]any{
+			"name": cur.Name, "service_name": cur.ServiceName, "cron_expr": cur.CronExpr, "timezone": cur.Timezone, "is_enabled": cur.IsEnabled,
+		},
+		Metadata: map[string]any{
+			"name": cur.Name, "service_name": cur.ServiceName,
+		},
+	})
 	WriteJSON(w, http.StatusOK, map[string]any{"deleted": true})
 }
 
@@ -606,9 +636,15 @@ func (s *Server) handleTriggerIngestionSchedule(w http.ResponseWriter, r *http.R
 		LastRunStatus: pgtype.Text{String: "running", Valid: true},
 		ID:            sched.ID,
 	})
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "ingestion.schedule.manual_trigger", "ingestion_schedule", uuidString(sched.ID), map[string]any{
-		"run_id": runID, "job_id": jobID, "service_id": uuidString(svc.ID),
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "ingestion.schedule.manual_trigger",
+		ResourceType: "ingestion_schedule",
+		ResourceID:   uuidString(sched.ID),
+		Metadata: map[string]any{
+			"run_id": runID, "job_id": jobID, "service_id": uuidString(svc.ID),
+		},
+	})
 	if cerr := tx.Commit(ctx); cerr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return

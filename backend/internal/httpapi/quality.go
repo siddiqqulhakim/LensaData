@@ -433,7 +433,14 @@ func (s *Server) handleQualityAssertionCreate(w http.ResponseWriter, r *http.Req
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to recompute DQ score")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "quality.assertion.created", "catalog_asset", assetID.String(), map[string]any{"assertion_id": uuidString(row.ID), "name": req.Name}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "quality.assertion.created",
+		ResourceType: "catalog_asset",
+		ResourceID:   assetID.String(),
+		After:        map[string]any{"assertion_id": uuidString(row.ID), "name": req.Name, "assertion_type": req.AssertionType},
+		Metadata:     map[string]any{"asset_id": assetID.String(), "assertion_id": uuidString(row.ID), "name": req.Name},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return

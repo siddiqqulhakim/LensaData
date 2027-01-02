@@ -230,9 +230,17 @@ func (s *Server) handleRetryRun(w http.ResponseWriter, r *http.Request) {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to enqueue ingestion job")
 		return
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&user.ID, "run.resumed", "ingestion_run", runID, map[string]any{
-		"job_id": jobID, "previous_status": row.Status,
-	}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		Actor:        user,
+		Action:       "run.resumed",
+		ResourceType: "ingestion_run",
+		ResourceID:   runID,
+		Before:       map[string]any{"status": row.Status},
+		After:        map[string]any{"status": "queued"},
+		Metadata: map[string]any{
+			"job_id": jobID, "previous_status": row.Status,
+		},
+	})
 	if cerr := tx.Commit(ctx); cerr != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit")
 		return

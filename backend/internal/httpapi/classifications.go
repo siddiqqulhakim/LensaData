@@ -68,14 +68,28 @@ func (s *Server) applyClassificationAdd(ctx context.Context, q *sqlcdb.Queries, 
 	if terr := catalog.SyncTagForClassification(ctx, q, assetID, columnName, cls.Code, source, pgtype.UUID{}, createdBy); terr != nil {
 		return terr
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&actor, "classification.added", "catalog_asset", uuid.UUID(assetID.Bytes).String(), map[string]any{"classification_code": cls.Code, "column_name": columnName, "source": source}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		ActorID:      &actor,
+		Action:       "classification.added",
+		ResourceType: "catalog_asset",
+		ResourceID:   uuid.UUID(assetID.Bytes).String(),
+		After:        map[string]any{"classification_code": cls.Code, "column_name": columnName, "source": source},
+		Metadata:     map[string]any{"asset_id": uuid.UUID(assetID.Bytes).String(), "classification_code": cls.Code, "column_name": columnName, "source": source},
+	})
 	if cls.Severity < 2 {
 		return nil
 	}
 	if err := s.propagateClassification(ctx, q, assetID, columnName, cls); err != nil {
 		return err
 	}
-	_, _ = q.InsertAuditLog(ctx, insertAuditParams(&actor, "classification.propagated", "catalog_asset", uuid.UUID(assetID.Bytes).String(), map[string]any{"classification_code": cls.Code, "column_name": columnName}))
+	_ = recordAuditQ(ctx, q, AuditEntry{
+		ActorID:      &actor,
+		Action:       "classification.propagated",
+		ResourceType: "catalog_asset",
+		ResourceID:   uuid.UUID(assetID.Bytes).String(),
+		After:        map[string]any{"classification_code": cls.Code, "column_name": columnName},
+		Metadata:     map[string]any{"asset_id": uuid.UUID(assetID.Bytes).String(), "classification_code": cls.Code, "column_name": columnName},
+	})
 	return nil
 }
 

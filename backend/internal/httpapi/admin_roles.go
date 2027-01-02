@@ -174,11 +174,24 @@ func (s *Server) handleAdminRoleCreate(w http.ResponseWriter, r *http.Request) {
 	if actor != nil {
 		actorID = &actor.ID
 	}
-	_, _ = qtx.InsertAuditLog(ctx, insertAuditParams(actorID, "role.created", "role", roleID, map[string]any{
-		"name":              name,
-		"permissions_count": len(perms),
-		"is_default":        wantDefault,
-	}))
+	_ = recordAuditQ(ctx, qtx, AuditEntry{
+		Actor:        actor,
+		ActorID:      actorID,
+		Action:       "role.created",
+		ResourceType: "role",
+		ResourceID:   roleID,
+		After: map[string]any{
+			"name":        name,
+			"description": created.Description,
+			"permissions": perms,
+			"is_default":  wantDefault,
+		},
+		Metadata: map[string]any{
+			"name":              name,
+			"permissions_count": len(perms),
+			"is_default":        wantDefault,
+		},
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit role")
 		return
@@ -371,7 +384,24 @@ func (s *Server) handleAdminRolePatch(w http.ResponseWriter, r *http.Request) {
 		"permissions_count":   len(nextPerms),
 		"is_default":          nextDefault,
 	}
-	_, _ = qtx.InsertAuditLog(ctx, insertAuditParams(actorID, "role.updated", "role", roleID.String(), auditMeta))
+	_ = recordAuditQ(ctx, qtx, AuditEntry{
+		Actor:        actor,
+		ActorID:      actorID,
+		Action:       "role.updated",
+		ResourceType: "role",
+		ResourceID:   roleID.String(),
+		Before: map[string]any{
+			"name":        existing.Name,
+			"description": existing.Description,
+			"is_default":  existing.IsDefault,
+		},
+		After: map[string]any{
+			"name":        updated.Name,
+			"description": updated.Description,
+			"is_default":  nextDefault,
+		},
+		Metadata: auditMeta,
+	})
 	if err := tx.Commit(ctx); err != nil {
 		WriteError(w, r, http.StatusInternalServerError, "internal_error", "Failed to commit role update")
 		return
@@ -447,8 +477,19 @@ func (s *Server) handleAdminRoleDelete(w http.ResponseWriter, r *http.Request) {
 	if actor != nil {
 		actorID = &actor.ID
 	}
-	_, _ = s.pool.Queries.InsertAuditLog(ctx, insertAuditParams(actorID, "role.deleted", "role", roleID.String(), map[string]any{
-		"name": existing.Name,
-	}))
+	_ = recordAuditQ(ctx, s.pool.Queries, AuditEntry{
+		Actor:        actor,
+		ActorID:      actorID,
+		Action:       "role.deleted",
+		ResourceType: "role",
+		ResourceID:   roleID.String(),
+		Before: map[string]any{
+			"name":        existing.Name,
+			"description": existing.Description,
+		},
+		Metadata: map[string]any{
+			"name": existing.Name,
+		},
+	})
 	w.WriteHeader(http.StatusNoContent)
 }
