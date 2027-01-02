@@ -38,7 +38,7 @@ Ketiga platform ini sama-sama merupakan proyek *open-source* untuk Metadata Mana
 | Aspek | **LensaData** | **DataHub** | **OpenMetadata** |
 |---|---|---|---|
 | **Infrastruktur** | **Single-DB** (PostgreSQL 17 / ParadeDB untuk storage, BM25 search, vector, dan job queue) | Multi-komponen: **Kafka + Elasticsearch/OpenSearch + MySQL/Postgres + GMS** | Multi-komponen: **MySQL/Postgres + Elasticsearch/OpenSearch + orchestrator** |
-| **Kebutuhan Resource** | **Sangat ringan (~1–2 GB RAM, 1–2 vCPU)** — nyaman di 1 VM kecil / laptop dev | **Tinggi (~8–16+ GB RAM, 4+ vCPU)** — butuh cluster multi-node untuk produksi | **Menengah–tinggi (~6–8+ GB RAM, 4 vCPU)** — JVM server + ES/OpenSearch + DB |
+| **Kebutuhan Resource** | **Sangat ringan (~2–4 GB RAM untuk BM25, atau 4–8 GB RAM dengan Local Vector AI)** — nyaman di 1 VM kecil | **Tinggi (~8–16+ GB RAM, 4+ vCPU)** — butuh cluster multi-node untuk produksi | **Menengah–tinggi (~6–8+ GB RAM, 4 vCPU)** — JVM server + ES/OpenSearch + DB |
 | **Kecepatan (Startup & Runtime)** | **Startup < 1 menit**; API Go + UI ringan (entry ~45 kB) + BM25 lokal tanpa hop ES; Snowflake `ACCESS_HISTORY` pakai SQL pushdown & checkpoint resume | Cold start lambat (Kafka + ES + JVM); unggul pada *real-time streaming* di skala besar setelah cluster siap | Startup menengah (JVM + ES + orchestrator); pencarian & UI responsif pada resource memadai |
 | **Estimasi Biaya (Self-Hosted)** | **Sangat hemat (~$15–$50/bln)** — 1 VM + 1 Postgres, minim overhead DevOps | **Tinggi (~$300–$1.000+/bln)** — managed Kafka + OpenSearch + RDS + compute (atau DataHub Cloud) | **Menengah–tinggi (~$150–$500+/bln)** — OpenSearch + RDS + compute + orchestrator (atau Collate Cloud) |
 | **Tech Stack** | Go 1.26 (`chi`, `River`), Python (`sqlglot`, `fastembed`), React 19 + TS | Java (Spring/GMS), Python ingestion, React | Java (Dropwizard), Python ingestion, React |
@@ -137,6 +137,34 @@ cd worker && uv sync --extra dev && uv run pytest -q
 # Frontend React
 cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 ```
+
+---
+
+## Rekomendasi Spesifikasi Resource (Docker & Kubernetes)
+
+Rekomendasi berikut disusun dari benchmark aktual pada katalog **~84 ribu entitas** (`1.926` aset, `82.268` kolom, `172` tag) dengan Local Vector Embeddings aktif (total RAM puncak seluruh stack **~1,6 GiB**, ukuran DB ParadeDB termasuk index HNSW **~418 MB** ≈ 4 KB/kolom, cache model ONNX **~241 MB**):
+
+### Ukuran Host / Node
+
+| Tier / Skala Katalog | Volume Kolom | Total vCPU | Total RAM | Storage (SSD/NVMe) |
+|---|---|---:|---:|---:|
+| **Small / Dev / Pilot** | < 50k kolom | **2 vCPU** | **4 GiB** | **20 GiB** |
+| **Recommended Production** | 50k – 250k kolom | **4 vCPU** | **8 GiB** | **50 GiB** |
+| **Large Enterprise** | 250k – 1M+ kolom | **8 vCPU** | **16 GiB** | **100+ GiB** |
+
+> Jika `VECTOR_SEARCH_ENABLED=false` (BM25 murni), kebutuhan turun ke **2 vCPU / 2–4 GiB RAM**.
+
+### Alokasi per Service (Kubernetes `requests` / `limits`)
+
+| Service | Replicas | CPU (`req` / `lim`) | RAM (`req` / `lim`) | Volume / Catatan |
+|---|---:|---:|---:|---|
+| `postgres` (ParadeDB pg17) | 1 | `500m` / `2000m` | `1Gi` / `2Gi–4Gi` | PVC **30–50 GiB** SSD + `/dev/shm` `emptyDir` (`medium: Memory`, `sizeLimit: 512Mi`) |
+| `ingestion-worker` (Python + FastEmbed) | 1–2 | `500m` / `2000m–4000m` | `1Gi` / `1.5Gi–2Gi` | PVC `/data/models` **2 GiB** + `/data/uploads` **5 GiB**; set `OMP_NUM_THREADS=2` agar tidak memonopoli CPU node |
+| `api` (Go) | 2 (HA) | `100m` / `500m` | `128Mi` / `512Mi` | Mount `/data/uploads` (gunakan PVC **RWX** jika multi-pod) |
+| `job-worker` (Go River + Scheduler) | 1–2 | `100m` / `500m` | `128Mi` / `256Mi` | Mount `/data/uploads` (RWX untuk dbt upload) |
+| `frontend` (Nginx SPA) | 2 (HA) | `50m` / `200m` | `64Mi` / `128Mi` | Stateless; set `NGINX_RESOLVER` ke CoreDNS & `API_UPSTREAM` ke service API |
+
+> Untuk **Docker Compose** pada 1 VM produksi (4 vCPU / 8 GiB RAM), pastikan `postgres` memiliki `shm_size: 512m` (sudah aktif default di [deploy/docker-compose.yaml](deploy/docker-compose.yaml)) dan opsional tambahkan `OMP_NUM_THREADS=2` / `deploy.resources.limits.cpus: "2.0"` pada `ingestion-worker` agar backfill awal tidak memicu lonjakan CPU penuh.
 
 ---
 

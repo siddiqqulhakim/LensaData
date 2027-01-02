@@ -38,7 +38,7 @@ All three are open-source Metadata Management & Data Governance platforms, but e
 | Dimension | **LensaData** | **DataHub** | **OpenMetadata** |
 |---|---|---|---|
 | **Infrastructure** | **Single-DB** (PostgreSQL 17 / ParadeDB handles storage, BM25 search, vector, and job queue) | Multi-component: **Kafka + Elasticsearch/OpenSearch + MySQL/Postgres + GMS** | Multi-component: **MySQL/Postgres + Elasticsearch/OpenSearch + orchestrator** |
-| **Resource Footprint** | **Very light (~1–2 GB RAM, 1–2 vCPU)** — runs smoothly on a single small VM or dev laptop | **Heavy (~8–16+ GB RAM, 4+ vCPU)** — multi-node cluster recommended for production | **Medium–heavy (~6–8+ GB RAM, 4 vCPU)** — JVM server + ES/OpenSearch + DB |
+| **Resource Footprint** | **Very light (~2–4 GB RAM for BM25, or 4–8 GB RAM with Local Vector AI)** — runs smoothly on a single small VM | **Heavy (~8–16+ GB RAM, 4+ vCPU)** — multi-node cluster recommended for production | **Medium–heavy (~6–8+ GB RAM, 4 vCPU)** — JVM server + ES/OpenSearch + DB |
 | **Speed (Startup & Runtime)** | **< 1 min startup**; Go API + lean UI (~45 kB entry) + local Postgres BM25 (no ES hop); Snowflake `ACCESS_HISTORY` uses SQL pushdown & resumable checkpoints | Slower cold boot (Kafka + ES + JVM); excels at high-throughput real-time streaming once running | Moderate startup (JVM + ES + orchestrator); fast search & UI with dedicated resources |
 | **Estimated Cost (Self-Hosted)** | **Very low (~$15–$50/mo)** — 1 VM + 1 Postgres, minimal DevOps overhead | **High (~$300–$1,000+/mo)** — managed Kafka + OpenSearch + RDS + compute (or DataHub Cloud) | **Medium–high (~$150–$500+/mo)** — OpenSearch + RDS + compute + orchestrator (or Collate Cloud) |
 | **Tech Stack** | Go 1.26 (`chi`, `River`), Python (`sqlglot`, `fastembed`), React 19 + TS | Java (Spring/GMS), Python ingestion, React | Java (Dropwizard), Python ingestion, React |
@@ -137,6 +137,34 @@ cd worker && uv sync --extra dev && uv run pytest -q
 # React frontend
 cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 ```
+
+---
+
+## Resource Sizing Recommendations (Docker & Kubernetes)
+
+The following sizing guide is grounded in live benchmarks on **~84k embedded entities** (`1,926` assets, `82,268` columns, `172` tags) with Local Vector Embeddings enabled (full-stack peak RAM **~1.6 GiB**, ParadeDB database size including HNSW indexes **~418 MB** ≈ 4 KB/column, local ONNX model cache **~241 MB**):
+
+### Host / Node Sizing
+
+| Tier / Catalog Scale | Column Count | Total vCPU | Total RAM | Storage (SSD/NVMe) |
+|---|---|---:|---:|---:|
+| **Small / Dev / Pilot** | < 50k columns | **2 vCPU** | **4 GiB** | **20 GiB** |
+| **Recommended Production** | 50k – 250k columns | **4 vCPU** | **8 GiB** | **50 GiB** |
+| **Large Enterprise** | 250k – 1M+ columns | **8 vCPU** | **16 GiB** | **100+ GiB** |
+
+> With `VECTOR_SEARCH_ENABLED=false` (BM25-only mode), requirements drop to **2 vCPU / 2–4 GiB RAM**.
+
+### Per-Service Sizing (Kubernetes `requests` / `limits`)
+
+| Service | Replicas | CPU (`req` / `lim`) | RAM (`req` / `lim`) | Volumes / Notes |
+|---|---:|---:|---:|---|
+| `postgres` (ParadeDB pg17) | 1 | `500m` / `2000m` | `1Gi` / `2Gi–4Gi` | **30–50 GiB** SSD PVC + `/dev/shm` `emptyDir` (`medium: Memory`, `sizeLimit: 512Mi`) |
+| `ingestion-worker` (Python + FastEmbed) | 1–2 | `500m` / `2000m–4000m` | `1Gi` / `1.5Gi–2Gi` | **2 GiB** PVC for `/data/models` + **5 GiB** `/data/uploads`; set `OMP_NUM_THREADS=2` to prevent CPU starvation on shared nodes |
+| `api` (Go) | 2 (HA) | `100m` / `500m` | `128Mi` / `512Mi` | Mount `/data/uploads` (use **RWX** PVC for multi-pod deployments) |
+| `job-worker` (Go River + Scheduler) | 1–2 | `100m` / `500m` | `128Mi` / `256Mi` | Mount `/data/uploads` (RWX for dbt uploads) |
+| `frontend` (Nginx SPA) | 2 (HA) | `50m` / `200m` | `64Mi` / `128Mi` | Stateless; point `NGINX_RESOLVER` to CoreDNS and `API_UPSTREAM` to the API service |
+
+> For single-VM **Docker Compose** deployments (4 vCPU / 8 GiB RAM), keep `postgres` `shm_size: 512m` (configured by default in [deploy/docker-compose.yaml](deploy/docker-compose.yaml)) and optionally cap `ingestion-worker` with `OMP_NUM_THREADS=2` / `deploy.resources.limits.cpus: "2.0"` to avoid saturating host CPU during initial vector backfill.
 
 ---
 
