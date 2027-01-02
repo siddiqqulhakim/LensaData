@@ -7584,10 +7584,25 @@ export interface components {
             /** Format: date-time */
             last_embedded_at?: string | null;
         };
+        EmbeddingJobInfo: {
+            job_id: number;
+            state: string;
+            entity_type: string;
+            attempt: number;
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            attempted_at?: string | null;
+            /** Format: date-time */
+            finalized_at?: string | null;
+            last_error?: string | null;
+        };
         EmbeddingsStatusResponse: {
             enabled: boolean;
             model: string;
             entities: components["schemas"]["EmbeddingEntityStatus"][];
+            active_job?: components["schemas"]["EmbeddingJobInfo"] | null;
+            last_job?: components["schemas"]["EmbeddingJobInfo"] | null;
         };
         SimilarAssetItem: {
             /** Format: uuid */

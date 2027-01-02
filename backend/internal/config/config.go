@@ -86,7 +86,7 @@ func Load() (*Config, error) {
 		PowerBIClientID:       strings.TrimSpace(os.Getenv("POWERBI_CLIENT_ID")),
 		PowerBIClientSecret:   strings.TrimSpace(os.Getenv("POWERBI_CLIENT_SECRET")),
 		AlertWebhookURL:       strings.TrimSpace(os.Getenv("ALERT_WEBHOOK_URL")),
-		EmbeddingModel:        strings.TrimSpace(envOr("EMBEDDING_MODEL", "intfloat/multilingual-e5-small")),
+		EmbeddingModel:        strings.TrimSpace(envOr("EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")),
 	}
 
 	vecEnabled := strings.ToLower(strings.TrimSpace(envOr("VECTOR_SEARCH_ENABLED", "true")))

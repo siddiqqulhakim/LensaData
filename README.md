@@ -17,7 +17,7 @@
 | Fitur | Ringkasan |
 |---|---|
 | **Data Catalog & Hybrid Search (Explore)** | Cari tabel, view, semantic view, dataset/report/dashboard, dan kolom dengan **Hybrid Search (BM25 + Vector RRF)** maupun exact lexical search, *disjunctive facets*, filter domain/tag/status, serta edit metadata langsung (*inline edit*). |
-| **Local Vector AI (Zero External API)** | Mesin embedding 100% lokal berbasis CPU (`fastembed` / ONNX, `intfloat/multilingual-e5-small` ID+EN) di ParadeDB `pgvector` tanpa GPU/API AI eksternal: **Hybrid Search**, **Semantic Column Search**, **Similar Assets**, **Duplicate & Redundancy Radar** (`/governance/duplicates`), serta **Auto-Suggest Glossary & Tags**. |
+| **Local Vector AI (Zero External API)** | Mesin embedding 100% lokal berbasis CPU (`fastembed` / ONNX, `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` ID+EN) di ParadeDB `pgvector` tanpa GPU/API AI eksternal: **Hybrid Search**, **Semantic Column Search**, **Similar Assets**, **Duplicate & Redundancy Radar** (`/governance/duplicates`), serta **Auto-Suggest Glossary & Tags**. |
 | **Data Lineage & Impact** | Telusuri alur data dari hulu ke hilir (tingkat tabel & kolom) secara interaktif dari dbt, Snowflake, dan Power BI, lengkap dengan analisis dampak perubahan. |
 | **Data Quality** | Pantau hasil test kualitas data dan skor kualitas terkini (*DQ Current Score*) per aset maupun per dimensi kualitas. |
 | **Governance & Approvals** | Kelola Business Glossary (dengan *Glossary Groups* dan manajemen term langsung), Unified Tags, klasifikasi sensitivitas/PII (propagasi otomatis lewat lineage), kepemilikan domain, dan alur persetujuan 2 tahap (*Data Steward → Data Owner*). |
@@ -148,7 +148,7 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 - [ ] Aktifkan `COOKIE_SECURE=true`, set `INGESTION_DEBUG_SQL=0`, set `DBT_AUTO_INGEST=false` (agar fixture demo tidak otomatis ter-ingest), dan jalankan di balik HTTPS/TLS (Nginx meneruskan `X-Forwarded-Proto` dari Ingress/Cloudflare Tunnel; untuk Kubernetes set `NGINX_RESOLVER` ke CoreDNS dan `API_UPSTREAM` sesuai nama service API).
 - [ ] Batasi ekspos port `postgres` dan `api` hanya di jaringan internal; simpan rahasia di *secret manager*.
 - [ ] Tentukan apakah `SCHEDULER_ENABLED=true` (default) sesuai kebutuhan, isi kredensial Power BI (`POWERBI_*`) hanya jika memakai mode env default, dan opsional isi `ALERT_WEBHOOK_URL` (Slack/Teams/JSON) untuk notifikasi *PII Masking Policy Gaps*.
-- [ ] Untuk pencarian vektor lokal, pastikan volume model `lensadata_models` (`/data/models`) persisten agar model `intfloat/multilingual-e5-small` tidak diunduh ulang tiap restart (atau set `VECTOR_SEARCH_ENABLED=false` jika ingin mode BM25 murni); jalankan **Settings → Diagnostics → Run Backfill** setelah migrasi awal.
+- [ ] Untuk pencarian vektor lokal, pastikan volume model `lensadata_models` (`/data/models`) persisten agar model `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` tidak diunduh ulang tiap restart (atau set `VECTOR_SEARCH_ENABLED=false` jika ingin mode BM25 murni); jalankan **Settings → Diagnostics → Run Backfill** setelah migrasi awal.
 
 ### Opsional: Go-Live via Cloudflare Tunnel (Tanpa Port Forwarding)
 

@@ -320,6 +320,16 @@ func (s *Server) handleAdminEmbeddingsBackfill(w http.ResponseWriter, r *http.Re
 	}
 
 	ctx := r.Context()
+	// Prevent duplicate concurrent backfill jobs while one is already queued/running.
+	var existingID int64
+	if err := s.pool.QueryRow(ctx, `
+		SELECT id FROM river_job
+		WHERE kind = 'embed_sync' AND state IN ('available', 'running')
+		ORDER BY id DESC LIMIT 1`).Scan(&existingID); err == nil && existingID > 0 {
+		WriteError(w, r, http.StatusConflict, "conflict", fmt.Sprintf("An embeddings backfill job (#%d) is already active", existingID))
+		return
+	}
+
 	jobID, err := s.embedSyncEnqueue(ctx, jobs.EmbedSyncArgs{
 		EntityType:   entityType,
 		FullBackfill: true,
@@ -354,6 +364,58 @@ type embeddingEntityStatus struct {
 	Embedded       int     `json:"embedded"`
 	CoveragePct    float64 `json:"coverage_pct"`
 	LastEmbeddedAt *string `json:"last_embedded_at"`
+}
+
+type embeddingJobInfo struct {
+	JobID       int64   `json:"job_id"`
+	State       string  `json:"state"`
+	EntityType  string  `json:"entity_type"`
+	Attempt     int     `json:"attempt"`
+	CreatedAt   string  `json:"created_at"`
+	AttemptedAt *string `json:"attempted_at"`
+	FinalizedAt *string `json:"finalized_at"`
+	LastError   *string `json:"last_error"`
+}
+
+func (s *Server) queryLatestEmbedJob(ctx context.Context, activeOnly bool) *embeddingJobInfo {
+	where := `WHERE kind = 'embed_sync'`
+	if activeOnly {
+		where += ` AND state IN ('available', 'running', 'scheduled', 'retryable')`
+	}
+	q := `
+		SELECT id, state::text, COALESCE(args->>'entity_type', 'all'), attempt::int,
+		       created_at, attempted_at, finalized_at,
+		       CASE
+		           WHEN errors IS NOT NULL AND array_length(errors, 1) > 0
+		           THEN errors[array_length(errors, 1)]->>'error'
+		           ELSE NULL
+		       END AS last_error
+		FROM river_job ` + where + `
+		ORDER BY id DESC
+		LIMIT 1`
+	var (
+		id, attempt               int64
+		state, entityType         string
+		createdAt                 pgtype.Timestamptz
+		attemptedAt, finalizedAt  pgtype.Timestamptz
+		lastErr                   pgtype.Text
+	)
+	if err := s.pool.QueryRow(ctx, q).Scan(&id, &state, &entityType, &attempt, &createdAt, &attemptedAt, &finalizedAt, &lastErr); err != nil {
+		return nil
+	}
+	if entityType == "" {
+		entityType = jobs.EmbedEntityAll
+	}
+	return &embeddingJobInfo{
+		JobID:       id,
+		State:       state,
+		EntityType:  entityType,
+		Attempt:     int(attempt),
+		CreatedAt:   createdAt.Time.UTC().Format(time.RFC3339),
+		AttemptedAt: nullableTime(attemptedAt),
+		FinalizedAt: nullableTime(finalizedAt),
+		LastError:   nullableText(lastErr),
+	}
 }
 
 func (s *Server) handleAdminEmbeddingsStatus(w http.ResponseWriter, r *http.Request) {
@@ -391,14 +453,18 @@ func (s *Server) handleAdminEmbeddingsStatus(w http.ResponseWriter, r *http.Requ
 		})
 	}
 
-	model := "intfloat/multilingual-e5-small"
+	model := "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 	if s.cfg != nil && s.cfg.EmbeddingModel != "" {
 		model = s.cfg.EmbeddingModel
 	}
+	activeJob := s.queryLatestEmbedJob(ctx, true)
+	lastJob := s.queryLatestEmbedJob(ctx, false)
 	WriteJSON(w, http.StatusOK, map[string]any{
-		"enabled":  s.vectorSearchEnabled(),
-		"model":    model,
-		"entities": entities,
+		"enabled":    s.vectorSearchEnabled(),
+		"model":      model,
+		"entities":   entities,
+		"active_job": activeJob,
+		"last_job":   lastJob,
 	})
 }
 

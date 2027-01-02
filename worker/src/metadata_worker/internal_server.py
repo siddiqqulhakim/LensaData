@@ -294,6 +294,7 @@ class _Handler(BaseHTTPRequestHandler):
             self._send(422, {"error": "validation_error", "message": str(exc)})
             return
         except EmbeddingUnavailableError as exc:
+            logger.warning("internal_embed_unavailable", extra={"error": str(exc)})
             self._send(503, {"error": "embedding_unavailable", "message": str(exc)})
             return
         except EmbeddingError as exc:

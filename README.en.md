@@ -17,7 +17,7 @@
 | Area | Overview |
 |---|---|
 | **Data Catalog & Hybrid Search (Explore)** | Search tables, views, semantic views, BI datasets/reports/dashboards, and columns with **Hybrid Search (BM25 + Vector RRF)** or exact lexical search, *disjunctive facets*, rich filters (domain, tags, status, security), and inline metadata editing. |
-| **Local Vector AI (Zero External API)** | 100% local CPU embedding engine (`fastembed` / ONNX, `intfloat/multilingual-e5-small` ID+EN) powered by ParadeDB `pgvector` with zero GPU or external AI API calls: **Hybrid Search**, **Semantic Column Search**, **Similar Assets**, **Duplicate & Redundancy Radar** (`/governance/duplicates`), and **Auto-Suggest Glossary & Tags**. |
+| **Local Vector AI (Zero External API)** | 100% local CPU embedding engine (`fastembed` / ONNX, `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` ID+EN) powered by ParadeDB `pgvector` with zero GPU or external AI API calls: **Hybrid Search**, **Semantic Column Search**, **Similar Assets**, **Duplicate & Redundancy Radar** (`/governance/duplicates`), and **Auto-Suggest Glossary & Tags**. |
 | **Data Lineage & Impact** | Explore interactive table- and column-level lineage across dbt, Snowflake, and Power BI, complete with downstream impact analysis. |
 | **Data Quality** | Track data quality test assertions and current quality scores (*DQ Current Score*) per asset and quality dimension. |
 | **Governance & Approvals** | Manage Business Glossary terms (with *Glossary Groups* and direct term management), Unified Tags, sensitivity/PII classifications (with automatic lineage propagation), domain ownership, and 2-stage approvals (*Data Steward → Data Owner*). |
@@ -148,7 +148,7 @@ cd frontend && npm install && npm run lint && npx tsc --noEmit && npm run build
 - [ ] Set `COOKIE_SECURE=true`, `INGESTION_DEBUG_SQL=0`, `DBT_AUTO_INGEST=false` (to avoid re-ingesting bundled demo fixtures), and serve behind HTTPS/TLS (Nginx preserves incoming `X-Forwarded-Proto` from Ingress/Cloudflare Tunnel; on Kubernetes set `NGINX_RESOLVER` to CoreDNS and `API_UPSTREAM` to your API service URL).
 - [ ] Keep `postgres` and `api` ports internal-only and manage secrets through a secret manager.
 - [ ] Decide whether `SCHEDULER_ENABLED=true` (default) fits your deployment, populate `POWERBI_*` env defaults only if you use that mode, and optionally set `ALERT_WEBHOOK_URL` (Slack/Teams/JSON) for newly detected *PII Masking Policy Gaps*.
-- [ ] Keep the `lensadata_models` volume (`/data/models`) persistent so the local `intfloat/multilingual-e5-small` model weights are cached across restarts (or set `VECTOR_SEARCH_ENABLED=false` for BM25-only mode); trigger **Settings → Diagnostics → Run Backfill** after initial migration.
+- [ ] Keep the `lensadata_models` volume (`/data/models`) persistent so the local `sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2` model weights are cached across restarts (or set `VECTOR_SEARCH_ENABLED=false` for BM25-only mode); trigger **Settings → Diagnostics → Run Backfill** after initial migration.
 
 ### Optional: Go Live via Cloudflare Tunnel (No Port Forwarding)
 

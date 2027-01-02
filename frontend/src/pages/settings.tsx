@@ -65,7 +65,7 @@ export default function SettingsPage() {
     queryKey: ['admin-embeddings-status'],
     queryFn: api.adminEmbeddingsStatus,
     enabled: canAudit || canDiagnostics,
-    refetchInterval: 30_000,
+    refetchInterval: (q) => (q.state.data?.active_job ? 2500 : 30_000),
     retry: false,
   })
   const embeddingsBackfill = useMutation({
@@ -77,8 +77,12 @@ export default function SettingsPage() {
     onError: (err) => {
       const msg = err instanceof ApiError ? `${err.status} ${err.message}` : String(err)
       toast.error(msg)
+      void queryClient.invalidateQueries({ queryKey: ['admin-embeddings-status'] })
     },
   })
+  const activeEmbedJob = embeddingsStatus.data?.active_job ?? null
+  const lastEmbedJob = embeddingsStatus.data?.last_job ?? null
+  const isBackfillActive = Boolean(activeEmbedJob) || embeddingsBackfill.isPending
 
   const nuke = useMutation({
     mutationFn: () => api.adminNuke(nukeConfirm.trim()),
@@ -279,11 +283,15 @@ export default function SettingsPage() {
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={embeddingsBackfill.isPending}
+                    disabled={isBackfillActive}
                     onClick={() => embeddingsBackfill.mutate('all')}
                   >
-                    <RefreshCw className={`h-3.5 w-3.5 ${embeddingsBackfill.isPending ? 'animate-spin' : ''}`} />
-                    {embeddingsBackfill.isPending ? 'Enqueuing…' : 'Run Backfill'}
+                    <RefreshCw className={`h-3.5 w-3.5 ${isBackfillActive ? 'animate-spin' : ''}`} />
+                    {embeddingsBackfill.isPending
+                      ? 'Enqueuing…'
+                      : activeEmbedJob
+                        ? `Running (Job #${activeEmbedJob.job_id})…`
+                        : 'Run Backfill'}
                   </Button>
                 )}
               </div>
@@ -292,10 +300,41 @@ export default function SettingsPage() {
               <p className="text-xs text-slate-500">
                 100% local CPU embedding model:{' '}
                 <code className="rounded bg-slate-100 px-1.5 py-0.5 font-mono dark:bg-slate-800">
-                  {embeddingsStatus.data?.model ?? 'intfloat/multilingual-e5-small'}
+                  {embeddingsStatus.data?.model ?? 'sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2'}
                 </code>{' '}
                 (zero external AI API calls).
               </p>
+              {activeEmbedJob && (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-emerald-200 bg-emerald-50/70 px-3 py-2 text-xs text-emerald-900 dark:border-emerald-900/70 dark:bg-emerald-950/30 dark:text-emerald-200">
+                  <div className="flex items-center gap-2">
+                    <RefreshCw className="h-3.5 w-3.5 animate-spin text-emerald-600 dark:text-emerald-400" />
+                    <span className="font-medium">
+                      Backfill {activeEmbedJob.state} · Job #{activeEmbedJob.job_id} ({activeEmbedJob.entity_type})
+                    </span>
+                  </div>
+                  <span className="text-[11px] text-emerald-700/80 dark:text-emerald-300/80">
+                    Auto-refreshing every 2.5s…
+                  </span>
+                </div>
+              )}
+              {!activeEmbedJob && lastEmbedJob?.last_error && (
+                <div className="flex items-start gap-2 rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-xs text-rose-800 dark:border-rose-900/70 dark:bg-rose-950/30 dark:text-rose-200">
+                  <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-600 dark:text-rose-400" />
+                  <div className="min-w-0">
+                    <div className="font-semibold">
+                      Last backfill job #{lastEmbedJob.job_id} ({lastEmbedJob.state}) failed:
+                    </div>
+                    <div className="mt-0.5 break-all font-mono text-[11px]">{lastEmbedJob.last_error}</div>
+                  </div>
+                </div>
+              )}
+              {!activeEmbedJob && lastEmbedJob && !lastEmbedJob.last_error && lastEmbedJob.finalized_at && (
+                <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                  <CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />
+                  Last backfill job #{lastEmbedJob.job_id} ({lastEmbedJob.entity_type}) {lastEmbedJob.state} at{' '}
+                  {new Date(lastEmbedJob.finalized_at).toLocaleString()}.
+                </div>
+              )}
               {embeddingsStatus.isLoading ? (
                 <div className="text-xs text-slate-400">Loading embedding coverage…</div>
               ) : embeddingsStatus.data ? (

@@ -34,7 +34,10 @@ COPY api/ingestion-schema.json /app/ingestion-schema.json
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONPATH="/app/src" \
     INGESTION_SCHEMA_PATH="/app/ingestion-schema.json" \
-    EMBEDDING_CACHE_DIR="/data/models"
-RUN useradd -r -u 10001 appuser && mkdir -p /data/uploads /data/models && chown -R appuser:appuser /data
+    EMBEDDING_CACHE_DIR="/data/models" \
+    HF_HOME="/data/models/hf" \
+    HF_HUB_CACHE="/data/models/hf/hub" \
+    XDG_CACHE_HOME="/data/models/xdg"
+RUN useradd -r -u 10001 appuser && mkdir -p /data/uploads /data/models/hf/hub /data/models/xdg && chown -R appuser:appuser /data
 USER appuser
 CMD ["python", "-m", "metadata_worker.main"]

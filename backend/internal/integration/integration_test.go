@@ -114,7 +114,7 @@ func setupEnv(t *testing.T, appEnv string) *testEnv {
 		IngestionWorkerURL:    "http://127.0.0.1:1",
 		UploadsDir:            t.TempDir(),
 		VectorSearchEnabled:   true,
-		EmbeddingModel:        "intfloat/multilingual-e5-small",
+		EmbeddingModel:        "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
 	}
 	ctx := context.Background()
 	pool, err := database.Connect(ctx, cfg.DatabaseURL)

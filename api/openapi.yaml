@@ -5270,6 +5270,18 @@ components:
         embedded: { type: integer }
         coverage_pct: { type: number }
         last_embedded_at: { type: string, format: date-time, nullable: true }
+    EmbeddingJobInfo:
+      type: object
+      required: [job_id, state, entity_type, attempt, created_at]
+      properties:
+        job_id: { type: integer }
+        state: { type: string }
+        entity_type: { type: string }
+        attempt: { type: integer }
+        created_at: { type: string, format: date-time }
+        attempted_at: { type: string, format: date-time, nullable: true }
+        finalized_at: { type: string, format: date-time, nullable: true }
+        last_error: { type: string, nullable: true }
     EmbeddingsStatusResponse:
       type: object
       required: [enabled, model, entities]
@@ -5279,6 +5291,14 @@ components:
         entities:
           type: array
           items: { $ref: '#/components/schemas/EmbeddingEntityStatus' }
+        active_job:
+          allOf:
+            - $ref: '#/components/schemas/EmbeddingJobInfo'
+          nullable: true
+        last_job:
+          allOf:
+            - $ref: '#/components/schemas/EmbeddingJobInfo'
+          nullable: true
     SimilarAssetItem:
       type: object
       required: [id, asset_key, fqn, name, asset_type, platform, service_name, database_name, schema_name, description, certification_status, similarity_score]

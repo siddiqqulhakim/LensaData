@@ -28,7 +28,7 @@ const (
 	EmbedEntityTags         = "tags"
 	defaultEmbedBatchSize   = 64
 	defaultEmbedScanPage    = 256
-	defaultEmbedHTTPTimeout = 45 * time.Second
+	defaultEmbedHTTPTimeout = 5 * time.Minute
 )
 
 // EmbedSyncArgs requests asynchronous local vector embedding generation for one
@@ -209,12 +209,6 @@ func (w *EmbedSyncWorker) Work(ctx context.Context, job *river.Job[EmbedSyncArgs
 		order := []string{EmbedEntityAssets, EmbedEntityGlossary, EmbedEntityTags, EmbedEntityColumns}
 		for _, et := range order {
 			if err := w.syncEntityType(ctx, et, nil, job.Args.FullBackfill); err != nil {
-				if errors.Is(err, errEmbeddingUnavailable) {
-					if w.Logger != nil {
-						w.Logger.Info("embed_sync_skipped_unavailable", "entity_type", et)
-					}
-					return nil
-				}
 				return err
 			}
 		}
@@ -227,14 +221,7 @@ func (w *EmbedSyncWorker) Work(ctx context.Context, job *river.Job[EmbedSyncArgs
 			ids = append(ids, parsed)
 		}
 	}
-	err := w.syncEntityType(ctx, entityType, ids, job.Args.FullBackfill)
-	if errors.Is(err, errEmbeddingUnavailable) {
-		if w.Logger != nil {
-			w.Logger.Info("embed_sync_skipped_unavailable", "entity_type", entityType)
-		}
-		return nil
-	}
-	return err
+	return w.syncEntityType(ctx, entityType, ids, job.Args.FullBackfill)
 }
 
 func (w *EmbedSyncWorker) syncEntityType(ctx context.Context, entityType string, ids []uuid.UUID, fullBackfill bool) error {
@@ -366,7 +353,8 @@ func (w *EmbedSyncWorker) callEmbedAPI(ctx context.Context, texts []string, mode
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode == http.StatusServiceUnavailable {
-		return nil, errEmbeddingUnavailable
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))
+		return nil, fmt.Errorf("%w: %s", errEmbeddingUnavailable, strings.TrimSpace(string(raw)))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1024))

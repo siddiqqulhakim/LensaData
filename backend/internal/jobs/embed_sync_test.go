@@ -3,6 +3,7 @@ package jobs
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -121,7 +122,7 @@ func TestCallEmbedAPI_AuthAndUnavailable(t *testing.T) {
 
 	w.WorkerURL = "http://worker503"
 	_, err = w.callEmbedAPI(context.Background(), []string{"hello"}, "passage")
-	if err != errEmbeddingUnavailable {
+	if !errors.Is(err, errEmbeddingUnavailable) {
 		t.Fatalf("expected errEmbeddingUnavailable on 503, got %v", err)
 	}
 }

@@ -14,9 +14,14 @@ from typing import Any, Iterable
 
 logger = logging.getLogger("metadata_worker.embeddings")
 
-DEFAULT_EMBEDDING_MODEL = "intfloat/multilingual-e5-small"
+DEFAULT_EMBEDDING_MODEL = "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
 DEFAULT_EMBEDDING_DIM = 384
 MAX_EMBED_BATCH = 128
+
+# Map legacy/unregistered model aliases to supported 384-dim FastEmbed models.
+_MODEL_ALIASES: dict[str, str] = {
+    "intfloat/multilingual-e5-small": DEFAULT_EMBEDDING_MODEL,
+}
 
 _model_lock = threading.Lock()
 _cached_model: Any = None
@@ -38,7 +43,15 @@ def is_vector_search_enabled() -> bool:
 
 
 def get_embedding_model_name() -> str:
-    return os.environ.get("EMBEDDING_MODEL", "").strip() or DEFAULT_EMBEDDING_MODEL
+    raw = os.environ.get("EMBEDDING_MODEL", "").strip() or DEFAULT_EMBEDDING_MODEL
+    mapped = _MODEL_ALIASES.get(raw)
+    if mapped:
+        logger.warning(
+            "embedding_model_aliased",
+            extra={"requested_model": raw, "resolved_model": mapped},
+        )
+        return mapped
+    return raw
 
 
 def get_embedding_cache_dir() -> str:
@@ -95,6 +108,13 @@ def _load_model(model_name: str, cache_dir: str) -> Any:
         ) from exc
 
     os.makedirs(cache_dir, exist_ok=True)
+    # Ensure HuggingFace / Xet caches live inside the writable cache_dir rather than
+    # ~/.cache (non-root Docker containers with no /home/appuser hit EACCES otherwise).
+    hf_home = os.environ.setdefault("HF_HOME", os.path.join(cache_dir, "hf"))
+    hf_hub = os.environ.setdefault("HF_HUB_CACHE", os.path.join(hf_home, "hub"))
+    xdg_cache = os.environ.setdefault("XDG_CACHE_HOME", os.path.join(cache_dir, "xdg"))
+    for d in (hf_home, hf_hub, xdg_cache):
+        os.makedirs(d, exist_ok=True)
     logger.info(
         "loading_local_embedding_model",
         extra={"model": model_name, "cache_dir": cache_dir},
@@ -102,6 +122,10 @@ def _load_model(model_name: str, cache_dir: str) -> Any:
     try:
         return TextEmbedding(model_name=model_name, cache_dir=cache_dir)
     except Exception as exc:  # noqa: BLE001
+        logger.error(
+            "embedding_model_load_failed",
+            extra={"model": model_name, "cache_dir": cache_dir, "error": str(exc)},
+        )
         raise EmbeddingUnavailableError(
             f"failed to initialize local embedding model '{model_name}': {exc}"
         ) from exc

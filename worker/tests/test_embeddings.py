@@ -76,25 +76,29 @@ def test_embed_texts_normalizes_and_caches_singleton(monkeypatch: pytest.MonkeyP
         return fake
 
     monkeypatch.setenv("VECTOR_SEARCH_ENABLED", "true")
-    monkeypatch.setenv("EMBEDDING_MODEL", "intfloat/multilingual-e5-small")
+    monkeypatch.setenv("EMBEDDING_MODEL", "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2")
     monkeypatch.setattr(embeddings, "_load_model", fake_load)
 
     res1 = embeddings.embed_texts(["nomor hp pelanggan", "pendapatan kotor"], mode="passage")
     res2 = embeddings.embed_texts(["nomor hp pelanggan"], mode="query")
 
     assert load_calls["count"] == 1
-    assert res1["model"] == "intfloat/multilingual-e5-small"
+    assert res1["model"] == "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2"
     assert res1["dim"] == 384
     assert len(res1["vectors"]) == 2
     for vec in res1["vectors"]:
         assert len(vec) == 384
         assert math.isclose(math.sqrt(sum(v * v for v in vec)), 1.0, rel_tol=1e-6)
     assert fake.seen_inputs == [
-        "passage: nomor hp pelanggan",
-        "passage: pendapatan kotor",
-        "query: nomor hp pelanggan",
+        "nomor hp pelanggan",
+        "pendapatan kotor",
+        "nomor hp pelanggan",
     ]
     assert len(res2["vectors"]) == 1
+
+    # Legacy alias intfloat/multilingual-e5-small resolves to default multilingual 384-dim model.
+    monkeypatch.setenv("EMBEDDING_MODEL", "intfloat/multilingual-e5-small")
+    assert embeddings.get_embedding_model_name() == embeddings.DEFAULT_EMBEDDING_MODEL
     embeddings.reset_model_cache()
 
 
