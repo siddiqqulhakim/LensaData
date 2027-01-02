@@ -21,6 +21,10 @@ ALTER TABLE tags
     ADD COLUMN IF NOT EXISTS embedding_text_hash TEXT NULL,
     ADD COLUMN IF NOT EXISTS embedded_at TIMESTAMPTZ NULL;
 
+-- Avoid parallel HNSW index workers allocating a >64MB POSIX /dev/shm segment
+-- on large existing tables (e.g. 80k+ catalog_columns) inside default Docker containers.
+SET LOCAL max_parallel_maintenance_workers = 0;
+
 CREATE INDEX IF NOT EXISTS idx_catalog_assets_embedding_hnsw
     ON catalog_assets USING hnsw (embedding vector_cosine_ops)
     WITH (m = 16, ef_construction = 64);
