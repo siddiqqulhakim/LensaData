@@ -3,7 +3,6 @@ package jobs
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -18,7 +17,6 @@ import (
 	"github.com/riverqueue/river"
 
 	sqlcdb "lensadata/backend/internal/db"
-	"lensadata/backend/internal/secrets"
 )
 
 // SnowflakeIngestArgs triggers a Snowflake metadata extraction run through the
@@ -56,12 +54,13 @@ const (
 // until the worker finishes, keeping the River job bounded by Timeout().
 type SnowflakeIngestWorker struct {
 	river.WorkerDefaults[SnowflakeIngestArgs]
-	DBTX       sqlcdb.DBTX
-	WorkerURL  string
-	Token      string
-	SecretsKey []byte
-	HTTPClient *http.Client
-	Logger     *slog.Logger
+	DBTX               sqlcdb.DBTX
+	WorkerURL          string
+	Token              string
+	SecretsKey         []byte
+	FallbackSecretsKey []byte
+	HTTPClient         *http.Client
+	Logger             *slog.Logger
 }
 
 // Timeout overrides River's 1-minute default. The job only polls; the actual
@@ -175,14 +174,18 @@ func (w *SnowflakeIngestWorker) Work(ctx context.Context, job *river.Job[Snowfla
 	for k, v := range cfg {
 		workerCfg[k] = v
 	}
-	if strings.TrimSpace(args.SecretsEnc) != "" && len(w.SecretsKey) > 0 {
-		if blob, derr := base64.StdEncoding.DecodeString(args.SecretsEnc); derr == nil {
-			if creds, cerr := secrets.Decrypt(w.SecretsKey, blob); cerr == nil {
-				for k, v := range creds {
-					workerCfg[k] = v
-				}
-			}
-		}
+	creds, cerr := decryptJobSecrets(args.SecretsEnc, w.SecretsKey, w.FallbackSecretsKey)
+	if cerr != nil {
+		logger.Error("snowflake_secrets_decrypt_failed",
+			"run_id", args.RunID,
+			"service_id", args.ServiceID,
+			"service_name", args.ServiceName,
+			"error", cerr,
+		)
+		return fail("failed to decrypt stored Snowflake credentials; check SECRETS_ENCRYPTION_KEY / SESSION_SECRET or re-save service credentials", cerr)
+	}
+	for k, v := range creds {
+		workerCfg[k] = v
 	}
 	body, _ := json.Marshal(map[string]any{
 		"run_id":            args.RunID,

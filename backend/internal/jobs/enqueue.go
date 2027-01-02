@@ -112,6 +112,12 @@ func (e *Enqueuer) EnqueueDbtUploadTx(ctx context.Context, tx pgx.Tx, args DbtUp
 // StartWorker creates and starts the River worker client that processes the
 // registered jobs (including `ping`).
 func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, logger *slog.Logger, errCh chan<- error) (*river.Client[pgx.Tx], error) {
+	primarySecretsKey := secrets.DeriveKey(cfg.EffectiveSecretsKey())
+	var fallbackSecretsKey []byte
+	if cfg.SecretsEncryptionKey != "" && cfg.SessionSecret != "" && cfg.SecretsEncryptionKey != cfg.SessionSecret {
+		fallbackSecretsKey = secrets.DeriveKey(cfg.SessionSecret)
+	}
+
 	workers := river.NewWorkers()
 	river.AddWorker(workers, &PingWorker{Logger: logger})
 	river.AddWorker(workers, &DbtUploadIngestWorker{
@@ -120,11 +126,13 @@ func StartWorker(ctx context.Context, cfg *config.Config, pool *pgxpool.Pool, lo
 	})
 	river.AddWorker(workers, &SnowflakeIngestWorker{
 		DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
-		SecretsKey: secrets.DeriveKey(cfg.EffectiveSecretsKey()), HTTPClient: &http.Client{}, Logger: logger,
+		SecretsKey: primarySecretsKey, FallbackSecretsKey: fallbackSecretsKey,
+		HTTPClient: &http.Client{}, Logger: logger,
 	})
 	river.AddWorker(workers, &PowerbiIngestWorker{
 		Cfg: cfg, DBTX: pool, WorkerURL: cfg.IngestionWorkerURL, Token: cfg.IngestionServiceToken,
-		SecretsKey: secrets.DeriveKey(cfg.EffectiveSecretsKey()), HTTPClient: &http.Client{}, Logger: logger,
+		SecretsKey: primarySecretsKey, FallbackSecretsKey: fallbackSecretsKey,
+		HTTPClient: &http.Client{}, Logger: logger,
 	})
 
 	client, err := river.NewClient(riverpgxv5.New(pool), &river.Config{

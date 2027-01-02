@@ -3,7 +3,6 @@ package jobs
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -19,7 +18,6 @@ import (
 
 	"lensadata/backend/internal/config"
 	sqlcdb "lensadata/backend/internal/db"
-	"lensadata/backend/internal/secrets"
 )
 
 // PowerbiIngestArgs triggers a Power BI metadata extraction run through the
@@ -48,13 +46,14 @@ const (
 // /internal/ingest-powerbi (202) and polling /internal/ingest-status/{run_id}.
 type PowerbiIngestWorker struct {
 	river.WorkerDefaults[PowerbiIngestArgs]
-	Cfg        *config.Config
-	DBTX       sqlcdb.DBTX
-	WorkerURL  string
-	Token      string
-	SecretsKey []byte
-	HTTPClient *http.Client
-	Logger     *slog.Logger
+	Cfg                *config.Config
+	DBTX               sqlcdb.DBTX
+	WorkerURL          string
+	Token              string
+	SecretsKey         []byte
+	FallbackSecretsKey []byte
+	HTTPClient         *http.Client
+	Logger             *slog.Logger
 }
 
 func (w *PowerbiIngestWorker) Timeout(*river.Job[PowerbiIngestArgs]) time.Duration {
@@ -162,14 +161,18 @@ func (w *PowerbiIngestWorker) Work(ctx context.Context, job *river.Job[PowerbiIn
 	if strings.TrimSpace(args.TargetServiceName) != "" {
 		workerCfg["target_service_name"] = strings.ToLower(strings.TrimSpace(args.TargetServiceName))
 	}
-	if strings.TrimSpace(args.SecretsEnc) != "" && len(w.SecretsKey) > 0 {
-		if blob, derr := base64.StdEncoding.DecodeString(args.SecretsEnc); derr == nil {
-			if creds, cerr := secrets.Decrypt(w.SecretsKey, blob); cerr == nil {
-				for k, v := range creds {
-					workerCfg[k] = v
-				}
-			}
-		}
+	creds, cerr := decryptJobSecrets(args.SecretsEnc, w.SecretsKey, w.FallbackSecretsKey)
+	if cerr != nil {
+		logger.Error("powerbi_secrets_decrypt_failed",
+			"run_id", args.RunID,
+			"service_id", args.ServiceID,
+			"service_name", args.ServiceName,
+			"error", cerr,
+		)
+		return fail("failed to decrypt stored Power BI credentials; check SECRETS_ENCRYPTION_KEY / SESSION_SECRET or re-save service credentials", cerr)
+	}
+	for k, v := range creds {
+		workerCfg[k] = v
 	}
 	if useEnv, _ := workerCfg["use_env_credentials"].(bool); useEnv && w.Cfg != nil {
 		tid, cid, csec, _ := w.Cfg.EffectivePowerBIEnvCredentials()
