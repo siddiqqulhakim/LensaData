@@ -10,7 +10,7 @@ export const WEEKDAYS: Array<{ value: number; short: string; label: string }> = 
   { value: 0, short: 'Sun', label: 'Sunday' },
 ]
 
-export const COMMON_TIMEZONES: Array<{ value: string; label: string; description: string }> = [
+const COMMON_TIMEZONES: Array<{ value: string; label: string; description: string }> = [
   { value: 'Asia/Jakarta', label: 'Asia/Jakarta (WIB)', description: 'UTC+07:00' },
   { value: 'Asia/Makassar', label: 'Asia/Makassar (WITA)', description: 'UTC+08:00' },
   { value: 'Asia/Jayapura', label: 'Asia/Jayapura (WIT)', description: 'UTC+09:00' },

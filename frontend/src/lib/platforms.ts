@@ -1,4 +1,4 @@
-export const PLATFORM_LABELS: Record<string, string> = {
+const PLATFORM_LABELS: Record<string, string> = {
   snowflake: 'Snowflake',
   dbt: 'dbt',
   powerbi: 'Power BI',

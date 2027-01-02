@@ -42,14 +42,6 @@ JOIN permissions p ON p.id = rp.permission_id
 WHERE b.user_id = $1 AND (b.domain_id IS NULL OR b.domain_id = d.id)
 ORDER BY d.slug, p.code;
 
--- name: ListRolesWithPermissions :many
-SELECT r.id, r.name, r.description, COALESCE(array_agg(DISTINCT p.code) FILTER (WHERE p.code IS NOT NULL), '{}')::text[] AS permissions
-FROM roles r
-LEFT JOIN role_permissions rp ON rp.role_id = r.id
-LEFT JOIN permissions p ON p.id = rp.permission_id
-GROUP BY r.id
-ORDER BY r.name;
-
 -- name: ListPermissions :many
 SELECT id, code, description FROM permissions ORDER BY code;
 

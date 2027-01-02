@@ -137,7 +137,7 @@ export interface CatalogListParams {
   offset?: number
 }
 
-export interface QualityListParams {
+interface QualityListParams {
   domain?: string
   service?: string
   status?: string
@@ -154,7 +154,7 @@ export interface QualityListParams {
   offset?: number
 }
 
-export interface DqScoreListParams {
+interface DqScoreListParams {
   domain?: string
   service?: string
   asset_id?: string
@@ -168,7 +168,7 @@ export interface DqScoreListParams {
   page_size?: number
 }
 
-export interface MarketplaceListParams {
+interface MarketplaceListParams {
   q?: string
   domain?: string
   state?: string
@@ -181,7 +181,7 @@ export interface MarketplaceListParams {
   page_size?: number
 }
 
-export interface AdminUsersParams {
+interface AdminUsersParams {
   q?: string
   role?: string
   status?: string

@@ -12,7 +12,6 @@ from jsonschema import Draft202012Validator
 from metadata_worker.dbt_parser import (
     build_events,
     canonical_asset_key,
-    chunk_models,
     parse_dbt_target,
     resolve_domain,
 )
@@ -123,22 +122,20 @@ def test_missing_manifest_raises(tmp_path: Path) -> None:
 
 def test_chunking_respects_count_and_byte_limits() -> None:
     models, run_id, column_edges = parse_dbt_target(FIXTURE_DIR)
-    # Force 2-asset chunks -> 2 chunks for 4 assets.
-    chunks = chunk_models(models, chunk_bytes=10_000_000, chunk_assets=2)
-    assert [len(c) for c in chunks] == [2, 2]
-
-    # Force tiny byte limit -> each asset in its own chunk.
-    chunks = chunk_models(models, chunk_bytes=10, chunk_assets=200)
-    assert all(len(c) == 1 for c in chunks)
-
-    # Every built event stays below the API's 1 MiB limit.
+    # Force 2-asset chunks -> 2 events for 4 assets, each below the API's 1 MiB limit.
     events = build_events(models, run_id, event_time="2026-12-28T00:00:00Z", chunk_bytes=10_000_000, chunk_assets=2)
     assert len(events) == 2
+    assert [len(ev["metadata"]["lensadata_dbt"]["assets"]) for ev in events] == [2, 2]
     for ev in events:
         assert len(json.dumps(ev).encode("utf-8")) < 1_000_000
         assert ev["metadata"]["lensadata_dbt"]["batch_total"] == 2
     assert [ev["metadata"]["lensadata_dbt"]["batch_index"] for ev in events] == [0, 1]
     assert [ev["metadata"]["lensadata_dbt"]["is_final"] for ev in events] == [False, True]
+
+    # Force tiny byte limit -> each asset placed in its own event batch.
+    tiny_events = build_events(models, run_id, event_time="2026-12-28T00:00:00Z", chunk_bytes=10, chunk_assets=200)
+    assert len(tiny_events) == len(models)
+    assert all(len(ev["metadata"]["lensadata_dbt"]["assets"]) == 1 for ev in tiny_events)
 
 
 def test_quality_assertions_chunked_under_body_limit() -> None:

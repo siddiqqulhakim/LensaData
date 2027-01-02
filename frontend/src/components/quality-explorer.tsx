@@ -17,7 +17,7 @@ const STATUSES = ['pass', 'fail', 'warn', 'error', 'skipped', 'not_run']
 const SEVERITIES = ['error', 'warn']
 const PAGE_SIZES = [25, 50, 100]
 
-export interface QualityExplorerProps {
+interface QualityExplorerProps {
   assetId?: string
   fqn?: string
   domain?: string

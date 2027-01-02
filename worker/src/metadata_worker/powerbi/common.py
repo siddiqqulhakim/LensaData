@@ -27,14 +27,6 @@ def parse_bool(val: Any, default: bool = False) -> bool:
     return default
 
 
-def parse_int(val: Any, default: int, minimum: int = 1, maximum: int = 10000) -> int:
-    try:
-        n = int(val)
-    except (TypeError, ValueError):
-        return default
-    return max(minimum, min(maximum, n))
-
-
 def parse_list(val: Any) -> list[str]:
     if val is None:
         return []

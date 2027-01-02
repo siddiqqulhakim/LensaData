@@ -207,7 +207,7 @@ function cardinalityLabel(rel: HackoladeRelationship): string {
   return `${p} : ${c}`
 }
 
-export interface HackoladeErdViewerProps {
+interface HackoladeErdViewerProps {
   model: HackoladeERDModel
   knownAssets?: Array<{ name: string; fqn: string }>
 }

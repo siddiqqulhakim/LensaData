@@ -18,13 +18,6 @@ FROM users
 WHERE oidc_subject = sqlc.arg(oidc_subject)
 LIMIT 1;
 
--- name: GetActiveNonPlaceholderUserByEmail :one
-SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at, auth_provider, last_login_at, idp_groups
-FROM users
-WHERE lower(email) = lower(sqlc.arg(email))
-  AND lower(email) NOT LIKE '%@placeholder.local'
-LIMIT 1;
-
 -- name: GetAnyUserByEmailCI :one
 SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at, auth_provider, last_login_at, idp_groups
 FROM users

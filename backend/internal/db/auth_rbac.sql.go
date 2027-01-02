@@ -398,47 +398,6 @@ func (q *Queries) ListRolePermissionsForUser(ctx context.Context, userID pgtype.
 	return items, nil
 }
 
-const listRolesWithPermissions = `-- name: ListRolesWithPermissions :many
-SELECT r.id, r.name, r.description, COALESCE(array_agg(DISTINCT p.code) FILTER (WHERE p.code IS NOT NULL), '{}')::text[] AS permissions
-FROM roles r
-LEFT JOIN role_permissions rp ON rp.role_id = r.id
-LEFT JOIN permissions p ON p.id = rp.permission_id
-GROUP BY r.id
-ORDER BY r.name
-`
-
-type ListRolesWithPermissionsRow struct {
-	ID          pgtype.UUID `json:"id"`
-	Name        string      `json:"name"`
-	Description string      `json:"description"`
-	Permissions []string    `json:"permissions"`
-}
-
-func (q *Queries) ListRolesWithPermissions(ctx context.Context) ([]ListRolesWithPermissionsRow, error) {
-	rows, err := q.db.Query(ctx, listRolesWithPermissions)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	items := []ListRolesWithPermissionsRow{}
-	for rows.Next() {
-		var i ListRolesWithPermissionsRow
-		if err := rows.Scan(
-			&i.ID,
-			&i.Name,
-			&i.Description,
-			&i.Permissions,
-		); err != nil {
-			return nil, err
-		}
-		items = append(items, i)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
-	}
-	return items, nil
-}
-
 const listUsersWithRoles = `-- name: ListUsersWithRoles :many
 SELECT u.id, u.email, u.display_name, u.is_active,
        COALESCE(array_agg(DISTINCT r.name) FILTER (WHERE r.name IS NOT NULL), '{}')::text[] AS roles

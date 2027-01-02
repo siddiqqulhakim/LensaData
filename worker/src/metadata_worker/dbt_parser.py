@@ -735,15 +735,6 @@ def _chunk_models_serialized(
     return chunks
 
 
-def chunk_models(
-    models: list[DbtModel],
-    chunk_bytes: int = DEFAULT_CHUNK_BYTES,
-    chunk_assets: int = DEFAULT_CHUNK_ASSETS,
-) -> list[list[DbtModel]]:
-    """Split models into chunks bounded by serialized byte size and count."""
-    return [chunk for chunk, _, _ in _chunk_models_serialized(models, chunk_bytes=chunk_bytes, chunk_assets=chunk_assets)]
-
-
 def model_to_dict(model: DbtModel) -> dict[str, Any]:
     out: dict[str, Any] = {
         "asset_key": model.asset_key,

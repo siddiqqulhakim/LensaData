@@ -110,32 +110,6 @@ func (q *Queries) DeleteExpiredOAuthStates(ctx context.Context) error {
 	return err
 }
 
-const getActiveNonPlaceholderUserByEmail = `-- name: GetActiveNonPlaceholderUserByEmail :one
-SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at, auth_provider, last_login_at, idp_groups
-FROM users
-WHERE lower(email) = lower($1)
-  AND lower(email) NOT LIKE '%@placeholder.local'
-LIMIT 1
-`
-
-func (q *Queries) GetActiveNonPlaceholderUserByEmail(ctx context.Context, email string) (User, error) {
-	row := q.db.QueryRow(ctx, getActiveNonPlaceholderUserByEmail, email)
-	var i User
-	err := row.Scan(
-		&i.ID,
-		&i.Email,
-		&i.DisplayName,
-		&i.OidcSubject,
-		&i.IsActive,
-		&i.CreatedAt,
-		&i.UpdatedAt,
-		&i.AuthProvider,
-		&i.LastLoginAt,
-		&i.IdpGroups,
-	)
-	return i, err
-}
-
 const getAnyUserByEmailCI = `-- name: GetAnyUserByEmailCI :one
 SELECT id, email, display_name, oidc_subject, is_active, created_at, updated_at, auth_provider, last_login_at, idp_groups
 FROM users

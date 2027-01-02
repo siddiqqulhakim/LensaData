@@ -37,7 +37,7 @@ function DocTypeIcon({ type, className = 'h-4 w-4' }: { type: string; className?
   return <FileText className={cn(className, 'text-emerald-600')} />
 }
 
-export interface DocumentationTabProps {
+interface DocumentationTabProps {
   targetType: 'asset' | 'data_product'
   targetId?: string
   targetSlug?: string
